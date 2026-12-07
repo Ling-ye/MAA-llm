@@ -36,7 +36,9 @@ def decide(q,rows,attempt):
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument("directory",type=Path,help="existing quest observation directory")
-    base=parser.parse_args().directory.resolve()
+    parser.add_argument("--since-token", type=int, default=0, help="Accept observations created by this run")
+    args=parser.parse_args()
+    base=args.directory.resolve()
     if not base.is_dir():
         parser.error("observation directory does not exist")
     with exclusive_lock(base/"quest-operator.lock"):
@@ -47,7 +49,8 @@ def main():
                 time.sleep(.4)
                 continue
             q=read(ticket)
-            if q.get("phase")=="reading" and q.get("token")!=last and 0<=time.time()-int(q["token"])/1e9<150:
+            if (q.get("phase")=="reading" and q.get("token")!=last and int(q["token"])>=args.since_token
+                    and 0<=time.time()-int(q["token"])/1e9<150):
                 if quest!=q.get("quest"):
                     attempt=0;quest=q.get("quest");best=None;stale=0
                 distance=min((m[0] for m in q.get("ranges",[])),default=None)

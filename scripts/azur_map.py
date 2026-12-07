@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import math
+import os
 from pathlib import Path
 import struct
 from functools import cache
@@ -13,8 +14,9 @@ from functools import cache
 from project_paths import PROJECT
 
 
-NAV = PROJECT / "tools/sources/AzurAssistant/AzurAssistant/assets/navigation"
-MARKERS = PROJECT / "tools/azur-map"
+SOURCES = Path(os.environ.get("AZUR_SOURCES", PROJECT / "tools/sources"))
+NAV = SOURCES / "AzurAssistant/AzurAssistant/assets/navigation"
+MARKERS = Path(os.environ.get("AZUR_MAP_DATA", PROJECT/"tools/azur-map"))
 SCENES = {"100000": 100, "101000": 101, "200000": 200}
 
 

@@ -9,9 +9,9 @@ import os
 import re
 import time
 
-from azur_map import NAV
+from azur_map import NAV, SOURCES
 from azur.providers import region_progress as read_region_progress
-from project_paths import PROJECT, runtime_root
+from project_paths import runtime_root
 
 
 def output(value):
@@ -284,7 +284,7 @@ def receipt_template():
     import numpy as np
     from PIL import Image
 
-    root = PROJECT / "tools/sources/ok-ap/ok_templates"
+    root = SOURCES / "ok-ap/ok_templates"
     annotations = json.loads((root / "coco_annotations.json").read_text("utf-8-sig"))
     category = next(
         row["id"] for row in annotations["categories"] if row["name"] == "claim_popup"

@@ -81,21 +81,38 @@ def quest_handover(rows, titles):
     return buttons[0] if len(buttons)==1 else None
 
 
+def similar_quest_title(text, candidate):
+    punctuation=str.maketrans("","","，,、·！？!?")
+    shown=text.translate(punctuation)
+    expected=candidate.translate(punctuation)
+    changed_one=len(shown)==len(expected) and sum(a!=b for a,b in zip(shown,expected))==1
+    return shown==expected or (len(expected)>=5 and (shown==expected[:-1] or changed_one))
+
+
 def hud_confirms_quest(rows,title,goal,known_titles):
     if not title:return False
     left=[t for t,(x,y) in rows if x<320 and 108<y<302]
     if title in left:return True
-    if not goal or not any(goal in t for t in left):return False
-    # On compressed moving frames 曲 can be read as 邮. Permit one changed
-    # glyph only with an exact objective and one possible previously listed title.
-    matches={candidate for candidate in known_titles if len(candidate)>=5 for t in left
-             if len(t)==len(candidate) and sum(a!=b for a,b in zip(t,candidate))<=1}
+    if not goal:return False
+    # A moving HUD can lose the last glyph or substitute one. The goal must
+    # still match and the visible title must identify just one journal entry.
+    matches=set()
+    for t,(x,y) in rows:
+        if x>=320 or not 108<y<302:continue
+        nearby=sorted((round(yy/7),xx,text) for text,(xx,yy) in rows
+                      if xx<320 and y+6<yy<min(302,y+45))
+        if not match_quest_step([(None,goal)],"".join(text for _,_,text in nearby)):continue
+        for candidate in known_titles:
+            if similar_quest_title(t,candidate):
+                matches.add(candidate)
     return matches=={title}
 
 
 def quest_interaction(goal,label,at_pin=False):
     """Match the actual focused F prompt to the instruction on the HUD."""
     if len(label)<2 or not goal:return False
+    if "分享" in goal and label == "品尝"+goal.split("分享",1)[1]:
+        return True
     if "发传单" in goal and label in ("伊冬游客","分发传单","发传单","递上传单"):
         return True
     if "上药" in goal and re.fullmatch(r"给[\u4e00-\u9fff]{2,12}上药",label):
@@ -105,11 +122,11 @@ def quest_interaction(goal,label,at_pin=False):
     if at_pin and (("果园附近调查" in goal and "绒毛" in label)
                    or ("麦田附近调查" in goal and ("毛绒团" in label or label=="触摸"))):
         return True
-    verbs=("调查","查看","观察","交谈","对话","聊聊","询问","提交","交给","交付","布置","拾取",
+    verbs=("调查","查看","观察","交谈","对话","聊聊","询问","打听","提交","交给","交付","分享","布置","拾取",
            "收集","摸摸","安抚","治疗","上药","告知","帮助","报告","寻找","找到","看望","探望")
     if not any(v in goal for v in verbs):return False
     if label in goal:return True
-    if ("交谈" in label or "对话" in label) and any(v in goal for v in ("交谈","对话","聊聊","询问")):
+    if ("交谈" in label or "对话" in label) and any(v in goal for v in ("交谈","对话","聊聊","询问","打听")):
         name=re.sub(r"与|和|交谈|对话|[·：: ]","",label)
         return len(name)>=2 and name in goal
     if "调查" in goal:

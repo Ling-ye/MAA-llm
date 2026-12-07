@@ -1,0 +1,685 @@
+"""Use a tracked quest's own map pin and registered minimap for short field approaches."""
+
+import json
+import hashlib
+import math
+import random
+import re
+from pathlib import Path
+import time
+
+import cv2
+import numpy as np
+from PIL import Image
+
+from azur_flight_scan import SCENES
+from azur_map import Atlas, NAV
+from azur_navigation import map_fit, minimap_position
+
+
+def map_pin(map_file, title, goal, allow_player_overlap=False):
+    words = json.loads(map_file.read_text("utf8"))
+    right = [r for r in words if r["at"][0] > 860]
+    if not {title, "任务目标", "取消追踪"} <= {r["text"] for r in right}:
+        return None
+    label_y = next(r["at"][1] for r in right if r["text"] == "任务目标")
+    target_rows = [
+        re.sub(
+            r"[（(]在\d{1,2}点到\d{1,2}点继续[）)]$",
+            "",
+            re.sub(r"^[^\u4e00-\u9fff]+", "", r["text"]).replace("〇", "", 1),
+        )
+        for r in right
+        if label_y + 8 < r["at"][1] < label_y + 65
+    ]
+    if goal not in target_rows:
+        return None
+    maps = json.loads((NAV / "maps.json").read_text("utf-8-sig"))["Maps"]
+    header = [r["text"] for r in words if 450 < r["at"][0] < 810 and r["at"][1] < 64]
+    region = [r["text"] for r in words if r["at"][0] > 900 and 63 < r["at"][1] < 110]
+    # The drawer repeats the destination region. Map registration independently
+    # verifies the atlas even when the title OCR substitutes 佛 for 弗.
+    keys = [m["Id"] for m in maps if m["Id"] in SCENES and m["Name"] in region]
+    if not keys:
+        keys = [m["Id"] for m in maps if m["Id"] in SCENES and m["Name"] in header]
+    if len(keys) != 1:
+        return None
+    key = keys[0]
+    atlas = Atlas(NAV, key)
+    with Image.open(map_file.with_suffix(".png")) as im:
+        frame = im.convert("RGB")
+        width, height = frame.size
+        fit = map_fit(atlas, frame)
+        if fit is None:
+            return None
+        rgb = cv2.resize(np.asarray(frame), (1280, 720))
+    x, y = 640, 360
+    crop = rgb[y - 38 : y + 39, x - 38 : x + 39]
+    blue = cv2.inRange(
+        cv2.cvtColor(crop, cv2.COLOR_RGB2HSV), (83, 100, 125), (129, 255, 255)
+    )
+    _, _, boxes, _ = cv2.connectedComponentsWithStats(blue)
+    centered = [
+        (l, t, w, h)
+        for l, t, w, h, n in boxes[1:]
+        if 18 <= w <= 65
+        and 20 <= h <= 65
+        and l < 38 < l + w
+        and t < 38 < t + h
+        and abs(l + w / 2 - 38) < 10
+        and abs(t + h / 2 - 38) < 10
+    ]
+    gold = rgb[y - 8 : y + 8, x - 8 : x + 8].astype(np.int16)
+    player_overlap = (
+        allow_player_overlap
+        and np.count_nonzero(
+            (gold[:, :, 0] > 200)
+            & (gold[:, :, 1] > 147)
+            & (gold[:, :, 0] - gold[:, :, 2] > 75)
+        )
+        >= 6
+    )
+    if len(centered) != 1 and not player_overlap:
+        # Lake water can join the blue pin fill. Its inner glyph remains the same
+        # as the registered pin independently verified by toggling quest tracking.
+        known = map_file.parent / "quest-map-target.json"
+        if not known.is_file():
+            return None
+        basis = json.loads(known.read_text("utf8"))
+        original = Path(basis["map_source"]).with_suffix(".png")
+        if not original.is_file() or original == map_file.with_suffix(".png"):
+            return None
+        with Image.open(original) as im:
+            reference = cv2.resize(np.asarray(im.convert("L")), (1280, 720))
+        scene_gray = cv2.cvtColor(rgb, cv2.COLOR_RGB2GRAY)
+        locations = []
+        for image, model, cutoff in (
+            (scene_gray, reference, 0.88),
+            (
+                cv2.Laplacian(scene_gray, cv2.CV_32F, ksize=3),
+                cv2.Laplacian(reference, cv2.CV_32F, ksize=3),
+                0.83,
+            ),
+        ):
+            patch = model[y - 11 : y + 12, x - 11 : x + 12]
+            area = image[y - 21 : y + 22, x - 21 : x + 22]
+            _, score, _, pos = cv2.minMaxLoc(
+                cv2.matchTemplate(area, patch, cv2.TM_CCOEFF_NORMED)
+            )
+            if score < cutoff or math.dist(pos, (10, 10)) > 6:
+                return None
+            locations.append(pos)
+        if math.dist(*locations) > 2:
+            return None
+    target = fit[0] @ [width / 2, height / 2, 1]
+    scene = SCENES[key]
+    return atlas, scene.atlas_size / (scene.east - scene.west), target, int(fit[1])
+
+
+def recorded_target(directory, title, goal, transfers, *, reference=None):
+    from runner import atomic_json
+
+    identity = hashlib.sha256((title + "\0" + goal).encode("utf8")).hexdigest()[:18]
+    pinned = directory / ("registered-reference-" + identity + ".json")
+    sources = [
+        p
+        for p in (
+            directory / "quest-marker-reference.json",
+            pinned,
+            directory / "quest-tracking-restored.json",
+        )
+        if p.is_file()
+    ]
+    reports = (
+        [reference]
+        if reference is not None
+        else [json.loads(p.read_text("utf8")) for p in sources]
+    )
+    for report in reports:
+        if (
+            report.get("quest") != title
+            or not report.get("control_evidence")
+            or (report.get("goal") and report["goal"] != goal)
+        ):
+            continue
+        map_file = Path(report["control_evidence"])
+        selected = map_pin(map_file, title, goal)
+        confirm_file = (
+            Path(report["map_confirmation"]) if report.get("map_confirmation") else None
+        )
+        overlap = False
+        if selected is None and confirm_file:
+            strong = map_pin(confirm_file, title, goal)
+            if strong:
+                selected = strong
+                map_file, confirm_file = confirm_file, map_file
+            else:
+                selected = map_pin(map_file, title, goal, allow_player_overlap=True)
+                overlap = selected is not None
+        if selected is None:
+            continue
+        atlas, scale, target, inliers = selected
+        key = atlas.map["Id"]
+        mark = report.get("target")
+        paired = False
+        if not mark or report.get("map_confirmation"):
+            other = confirm_file
+            if other and Path(other) != map_file:
+                second = map_pin(Path(other), title, goal, allow_player_overlap=True)
+                paired = (
+                    second is not None
+                    and second[0].map["Id"] == key
+                    and math.dist(target, second[2]) / scale <= 2
+                )
+            if not mark and not paired:
+                continue
+        near = next(
+            (r["position"] for r in reversed(transfers) if r["map"] == key), None
+        )
+        with Image.open(Path(report["world"]).with_suffix(".png")) as im:
+            image = im.convert("RGB")
+            fix = minimap_position(atlas, image, near)
+            if fix is None and near is not None:
+                fix = minimap_position(atlas, image, None)
+        if fix is None and (overlap or not paired):
+            continue
+        metres = math.dist(target, fix[0]) / scale if fix is not None else None
+        if overlap and (not paired or metres > 3):
+            continue
+        matched_range = (
+            mark[0]
+            if mark and metres is not None and abs(metres - mark[0]) <= 4
+            else None
+        )
+        if not paired and matched_range is None:
+            continue
+        # A later obscured pin or a different tracked quest cannot erase a
+        # previously registered pair for this exact journal objective.
+        if not pinned.is_file() or json.loads(pinned.read_text("utf8")) != report:
+            atomic_json(pinned, report)
+        return (
+            atlas,
+            scale,
+            {
+                "title": title,
+                "goal": goal,
+                "map": key,
+                "target_px": target.tolist(),
+                "reference_px": fix[0].tolist() if fix is not None else None,
+                "registered_map_inliers": inliers,
+                "projected_m": round(metres, 2) if metres is not None else None,
+                "world_range_m": matched_range,
+                "basis": "player_in_selected_area"
+                if overlap
+                else "field_range"
+                if matched_range is not None
+                else "repeated_selected_pin",
+                "map_source": str(map_file),
+                "world_source": report["world"],
+            },
+        )
+    return None
+
+
+class QuestApproach:
+    def __init__(self, registered, trace):
+        self.atlas, self.scale, self.proof = registered
+        self.target = np.asarray(self.proof["target_px"])
+        self.final = self.target.copy()
+        self.via = []
+        self.detours = []
+        self.near = (
+            np.asarray(self.proof["reference_px"])
+            if self.proof["reference_px"] is not None
+            else None
+        )
+        self.before_forward = None
+        self.walk_camera = None
+        self.walk_offset = None
+        self.stalls = 0
+        self.raised = False
+        self.mount_attempted = False
+        self.travel_checked = False
+        self.searching = False
+        self.searched = False
+        self.trace = trace
+        self.distance_to_goal = None
+
+    def inspect_area(self):
+        if self.searched:
+            return False
+        self.searched = True
+        self.searching = True
+        offsets = (
+            (-4, 0),
+            (0, 4),
+            (4, 0),
+            (0, -4),
+            (-7, -4),
+            (-7, 4),
+            (0, 7),
+            (7, 4),
+            (7, -4),
+            (0, -7),
+        )
+        self.via = [(self.final + self.scale * np.asarray(v)).tolist() for v in offsets]
+        self.target = np.asarray(self.via[0])
+        self.stalls = 0
+        self.before_forward = None
+        with self.trace.open("a", encoding="utf8") as out:
+            out.write(
+                json.dumps({"at": time.time(), "quest_area_search": self.via}) + "\n"
+            )
+        return True
+
+    def another_entry(self, client, loc):
+        from azur_navigation import (
+            travel_to_node,
+            WaypointUnavailable,
+            record_blocked_direction,
+            village_walk,
+        )
+        from azur_cloud import field
+        from runner import atomic_json
+
+        record_blocked_direction(self.atlas.map["Id"], loc, self.target)
+        ledger = self.trace.parent / "quest-alternate-entries.json"
+        entries = json.loads(ledger.read_text("utf8")) if ledger.is_file() else []
+        task = (self.proof["title"], self.proof["goal"])
+        village = self.atlas.map["Id"] == "200000"
+        used = {
+            r["node"]
+            for r in entries
+            if (r["quest"], r["goal"]) == task
+            and (
+                not village
+                or r.get("method") == "recorded_village_streets"
+                or r.get("status") == "unavailable"
+            )
+        }
+        journal = self.trace.parent / "quest-transfers.json"
+        if journal.is_file():
+            for r in json.loads(journal.read_text("utf8")):
+                if (
+                    not village
+                    and r.get("objective", "").startswith(task[0] + "/")
+                    and r["map"] == self.atlas.map["Id"]
+                ):
+                    used.add(r["node"])
+        start = loc - self.final
+
+        def rank(node):
+            vec = np.array([node["LandingX"], node["LandingY"]]) - self.final
+            angle = float(np.dot(start, vec)) / max(
+                1, float(np.linalg.norm(start) * np.linalg.norm(vec))
+            )
+            return (angle > 0.90, float(np.linalg.norm(vec)))
+
+        nodes = [
+            n
+            for n in self.atlas.map["Teleports"]
+            if n["ArrivalMapId"] == self.atlas.map["Id"]
+            and n["Name"] not in used
+            and math.dist((n["LandingX"], n["LandingY"]), self.final)
+            < math.dist(loc, self.final)
+        ]
+        if not nodes:
+            return False
+        node = min(nodes, key=rank)
+        row = {
+            "quest": task[0],
+            "goal": task[1],
+            "node": node["Name"],
+            "blocked_at": loc.tolist(),
+            "at": time.time(),
+        }
+        if village:
+            row["method"] = "recorded_village_streets"
+        try:
+            result = travel_to_node(client, self.atlas, node)
+        except WaypointUnavailable:
+            row["status"] = "unavailable"
+            entries.append(row)
+            atomic_json(ledger, entries)
+            field(client)
+            return False
+        row.update(status="landed", position=result["position"])
+        entries.append(row)
+        atomic_json(ledger, entries)
+        self.near = np.asarray(result["position"])
+        self.target = self.final
+        self.via = []
+        self.stalls = 0
+        self.before_forward = None
+        self.raised = False
+        self.mount_attempted = False
+        if village:
+            self.via = [
+                p
+                for p in village_walk(self.near.tolist(), self.final.tolist())
+                if math.dist(p, self.near) / self.scale > 2
+                and math.dist(p, self.final) / self.scale > 2
+            ]
+            if self.via:
+                self.target = np.asarray(self.via[0])
+            with self.trace.open("a", encoding="utf8") as out:
+                out.write(
+                    json.dumps(
+                        {"at": time.time(), "recorded_village_streets": self.via}
+                    )
+                    + "\n"
+                )
+        field(client)
+        print(
+            json.dumps(
+                {"event": "verified_alternate_quest_entry", **row}, ensure_ascii=False
+            ),
+            flush=True,
+        )
+        return True
+
+    def advance(self, client, frame, flying):
+        from azp.minimap import estimate_player_heading
+
+        fix = minimap_position(self.atlas, frame, self.near)
+        if fix is None:
+            from azur_navigation import position
+            from azur_cloud import field, ScreenTimeout
+
+            try:
+                point, inliers = position(client, self.atlas)
+                loc = np.asarray(point)
+            except ScreenTimeout:
+                field(client)
+                return "no_fix"
+            frame = field(client)
+        else:
+            loc, inliers = fix[0], fix[1]
+        distance = float(np.linalg.norm(self.target - loc) / self.scale)
+        self.distance_to_goal = math.dist(self.final, loc) / self.scale
+        heading = estimate_player_heading(frame)
+        moved = None
+        if self.before_forward is not None:
+            delta = loc - self.before_forward
+            moved = float(np.linalg.norm(delta) / self.scale)
+            if moved >= 1:
+                heading = math.degrees(math.atan2(delta[0], -delta[1]))
+                if not flying and self.walk_offset is not None:
+                    self.walk_camera = (heading - self.walk_offset) % 360
+            old_distance = float(
+                np.linalg.norm(self.target - self.before_forward) / self.scale
+            )
+            self.stalls = self.stalls + 1 if old_distance - distance < 0.5 else 0
+        self.near = loc
+        self.before_forward = None
+        with self.trace.open("a", encoding="utf8") as out:
+            out.write(
+                json.dumps(
+                    {
+                        "at": time.time(),
+                        "position_px": loc.tolist(),
+                        "target_m": round(distance, 2),
+                        "final_target_m": round(
+                            math.dist(self.final, loc) / self.scale, 2
+                        ),
+                        "movement_m": None if moved is None else round(moved, 2),
+                        "inliers": int(inliers),
+                        "heading": None if heading is None else float(heading),
+                        "stalls": self.stalls,
+                    }
+                )
+                + "\n"
+            )
+        if not self.travel_checked:
+            self.travel_checked = True
+            nodes = [
+                n
+                for n in self.atlas.map["Teleports"]
+                if n["ArrivalMapId"] == self.atlas.map["Id"]
+            ]
+            transfer_log = self.trace.parent / "quest-transfers.json"
+            recent = (
+                json.loads(transfer_log.read_text("utf8"))
+                if transfer_log.is_file()
+                else []
+            )
+            excluded = next(
+                (
+                    r["requested_node"]
+                    for r in reversed(recent)
+                    if r.get("map") == self.atlas.map["Id"]
+                    and r.get("requested_node")
+                    and r["requested_node"] != r.get("node")
+                    and math.dist(loc, r["position"]) / self.scale < 12
+                ),
+                None,
+            )
+            nodes = [n for n in nodes if n["Name"] != excluded]
+            remaining = math.dist(loc, self.final)
+            closest = min(
+                (math.dist(self.final, (n["LandingX"], n["LandingY"])) for n in nodes),
+                default=math.inf,
+            )
+            if remaining > 650 and closest + 300 < remaining:
+                from azur_navigation import travel, WaypointUnavailable
+                from azur_cloud import field
+
+                try:
+                    receipt = travel(client, self.atlas, self.final, exclude=excluded)
+                except WaypointUnavailable:
+                    field(client)
+                else:
+                    self.near = np.asarray(receipt["position"])
+                    with self.trace.open("a", encoding="utf8") as out:
+                        out.write(
+                            json.dumps(
+                                {"at": time.time(), "verified_quest_transfer": receipt},
+                                ensure_ascii=False,
+                            )
+                            + "\n"
+                        )
+                    field(client)
+                return "moving"
+        from azur_navigation import passed_waypoint
+
+        if self.searching:
+            if distance <= 1.5 or self.stalls >= 5:
+                self.via.pop(0)
+                self.before_forward = None
+                self.stalls = 0
+                self.raised = False
+                if not self.via:
+                    self.searching = False
+                    return "searched"
+                self.target = np.asarray(self.via[0])
+                return "moving"
+        elif self.via and (
+            distance <= 3
+            or passed_waypoint(
+                loc, self.target, self.via[1] if len(self.via) > 1 else self.final
+            )
+        ):
+            self.via.pop(0)
+            self.target = np.asarray(self.via[0]) if self.via else self.final
+            self.stalls = 0
+            self.raised = False
+            return "moving"
+        if not self.via and (
+            distance <= 1.25
+            or (distance <= 2.8 and flying)
+            or (distance <= 5 and self.stalls >= 1)
+        ):
+            return "at_pin"
+        if (
+            not self.searching
+            and self.stalls >= 3
+            and not any(math.dist(loc, p) / self.scale < 5 for p in self.detours)
+        ):
+            from azur_navigation import terrain_waypoints, village_walk
+
+            direction = (self.target - loc) / np.linalg.norm(self.target - loc)
+            route = []
+            if self.atlas.map["Id"] == "200000":
+                streets = village_walk(loc.tolist(), self.final.tolist())
+                points = [loc, *streets, self.final]
+                if sum(
+                    math.dist(a, b) for a, b in zip(points, points[1:])
+                ) <= 2 * math.dist(loc, self.final):
+                    route = streets
+            if not route:
+                with Image.open(
+                    Path(self.proof["map_source"]).with_suffix(".png")
+                ) as im:
+                    route = terrain_waypoints(
+                        self.atlas,
+                        im.convert("RGB"),
+                        loc,
+                        self.final,
+                        blocked_patch=(
+                            loc + direction * 4 * self.scale,
+                            4 * self.scale,
+                        ),
+                    )
+            self.detours.append(loc.copy())
+            route = [
+                p
+                for p in route
+                if math.dist(p, loc) / self.scale > 3
+                and math.dist(p, self.final) / self.scale > 3
+            ]
+            if route:
+                self.via = route
+                self.target = np.asarray(route[0])
+                self.stalls = 0
+                with self.trace.open("a", encoding="utf8") as out:
+                    out.write(
+                        json.dumps({"at": time.time(), "azp_terrain_waypoints": route})
+                        + "\n"
+                    )
+                return "moving"
+        if not flying and distance > 25 and not self.mount_attempted:
+            from azp.flight import detect_mount_state
+            from azur_cloud import observed_hud
+
+            if detect_mount_state(frame, observed_hud(frame)) == "on_foot":
+                self.mount_attempted = True
+                client.key("t")
+                time.sleep(0.75)
+                mounted = client.frame()
+                if detect_mount_state(mounted, observed_hud(mounted)) == "on_foot":
+                    from azur_cloud import words
+
+                    notice = "".join(
+                        r["text"] for r in words(mounted, (300, 90, 1700, 655))
+                    )
+                    if "体型过大" in notice and "坐骑" in notice:
+                        key = random.choice(("w", "a", "s", "d"))
+                        seconds = random.uniform(2.1, 2.9)
+                        client.check()
+                        if not client.backend.hold_keys(
+                            [key], seconds, gw=client.window
+                        ):
+                            raise RuntimeError("Mount clearance step was not delivered")
+                        time.sleep(0.3)
+                        ground = client.frame()
+                        if (
+                            detect_mount_state(ground, observed_hud(ground))
+                            == "on_foot"
+                        ):
+                            client.key("t")
+                            time.sleep(0.75)
+                            mounted = client.frame()
+                if detect_mount_state(mounted, observed_hud(mounted)) == "flying":
+                    client.check()
+                    client.backend.hold_keys(["space"], 0.38, gw=client.window)
+                return "moving"
+        if self.stalls >= 5:
+            return "moving" if self.another_entry(client, loc) else "stalled"
+        if self.stalls == 2 and not flying and not self.raised:
+            self.raised = True
+            client.check()
+            if not client.backend.hold_keys(["w", "space"], 0.65, gw=client.window):
+                raise RuntimeError("Quest ground obstacle jump was not delivered")
+            self.before_forward = loc.copy()
+            return "moving"
+        if self.stalls >= 2 and flying and not self.raised:
+            self.raised = True
+            for keys, seconds in ((["s"], 0.8), (["space"], 0.55)):
+                client.check()
+                if not client.backend.hold_keys(keys, seconds, gw=client.window):
+                    raise RuntimeError("Flight recovery input did not arrive")
+            return "moving"
+        angle = math.degrees(
+            math.atan2(self.target[0] - loc[0], loc[1] - self.target[1])
+        )
+        keys = ["w"]
+        if not flying:
+            directions = (
+                ("w",),
+                ("w", "d"),
+                ("d",),
+                ("d", "s"),
+                ("s",),
+                ("s", "a"),
+                ("a",),
+                ("a", "w"),
+            )
+            direction = (
+                0
+                if self.walk_camera is None
+                else round((angle - self.walk_camera) / 45) % 8
+            )
+            keys = list(directions[direction])
+            self.walk_offset = 45 * direction
+        elif heading is not None:
+            self.walk_offset = None
+            turn = (angle - heading + 180) % 360 - 180
+            if abs(turn) > 8:
+                client.check()
+                if not client.backend.turn_camera(
+                    round(turn * 5.8), 0, gw=client.window
+                ):
+                    raise RuntimeError("Quest approach turn was not delivered")
+        client.check()
+        duration = min(0.75, max(0.22, distance / 18)) if heading is not None else 0.4
+        if (
+            heading is not None
+            and moved is not None
+            and moved >= 1
+            and not self.stalls
+            and distance > 30
+        ):
+            from azp.vision import check_hud_state
+
+            # Keep making physical progress between expensive OCR/localization
+            # passes. A scene transition or takeover releases the key immediately.
+            duration = min(2.1, (distance - 8) / 16)
+            window = client.window
+            pressed = []
+            try:
+                for key in keys:
+                    if not client.backend.key_down(key, gw=window):
+                        raise RuntimeError("Quest approach movement was not delivered")
+                    pressed.append(key)
+                until = time.monotonic() + duration
+                while time.monotonic() < until:
+                    client.check()
+                    hud = check_hud_state(client.frame())
+                    if not hud["in_world_hud"] or any(
+                        hud[k]
+                        for k in (
+                            "in_combat",
+                            "loading",
+                            "confirm_dialog",
+                            "hazard_vignette",
+                        )
+                    ):
+                        break
+                    time.sleep(min(0.15, max(0, until - time.monotonic())))
+            finally:
+                for key in reversed(pressed):
+                    client.backend.key_up(key, gw=window)
+        elif not client.backend.hold_keys(keys, duration, gw=client.window):
+            raise RuntimeError("Quest approach movement was not delivered")
+        self.before_forward = loc.copy()
+        return "moving"

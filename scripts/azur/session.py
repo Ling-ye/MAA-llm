@@ -182,14 +182,15 @@ class Session(Cloud):
 
 @contextmanager
 def connect(world_task, *, start=False, allow_daily_under_exploration_pause=False,
-            verify_patrol_area=False):
-    if world_task and allow_daily_under_exploration_pause:
-        raise ValueError("Only the daily workflow can use an explicitly exploration-only pause")
+            verify_patrol_area=False, allow_quest_under_exploration_pause=False):
+    scoped = allow_daily_under_exploration_pause or allow_quest_under_exploration_pause
+    if world_task and scoped:
+        raise ValueError("Only the daily and quest workflows can use an explicitly exploration-only pause")
     root = runtime_root()
     if not os.environ.get("MAA_RUNTIME_ROOT"):
         raise ValueError("Set MAA_RUNTIME_ROOT to the shared game runtime before execution")
     with exclusive_lock(root / "state/azur-kibo.lock"), ExitStack() as stack:
-        check_input_pause(*stops(root), allow_daily_under_exploration_pause=allow_daily_under_exploration_pause)
+        check_input_pause(*stops(root), allow_daily_under_exploration_pause=scoped)
         fork = Path(os.environ.get("AZP_ROOT", ""))
         if not fork.is_absolute() or not (fork / "azp/kibo_wheel.py").is_file():
             raise ValueError("Set AZP_ROOT to the installed azp-cli cloud fork with badge recognition")
@@ -205,7 +206,7 @@ def connect(world_task, *, start=False, allow_daily_under_exploration_pause=Fals
         stack.callback(cloud.set_active_cloud_backend, cloud.get_active_cloud_backend())
         monitor = stack.enter_context(coop.PhysicalInputMonitor())
         client = Session(CloudWindowTakeover(monitor), watch, start=start,
-                         allow_daily_under_exploration_pause=allow_daily_under_exploration_pause)
+                         allow_daily_under_exploration_pause=scoped)
         client.backend = cloud.CloudBackend(
             client.raw.config, _post_message_fn=client.post,
             _find_window_fn=lambda: client.raw.find_window(auto_launch=False),
