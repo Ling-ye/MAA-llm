@@ -118,3 +118,53 @@ Windows 上已从源码构建 MaaCore、MaaEnd CloudShell 以及 Go/C++ 代理�
 从当前已核对的云画面执行 endfield_cloud.py credit-auto --execute --home-evidence <PNG>。读取固定 1280×720 卡位；MaaFramework OCR 识别商品全名、在售状态、折扣与当前价格，Python 只执行白名单、优先级、余额、预算和刷新次数判断。点击与弹窗再次识别仍走原生 MaaEnd 节点。每次购后复核同卡售罄和精确扣款；刷新复核货架更新、次数及扣款；未知就保留原始回执停止。商品没有证据、不够钱、继续任务、不该重发的情况各自判定，不交 LLM 逐卡决定。出现同架同类第二件时停止，直到扩展逐卡交易账本，不能把该货架当作已清空。credit-plan 只读识别当前货架，也可传 --home-evidence 在已存游戏截图回归，绝不提交动作。
 
 currency-auto --execute --home-evidence <当前云帧> 封装原生五级出击、结算、返回钱本页和 Maa OCR 理智验收；出击结束不会单凭成功回调报完成。currency-check 可读取已经到达的五级详情页，不进行出击。
+
+## macOS / Windows 浏览器只读取帧（独立入口，待现场验证）
+
+`scripts/endfield_browser_capture.py` 只从已打开的官服云终末地网页保存截图，不启动游戏、
+不发送输入，也不接入 Windows CloudWeb 的执行、账本或验收。使用独立 Chrome 档案，
+不要为日常浏览器开启调试端口。示例端口如已占用，请选择一个空闲端口并在两条命令中保持一致。
+两种系统使用同一个 Python 入口，只是启动 Chrome 的命令不同。取帧结束后关闭专用 Chrome 窗口。
+
+### macOS
+
+~~~sh
+CAPTURE_VENV="$HOME/.venvs/maa-endfield-capture"
+python3 -m venv "$CAPTURE_VENV"
+"$CAPTURE_VENV/bin/python" -m pip install playwright
+open -na "Google Chrome" --args \
+  --user-data-dir="$HOME/Library/Application Support/EndfieldCapture/Chrome" \
+  --remote-debugging-address=127.0.0.1 --remote-debugging-port=9227 \
+  https://endfield.hypergryph.com/cloud
+"$CAPTURE_VENV/bin/python" scripts/endfield_browser_capture.py --port 9227 --out /tmp/endfield-capture.png
+~~~
+
+### Windows（PowerShell）
+
+在仓库根目录运行。下例使用稳定版 Chrome 的常见安装目录；若使用其他目录，请把
+`$chrome` 指向实际的 `chrome.exe`。无需管理员权限，也不要给系统防火墙开放调试端口。
+
+~~~powershell
+$venv = Join-Path $env:LOCALAPPDATA 'EndfieldCapture\venv'
+py -3.12 -m venv $venv
+$python = Join-Path $venv 'Scripts\python.exe'
+& $python -m pip install playwright
+
+$profile = Join-Path $env:LOCALAPPDATA 'EndfieldCapture\Chrome'
+$chrome = @($env:ProgramFiles, ${env:ProgramFiles(x86)}, $env:LOCALAPPDATA) |
+    Where-Object { $_ } |
+    ForEach-Object { Join-Path $_ 'Google\Chrome\Application\chrome.exe' } |
+    Where-Object { Test-Path -LiteralPath $_ -PathType Leaf } |
+    Select-Object -First 1
+if (-not $chrome) { throw '未找到 Chrome。请将 $chrome 指向实际安装位置。' }
+& $chrome "--user-data-dir=$profile" --remote-debugging-address=127.0.0.1 --remote-debugging-port=9227 https://endfield.hypergryph.com/cloud
+# Chrome 打开官网后，再运行取帧命令。
+& $python scripts/endfield_browser_capture.py --port 9227 --out (Join-Path $env:TEMP 'endfield-capture.png')
+~~~
+
+### 两平台的截图规则
+
+- 识别到可见且已就绪的 `WelinkGameVideo` 视频或 Canvas 时，截取其网页区域并输出视口坐标。
+- 未找到就绪的游戏画面时，自动截取**当前网页视口**，保留登录、排队等网页弹窗；不抓浏览器工具栏，也不滚动截长图。
+- 如需在游戏画面存在时也保留周围弹窗，可传 `--page`。标签页不唯一、截图期间页面发生变化，或默认裁切模式下画面超出视口时停止。
+- 截图只保存到指定的新文件，不提交、不上传。测试使用模拟页面和 CDP 回应，无游戏账号、实机串流或任务输入验证。
