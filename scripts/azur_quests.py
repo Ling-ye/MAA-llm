@@ -39,8 +39,8 @@ def main(argv=None):
             "input_sent": False,
         }
     from azur.session import connect
-    from azur_cloud import CloudDisconnected, InputPaused, field, map_title, world
-    from azur.quests.panel import quest_panel
+    from azur_cloud import CloudDisconnected, InputPaused, map_title, world
+    from azur.quests.panel import journal_open, quest_panel
     from azur.quests.resources import source_root
 
     manifest = (
@@ -113,9 +113,7 @@ def main(argv=None):
                             "deferred": deferred,
                         }
                     frame = client.frame()
-                    if map_title(frame):
-                        field(client)
-                    elif not world(frame):
+                    if not (world(frame) or map_title(frame) or journal_open(frame)):
                         raise
                     deferred[title] = {
                         "at": time.time(),

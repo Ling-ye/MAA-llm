@@ -63,6 +63,16 @@ def held_at_goal(event, step):
     )
 
 
+def journal_open(frame):
+    from .vision import labels, quest_ocr
+
+    ocr = quest_ocr()
+    words = labels(frame, (0, 0, 175, 84), ocr, 2.8) + labels(
+        frame, (245, 620, 1050, 687), ocr, 2.8
+    )
+    return journal_tabs(frame, words) is not None
+
+
 def quest_panel(client, directory, state):
     from azp.vision import mask_uid_image
     from .vision import labels, quest_ocr, world_quest_marker
@@ -889,6 +899,87 @@ def quest_panel(client, directory, state):
             click(tab)
         return capture("side-quest-list")
 
+    catalog_file = catalog("side-quest-index.json")
+    names = (
+        set(json.loads(catalog_file.read_text("utf8"))["quests"])
+        if catalog_file.is_file()
+        else set()
+    )
+    seen_in_hud = set(state.get("hud_quest_titles", []))
+    waiting = state.setdefault("waiting_side_quests", {})
+    account_titles = state.setdefault("listed_side_quests", {})
+    observed_now = set()
+
+    def entries(words):
+        return journal_entries(words, names | seen_in_hud)
+
+    def scan_pages(wanted=None):
+        nonlocal f, items, path
+        observed_now.clear()
+
+        def page():
+            if not category(items):
+                raise RuntimeError("The side quest category is no longer selected")
+            visible = entries(items)
+            for name, _ in visible:
+                account_titles.setdefault(name, str(path))
+                observed_now.add(name)
+            return {name for name, _ in visible}
+
+        # A click on the track moves by a page. Once at the top, move the
+        # thumb in short overlapping steps so a clipped row reappears in full.
+        previous = page()
+        if wanted in previous:
+            return False
+        visited_top = {frozenset(previous)}
+        while True:
+            click((457, 90))
+            f, items, path = capture("quest-list-top")
+            current = page()
+            if wanted in current:
+                return False
+            if frozenset(current) in visited_top:
+                break
+            visited_top.add(frozenset(current))
+        pages = [str(path)]
+        covered = bool(current)
+        for start in range(100, 580, 55):
+            end = min(start + 55, 580)
+            client.check()
+            if not client.backend.drag(
+                457 * 1.5,
+                start * 1.5,
+                457 * 1.5,
+                end * 1.5,
+                duration=0.7,
+                gw=client.window,
+            ):
+                raise RuntimeError("Quest journal scrollbar drag was not delivered")
+            time.sleep(0.6)
+            f, items, path = capture("quest-list-page")
+            previous, current = current, page()
+            if wanted in current:
+                return False
+            covered = covered and bool(previous & current)
+            if current != previous:
+                pages.append(str(path))
+        click((457, 580))
+        f, items, path = capture("quest-list-bottom")
+        bottom = page()
+        covered = covered and len(pages) > 1 and bool(current & bottom)
+        pages.append(str(path))
+        state["journal_inventory"] = {
+            "method": "scrollbar",
+            "run": state["quest_run_id"],
+            "current_titles": sorted(observed_now),
+            "pages": pages,
+            "overlapping_pages": covered,
+        }
+        atomic_json(
+            directory / "quest-journal-inventory.json", state["journal_inventory"]
+        )
+        return covered
+
     pending_progress = state.get("completed_pending_choice")
     selected = state.get("selected_side_quest")
     prior = next(
@@ -960,87 +1051,6 @@ def quest_panel(client, directory, state):
         if total:
             state["quest_counter"] = total
         controls = TRACK_ON | TRACK_OFF
-        catalog_file = catalog("side-quest-index.json")
-        names = (
-            set(json.loads(catalog_file.read_text("utf8"))["quests"])
-            if catalog_file.is_file()
-            else set()
-        )
-        seen_in_hud = set(state.get("hud_quest_titles", []))
-        waiting = state.setdefault("waiting_side_quests", {})
-        account_titles = state.setdefault("listed_side_quests", {})
-        observed_now = set()
-
-        def entries(words):
-            return journal_entries(words, names | seen_in_hud)
-
-        def scan_pages(wanted=None):
-            nonlocal f, items, path
-            observed_now.clear()
-
-            def page():
-                if not category(items):
-                    raise RuntimeError("The side quest category is no longer selected")
-                visible = entries(items)
-                for name, _ in visible:
-                    account_titles.setdefault(name, str(path))
-                    observed_now.add(name)
-                return {name for name, _ in visible}
-
-            # A click on the track moves by a page. Once at the top, move the
-            # thumb in short overlapping steps so a clipped row reappears in full.
-            previous = page()
-            if wanted in previous:
-                return False
-            visited_top = {frozenset(previous)}
-            while True:
-                click((457, 90))
-                f, items, path = capture("quest-list-top")
-                current = page()
-                if wanted in current:
-                    return False
-                if frozenset(current) in visited_top:
-                    break
-                visited_top.add(frozenset(current))
-            pages = [str(path)]
-            covered = bool(current)
-            for start in range(100, 580, 55):
-                end = min(start + 55, 580)
-                client.check()
-                if not client.backend.drag(
-                    457 * 1.5,
-                    start * 1.5,
-                    457 * 1.5,
-                    end * 1.5,
-                    duration=0.7,
-                    gw=client.window,
-                ):
-                    raise RuntimeError("Quest journal scrollbar drag was not delivered")
-                time.sleep(0.6)
-                f, items, path = capture("quest-list-page")
-                previous, current = current, page()
-                if wanted in current:
-                    return False
-                covered = covered and bool(previous & current)
-                if current != previous:
-                    pages.append(str(path))
-            click((457, 580))
-            f, items, path = capture("quest-list-bottom")
-            bottom = page()
-            covered = covered and len(pages) > 1 and bool(current & bottom)
-            pages.append(str(path))
-            state["journal_inventory"] = {
-                "method": "scrollbar",
-                "run": state["quest_run_id"],
-                "current_titles": sorted(observed_now),
-                "pages": pages,
-                "overlapping_pages": covered,
-            }
-            atomic_json(
-                directory / "quest-journal-inventory.json", state["journal_inventory"]
-            )
-            return covered
-
         visible = entries(items)
         pending = state.get("pending_quest_completions", {})
         scan_complete = False
@@ -1393,17 +1403,24 @@ def quest_panel(client, directory, state):
     from azp.vision import check_hud_state
 
     def set_tracking(title, enabled):
-        frame, words = rows()
-        frame, words, p = open_category(frame, words)
-        match = [
-            pt
-            for text, pt in words
-            if text == title and pt[0] < 500 and 60 < pt[1] < 625
-        ]
-        if len(match) != 1:
-            raise RuntimeError("Could not identify the same journal entry: " + title)
-        click(match[0])
-        frame, words = rows()
+        nonlocal f, items, path
+        f, items, path = open_category(*rows())
+        if not read_journal_goal(f, items, title):
+            match = [pt for name, pt in entries(items) if name == title]
+            if not match:
+                scan_pages(title)
+                match = [pt for name, pt in entries(items) if name == title]
+            if len(match) != 1:
+                raise RuntimeError(
+                    "Could not identify the same journal entry: " + title
+                )
+            click(match[0])
+            f, items = rows()
+            if not read_journal_goal(f, items, title):
+                raise RuntimeError(
+                    "Journal selection could not be corroborated for " + title
+                )
+        frame, words = f, items
         positive = TRACK_ON
         negative = TRACK_OFF
         toggle = named(words, positive if enabled else negative)

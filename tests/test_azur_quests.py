@@ -57,7 +57,10 @@ class QuestTests(unittest.TestCase):
                 patch("azur_quests.subprocess.Popen", return_value=watcher)
             )
             stack.enter_context(patch("azur_cloud.map_title", return_value=False))
-            stack.enter_context(patch("azur_cloud.world", return_value=True))
+            stack.enter_context(patch("azur_cloud.world", return_value=False))
+            stack.enter_context(
+                patch("azur.quests.panel.journal_open", return_value=True)
+            )
 
             def panel(_, directory, state):
                 self.assertEqual(directory, path.resolve())
