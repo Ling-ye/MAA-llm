@@ -104,6 +104,12 @@ python scripts/workflow.py step --game endfield --step recover-activity-rewards 
 
 每次提交前创建共享游戏日的独占 attempt，会话、资源或任务失败均保留原结果。回调结束后仍要核对实际画面。部分完成时可在当前空闲画面审核后调用 `close --mode execute` 对应的 workflow 步骤，附 `--home-evidence` 与 `--partial-close-reason`。收尾只记录云窗口退出。
 
+### 四号谷地：超额调度券兑换
+
+打开 `endfield_cloud.py inspect --page tickets-valley`（附当前云帧和 `--execute`），首先确认谷地稳定需求页和实际调度券上限。若超过 3,000 万，只买「雅各布的遗产」，可按当前原价或折扣价，绝不使用正常额度或替换其他商品。按对话框精确余额算 `min(库存, (余额 - 上限) // 单价)`，小于 1 件、已售罄或上限/身份不明即跳过。
+
+`scripts/endfield_valley_overflow.py` 是监督入口，须核对当前 1280×720 实机画面：`open --frame <货架> --xy <商品中心> --execute`，`quantity --frame <对话框> --xy <数量控制> --execute`，`buy --frame <最终对话框> --shelf <货架> --xy <确认中心> --balance <精确余额> --cap 30000000 --stock <库存> --price <单价> --count <数量> --total <总额> --execute`。购买前 Maa OCR 必须交叉验证商品、数量、单价、库存、总额和精确余额。购买后 `verify --frame <原始购买成功帧> --xy <奖励关闭控件> --execute` 核实实际到账，复查余额及剩余库存；效果不明时不再次点购买。此专项不改变其他商品或武陵规则。
+
 ## 本次实测范围
 
 Windows 上已从源码构建 MaaCore、MaaEnd CloudShell 以及 Go/C++ 代理，并用少前 2 的上游安装器装配源码任务。已使用 CloudShell、CloudWeb 真实控制器和同提交的领奖节点完成一次云端日常领取，并独立检查游戏内活跃度变化。在已解锁的同用户 RDP 上，单条 prepare_game 命令从无 CloudShell 进程启动至帝江号大世界，正常返回场景截图；生产和线索快收分别核对了奖励页。好友余量及两个环境监测终端另经云端导航观察，同日原业务回执保留其实际执行路线。另在真实云会话中对两区运行 AutoSell，一个地区触线停卖，另一区的合格商品经监督调量并调用源码节点实际出售；核对了成功弹窗、库存减少数量和精确余额增量。源码调用覆盖与整套日常实机验收分别报告。个人回执、截图及账号配置仅保存在本地运行目录。
@@ -112,6 +118,10 @@ Windows 上已从源码构建 MaaCore、MaaEnd CloudShell 以及 Go/C++ 代理�
 
 - 信用先领：按原生区域分别识别「收取信用」和「无待领取信用」，不识别不点击或刷新；领取后同时核对状态改变与余额增量。每架只买嵌晶玉、武库配额，以及至少减 75% 的协议棱柱和折金票。协议圆盘、协议圆盘组和协议棱柱组不在清单。每次只提交一个已审核商品；用 card_roi 和 item_name_roi 绑定实际单卡，棱柱和折金票还需卡内 discount_roi，购买弹窗独立核对商品、价格和余额，提交后核对实际扣款。旧「购买任意物品」与稳健刷新回退均禁用。无符合且可买的目标时，按 80/120/160/200 的现行价格、余额和每日信用预算逐次刷新；云端白名单商品不沿用旧 PC 的 400 单品价格上限，每次都重新审核四种商品。
 - 默认 currency-highest 调原生 ProtocolSpace，T-Creds（锡币之祝）五级、单倍、自然理智、成功场数不限，不走库存检查、不吃药、不耗双倍许可。实机核对关卡和单次消耗，刷到理智低于单次花费才验收（审核字段 tier、reward、sanity_cost、sanity_remaining、single_reward_verified、evidence_sha256）；最高档未解锁、战斗失败或未到理智不足，不算完成，不自动降档。保留旧账本，不重放未知提交。
+
+### 同游戏日补刷五级金币之祝
+
+`currency-auto --currency-count 2 --execute --home-evidence <当前云端画面>` 仅用自然理智单倍刷两次。不指定次数时按五级关卡的实测理智余额和每次 80 点计算。旧的已验收账本只用于审计，不阻止新恢复的理智；补刷独立记账，未验收的战斗仍阻止再次提交。换券前可用 `inspect --page tickets-valley` 和 `inspect --page tickets-wuling` 查看两区余额，不触发交易。
 
 ### 原生识别替代逐架人工判断
 

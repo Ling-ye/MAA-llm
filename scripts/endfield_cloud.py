@@ -61,7 +61,7 @@ def description(step, index):
             "supervised_journal": step.startswith("transfer-")}
 
 
-def inventory_overrides(*, currency_fallback=False, highest_currency=False):
+def inventory_overrides(*, currency_fallback=False, highest_currency=False, currency_count=None):
     """Materialize the selected currency or legacy inventory options of the pinned source."""
     from maa_source import interface_tasks
     from policy_integrity import read_policy
@@ -87,6 +87,10 @@ def inventory_overrides(*, currency_fallback=False, highest_currency=False):
                             ProtocolSpaceTab="OperatorProgression", OperatorProgression="T-Creds",
                             ProtocolSpaceLevel="ProtocolSpaceLevel01")
             del selected["SupplyPlanLimits"], selected["ProtocolSpaceObtainModeClaim"]
+    if currency_count is not None:
+        if not highest_currency or type(currency_count) is not int or not 1 <= currency_count <= 4:
+            raise ValueError("Only 1–4 tier-five clears may be requested per bounded batch")
+        selected = dict(selected, ProtocolSpaceSuccessCount=f"ProtocolSpaceSuccessCount{currency_count}")
     result = {}
     def merge(dest, patch):
         for key, value in patch.items():
@@ -156,12 +160,12 @@ def request(step, index, review=None):
     return entry, override
 
 
-def verify_visual(root, step, image, note, result=None, *, locked=False):
+def verify_visual(root, step, image, note, result=None, *, locked=False, receipt=None):
     from endfield_mxu_basic import digest
     day = game_day()
     if not note or not note.strip() or image is None:
         raise ValueError("Supply the observed result and the reviewed image")
-    link = active_attempt_file(root, day, step)
+    link = receipt or active_attempt_file(root, day, step)
     with (nullcontext() if locked else exclusive_lock(root / "state/pipeline.lock")):
         report = json.loads(link.read_text("utf8"))
         if (report["step"], report["game_day"], report["status"]) != (step, day, "awaiting_visual_verification"):
@@ -181,7 +185,7 @@ def verify_visual(root, step, image, note, result=None, *, locked=False):
         from endfield_cloud_audit import NATIVE_REVIEW
         if step == "currency-highest":
             from endfield_cloud_audit import validate_currency
-            validate_currency(result, proof["sha256"])
+            validate_currency(result, proof["sha256"], batch=report.get("currency_batch"))
             report["result_review"] = result
         if step in NATIVE_REVIEW:
             from endfield_mxu_basic import check_native_review
@@ -607,6 +611,8 @@ INSPECTION_ENTRIES = {
     "credit": "CreditShoppingMain",
     "map": "SceneEnterMapAny",
     "currency-tier": "ProtocolSpaceSchedule",
+    "tickets-valley": "SceneEnterMenuRegionalDevelopmentValleyIVStockRedistribution",
+    "tickets-wuling": "SceneEnterMenuRegionalDevelopmentWulingStockRedistribution",
     "outskirts": "EnvironmentMonitoringGoToOutskirtsMonitoringTerminal",
     "marker-stone": "EnvironmentMonitoringGoToMarkerStoneMonitoringTerminal",
 }
@@ -679,7 +685,39 @@ def inspect_page(root, src, page, review=None):
                 "screen":str(screen),"daily_task_submitted":False}
 
 
-def run_task(root, src, step, review, transaction=None, *, recover_valley=False, finish_form=False):
+def currency_prior(root, day, prior):
+    """A settled same-day currency task is history, not a lock on regenerated sanity."""
+    from endfield_cloud_audit import checked_step
+    from endfield_mxu_basic import digest
+    base = attempt_file(root, day, "currency-highest")
+    blockers = []
+    for item in prior:
+        if item == base:
+            if checked_step(root, day, "currency-highest") == "verified":
+                continue
+        elif item == attempt_file(root, day, "dijiang-cabins"):
+            data = definition(item)
+            # A terminal cabin-collection failure cannot spend sanity. Keep its receipt
+            # and leave it unresolved for every other gameplay step.
+            if (data.get("status"), data.get("step"), data.get("entry"), data.get("game_day"),
+                    data.get("controller"), data.get("commit")) == (
+                    "failed", "dijiang-cabins", "DijiangRewards", day, "CloudWeb", PINS["endfield"][2]):
+                run = Path(data["run"]).resolve(strict=True)
+                if run.is_relative_to((root / "runs").resolve()) and all(
+                        digest(run / name) == data.get(key) for name, key in
+                        (("before.png", "before_sha256"), ("after.png", "after_sha256"),
+                         ("request.json", "request_sha256"))):
+                    continue
+        blockers.append(item)
+    # Verified supplemental receipts must also pass the same artifact checks.
+    for item in (root / "state").glob(f"endfield-cloud-{day}-currency-highest-repeat-*.attempt.json"):
+        if item not in blockers and checked_step(root, day, "currency-highest", receipt=item) != "verified":
+            blockers.append(item)
+    return blockers
+
+
+def run_task(root, src, step, review, transaction=None, *, recover_valley=False, finish_form=False,
+             currency_batch=None):
     from endfield_mxu_basic import digest, match_review
     index = catalog("endfield")
     entry, overrides = request(step, index, transaction)
@@ -689,6 +727,13 @@ def run_task(root, src, step, review, transaction=None, *, recover_valley=False,
             raise ValueError("Use the current pre-submission review and matching screen")
     today = game_day()
     prior = prior_attempts(root, today, step)
+    if currency_batch is not None:
+        if step != "currency-highest":
+            raise ValueError("Currency batch can only run the tier-five currency stage")
+        count, start = (currency_batch[k] for k in ("count", "sanity_start"))
+        if type(count) is not int or not 1 <= count <= 4 or type(start) is not int or not count * 80 <= start <= 360:
+            raise ValueError("Not enough verified natural sanity for the requested clears")
+        overrides.update(inventory_overrides(highest_currency=True, currency_count=count))
     if step == "inventory-currency-fallback":
         if not navigation_reconciled(root, today, navigation.INVENTORY):
             raise ValueError("Fixed currency fallback requires proof that target-inventory failed before combat")
@@ -708,6 +753,11 @@ def run_task(root, src, step, review, transaction=None, *, recover_valley=False,
                            for phase in ("currency-highest", "inventory-currency-fallback"))):
             raise ValueError("Need initial partial rewards and a verified fallback fight before the last claim")
     receipt = active_attempt_file(root, today, step)
+    blockers = prior
+    if step == "currency-highest" and currency_batch is not None:
+        blockers = currency_prior(root, today, prior)
+        if receipt.exists() and not blockers:
+            receipt = attempt_file(root, today, step + "-repeat-" + uuid.uuid4().hex)
     if step == navigation.CURRENCY and navigation_reconciled(root, today, step):
         entry = navigation.CURRENCY_READY
         overrides.update(navigation.currency_entry_patch())
@@ -729,8 +779,8 @@ def run_task(root, src, step, review, transaction=None, *, recover_valley=False,
         receipt, recovery = valley_recovery_receipt(root, today, prior)
         overrides["AutoSellMain"] = {"next": ["[JumpBack]AutoSellScanValleyIVMain",
                                               "[JumpBack]AutoSellExecuteValleyIVMain", "AutoSellFinish"]}
-    elif prior:
-        raise ValueError("Existing same-day attempt requires review: " + ", ".join(p.name for p in prior))
+    elif blockers:
+        raise ValueError("Existing same-day attempt requires review: " + ", ".join(p.name for p in blockers))
     if step == navigation.CURRENCY_NOOP and receipt == navigation.tier_five_receipt(attempt_file(root,today,step)):
         entry = navigation.TIER_FIVE_ENTRY
         overrides.update(navigation.tier_five_patch())
@@ -759,6 +809,8 @@ def run_task(root, src, step, review, transaction=None, *, recover_valley=False,
                   "status": "submitting"}
         if step == "inventory-currency-fallback":
             report["currency_fallback_review"] = transaction
+        if currency_batch is not None:
+            report["currency_batch"] = currency_batch
         if recovery:
             report["recovery"] = recovery
         if extra:
@@ -783,7 +835,7 @@ def run_task(root, src, step, review, transaction=None, *, recover_valley=False,
             raise
         finally:
             atomic_json(receipt, report)
-    return report
+    return {**report, "receipt_path": str(receipt)}
 
 
 def observe_extra(root, step, review, *, locked=False):
@@ -812,6 +864,7 @@ def main(argv=None):
     p.add_argument("--review", type=Path)
     p.add_argument("--observation")
     p.add_argument("--page", choices=INSPECTION_ENTRIES)
+    p.add_argument("--currency-count", type=int, choices=(1, 2, 3, 4))
     p.add_argument("--enter-game", action="store_true")
     p.add_argument("--workflow-output", action="store_true", help=argparse.SUPPRESS)
     p.add_argument("--partial-close-reason")
@@ -915,7 +968,18 @@ def main(argv=None):
                     if not a.home_evidence:
                         raise ValueError("Supply a fresh game frame for this session")
                     if a.action == "currency-auto":
-                        attempt = run_task(root,src,"currency-highest",a.home_evidence)
+                        page = inspect_page(root, src, "currency-tier", a.home_evidence)
+                        if page["status"] != "page_reached":
+                            raise ValueError("Could not locate the tier-five currency page")
+                        start_evidence = Path(page["screen"])
+                        _, start = native_read(root, src, read_currency, saved_screen=start_evidence)
+                        available = start["sanity_remaining"] // start["sanity_cost"]
+                        count = a.currency_count if a.currency_count is not None else available
+                        if not available and a.currency_count is None:
+                            output({"status":"observed","sanity":start,"game_action_performed":False})
+                            return 0
+                        attempt = run_task(root,src,"currency-highest",start_evidence,
+                                           currency_batch={"count":count,"sanity_start":start["sanity_remaining"]})
                         if attempt.get("status") != "awaiting_visual_verification":
                             raise ValueError("Currency run did not settle; inspect original before retrying")
                         observed = Path(attempt["run"])/"after.png"
@@ -928,7 +992,7 @@ def main(argv=None):
                     facts["evidence_sha256"] = digest(evidence)
                     if a.action == "currency-auto":
                         report = verify_visual(root,"currency-highest",evidence,"Native tier-five and remaining sanity OCR",
-                                               facts,locked=True)
+                                               facts,locked=True,receipt=Path(attempt["receipt_path"]))
                     else:
                         report = {"status":"recognized","sanity":facts,"game_action_performed":False}
                 elif a.action == "credit-auto":

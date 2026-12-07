@@ -93,6 +93,8 @@ def step_command(game, step, args, mode):
         if mode == "verify" and runnable(sid):
             return ["endfield_cloud.py","verify","--step",sid,"--home-evidence",get("home_evidence"),
                     "--observation",get("observation")] + extra
+        if mode == "execute" and sid == "currency-highest":
+            return ["endfield_cloud.py","currency-auto","--execute","--home-evidence",get("home_evidence")]
         if mode == "execute" and runnable(sid):
             return ["endfield_cloud.py","run","--step",sid,"--execute","--home-evidence",get("home_evidence")] + extra
         raise ValueError("This phase requires a reviewed CloudWeb adapter or supervised review")

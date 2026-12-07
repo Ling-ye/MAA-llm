@@ -114,3 +114,41 @@ class Checklist(unittest.TestCase):
         checks = {r["stage"]:r["status"] for r in review(None, Path("."), report=results)["checks"]}
         self.assertNotIn(prefix + "0", checks)
         self.assertEqual(checks[prefix + "80"], "recorded_verified")
+
+    def test_same_day_mxu_close_proof_is_separate_from_daily_completion(self):
+        from endfield_pc_review import review
+        day = "2026-01-01"
+        report = lambda *_: {"game_day":day, "stages":[]}
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            state = root / "state"
+            state.mkdir()
+            receipt = state / f"endfield-{day}-mxu-close.json"
+            record = {"game":"endfield", "game_day":day, "status":"closed", "game_closed":True}
+            receipt.write_text(json.dumps(record), encoding="utf-8")
+            result = review(day, root, report=report)
+            self.assertFalse(result["verified_complete"])
+            self.assertEqual(result["cleanup"]["status"], "recorded_verified")
+            self.assertTrue(result["cleanup"]["game_closed"])
+
+    def test_missing_preserves_legacy_but_pending_invalid_or_wrong_day_do_not_confirm(self):
+        from endfield_pc_review import review
+        day = "2026-01-01"
+        legacy = {"game":"endfield", "stage":"endfield.cleanup", "status":"recorded_verified"}
+        report = lambda *_: {"game_day":day, "stages":[legacy]}
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            state = root / "state"
+            state.mkdir()
+            receipt = state / f"endfield-{day}-mxu-close.json"
+            self.assertEqual(review(day, root, report=report)["cleanup"], legacy)
+            base = {"game":"endfield", "game_day":day, "status":"closed", "game_closed":True}
+            cases = [dict(base, status="close_requested", game_closed=False),
+                     dict(base, status="unconfirmed", game_closed=False),
+                     dict(base, game_day="2025-12-31"), dict(base, game_closed=1), []]
+            for case in cases:
+                with self.subTest(case=case):
+                    receipt.write_text(json.dumps(case), encoding="utf-8")
+                    self.assertEqual(review(day, root, report=report)["cleanup"]["status"], "review_required")
+            receipt.write_text("{", encoding="utf-8")
+            self.assertEqual(review(day, root, report=report)["cleanup"]["status"], "review_required")

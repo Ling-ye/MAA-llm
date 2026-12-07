@@ -4,13 +4,34 @@ import json
 from pathlib import Path
 
 from daily_audit import audit
-from endfield_extra_audit import read
+from endfield_extra_audit import read, within
 
 REQUIRED = (
     "endfield.daily", "endfield.visits", "endfield.cabins",
     "endfield.environment_monitoring", "endfield.stock_sell", "endfield.stock_buy",
 )
 
+
+
+def pc_cleanup(day, root, legacy):
+    """A PC close is historical evidence, not a live process or daily completion check."""
+    receipt = Path(root) / "state" / f"endfield-{day}-mxu-close.json"
+    row = {"stage":"endfield.cleanup", "game":"endfield", "status":"review_required",
+           "source":"mxu_pc_close", "receipt":str(receipt)}
+    try:
+        path = within(receipt, root)
+        if path != receipt.absolute():
+            raise ValueError("PC close receipt path redirected")
+        record = read(path)
+    except FileNotFoundError:
+        return legacy
+    except (OSError, ValueError, TypeError):
+        return {**row, "reason":"PC close receipt unreadable or invalid"}
+    if not isinstance(record, dict) or (record.get("game"), record.get("game_day")) != ("endfield", day):
+        return {**row, "reason":"PC close receipt is for another game or day"}
+    if record.get("status") == "closed" and record.get("game_closed") is True:
+        return {**row, "status":"recorded_verified", "game_closed":True}
+    return {**row, "reason":"PC close requested or not independently confirmed"}
 
 def review(day, root, *, report=audit):
     archive = report(day, root)
@@ -39,7 +60,7 @@ def review(day, root, *, report=audit):
     complete = all(row["status"] == "recorded_verified" for row in checks)
     return {"game_day":day, "mode":"read_only", "game_action_performed":False, "verified_complete":complete,
             "status":"verified_complete" if complete else "partial",
-            "cleanup":rows.get("endfield.cleanup", {"status":"review_required"}),
+            "cleanup":pc_cleanup(day, root, rows.get("endfield.cleanup", {"status":"review_required"})),
             "checks":checks}
 
 

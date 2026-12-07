@@ -24,17 +24,24 @@ def validate_activity(proof):
     return activity == 100 and sorted(tiers) == [20, 40, 60, 80, 100]
 
 
-def validate_currency(proof, evidence_sha256):
+def validate_currency(proof, evidence_sha256, *, batch=None):
     if (not isinstance(proof, dict) or proof.get("evidence_sha256") != evidence_sha256
             or proof.get("tier") != 5 or proof.get("reward") != "T-Creds"
             or proof.get("single_reward_verified") is not True):
         raise ValueError("Verify the live tier-five currency stage, reward and screenshot")
     cost, remaining = proof.get("sanity_cost"), proof.get("sanity_remaining")
+    if batch is not None:
+        start, count = batch.get("sanity_start"), batch.get("count")
+        if (cost != 80 or type(start) is not int or type(count) is not int or not 1 <= count <= 4
+                or not cost * count <= start <= 360 or type(remaining) is not int
+                or not start - cost * count <= remaining <= min(360, start - cost * count + 5)):
+            raise ValueError("Natural sanity decrease does not confirm the requested batch")
+        return
     if type(cost) is not int or type(remaining) is not int or not 0 <= remaining < cost <= 360:
         raise ValueError("Natural sanity must be below the reviewed single reward cost")
 
 
-def checked_step(root, day, step, *, include_post_fight=True):
+def checked_step(root, day, step, *, include_post_fight=True, receipt=None):
     if step.startswith("transfer-"):
         import endfield_valley_transfer as valley
         node = step.removeprefix("transfer-")
@@ -51,8 +58,8 @@ def checked_step(root, day, step, *, include_post_fight=True):
     from endfield_cloud import active_attempt_file, attempt_file, navigation_reconciled
     if step == "claim-daily-rewards" and include_post_fight and attempt_file(root, day, step + "-post-fight").exists():
         return checked_step(root, day, step + "-post-fight")
-    file = active_attempt_file(root, day, step)
-    if file != attempt_file(root, day, step) and not file.exists():
+    file = receipt or active_attempt_file(root, day, step)
+    if receipt is None and file != attempt_file(root, day, step) and not file.exists():
         return "navigation_reconciled_retry_pending"
     report = json.loads(file.read_text("utf8"))
     if (report["step"], report["game_day"], report["controller"]) != (step, day, "CloudWeb"):
@@ -88,7 +95,7 @@ def checked_step(root, day, step, *, include_post_fight=True):
         if facts.get("evidence_sha256") != proof["sha256"] or not validate_activity(facts):
             return "partial_activity"
     if step == "currency-highest":
-        validate_currency(report.get("result_review"), proof["sha256"])
+        validate_currency(report.get("result_review"), proof["sha256"], batch=report.get("currency_batch"))
     if step in NATIVE_REVIEW:
         from endfield_mxu_basic import check_native_review
         check_native_review(root, step, report.get("result_review", {}), day, fresh=False)
