@@ -125,7 +125,7 @@ def quest_panel(client, directory, state):
         if not (question and button and named(items, {"取消"})):
             return None
         click(button)
-        client.wait(world, timeout=45)
+        client.wait(world, timeout=120)
         return capture("quest-travel-arrival")
 
     def category(items):
@@ -151,13 +151,26 @@ def quest_panel(client, directory, state):
         )
         return journal_tabs(frame, text)
 
+    def read_journal_goal(frame, words, title):
+        instruction = journal_instruction(words, title)
+        if instruction:
+            return instruction
+        headings = labels(frame, (480, 94, 1100, 143), ocr, 3)
+        details = labels(frame, (490, 190, 1100, 246), ocr, 3)
+        return journal_instruction(headings + details, title)
+
     def tracked_map(frame, words, title):
         return (
             title
             and map_title(frame)
-            and any(t == title and x > 870 for t, (x, y) in words)
             and any(t == "任务目标" for t, pt in words)
             and named(words, TRACK_OFF)
+            and (
+                any(t == title and x > 870 for t, (x, y) in words)
+                or any(
+                    t == title for t, _ in labels(frame, (880, 63, 1270, 175), ocr, 3)
+                )
+            )
         )
 
     def leave_map(frame, words):
@@ -961,70 +974,85 @@ def quest_panel(client, directory, state):
         def entries(words):
             return journal_entries(words, names | seen_in_hud)
 
-        def scroll_list(direction, wanted=None):
+        def scan_pages(wanted=None):
             nonlocal f, items, path
-            seen = set()
-            dragged = set()
-            while category(items):
-                visible = entries(items)
-                if not visible:
-                    break
-                for t, p in visible:
-                    account_titles.setdefault(t, str(path))
-                    observed_now.add(t)
-                if wanted and any(t == wanted for t, p in visible):
-                    break
-                signature = tuple((t, round(p[1] / 8)) for t, p in visible)
-                client.check()
-                if signature in seen:
-                    if signature in dragged:
-                        break
-                    dragged.add(signature)
-                    start, end = (230, 475) if direction > 0 else (475, 230)
-                    if not client.backend.drag(
-                        370 * 1.5, start * 1.5, 370 * 1.5, end * 1.5, gw=client.window
-                    ):
-                        raise RuntimeError("Quest list drag was not delivered")
-                else:
-                    seen.add(signature)
-                    if not client.backend.scroll(
-                        3 * direction, 370, 520, gw=client.window
-                    ):
-                        continue
-                time.sleep(0.55)
-                f, items, path = capture("quest-list-page")
-            if not category(items):
-                raise RuntimeError(
-                    "Quest category changed while reading the side quest list"
-                )
-            return len(seen) > 1
+            observed_now.clear()
 
-        visible = entries(items)
-        if (
-            visible
-            and state.get("journal_inventory", {}).get("method") != "wheel_and_drag"
-        ):
-            scroll_list(1)
-            moved = scroll_list(-1)
-            scroll_list(1)
+            def page():
+                if not category(items):
+                    raise RuntimeError("The side quest category is no longer selected")
+                visible = entries(items)
+                for name, _ in visible:
+                    account_titles.setdefault(name, str(path))
+                    observed_now.add(name)
+                return {name for name, _ in visible}
+
+            # A click on the track moves by a page. Once at the top, move the
+            # thumb in short overlapping steps so a clipped row reappears in full.
+            previous = page()
+            if wanted in previous:
+                return False
+            visited_top = {frozenset(previous)}
+            while True:
+                click((457, 90))
+                f, items, path = capture("quest-list-top")
+                current = page()
+                if wanted in current:
+                    return False
+                if frozenset(current) in visited_top:
+                    break
+                visited_top.add(frozenset(current))
+            pages = [str(path)]
+            covered = bool(current)
+            for start in range(100, 580, 55):
+                end = min(start + 55, 580)
+                client.check()
+                if not client.backend.drag(
+                    457 * 1.5,
+                    start * 1.5,
+                    457 * 1.5,
+                    end * 1.5,
+                    duration=0.7,
+                    gw=client.window,
+                ):
+                    raise RuntimeError("Quest journal scrollbar drag was not delivered")
+                time.sleep(0.6)
+                f, items, path = capture("quest-list-page")
+                previous, current = current, page()
+                if wanted in current:
+                    return False
+                covered = covered and bool(previous & current)
+                if current != previous:
+                    pages.append(str(path))
+            click((457, 580))
+            f, items, path = capture("quest-list-bottom")
+            bottom = page()
+            covered = covered and len(pages) > 1 and bool(current & bottom)
+            pages.append(str(path))
             state["journal_inventory"] = {
-                "observed_titles": list(account_titles),
-                "observed_scroll": moved,
-                "method": "wheel_and_drag",
-                "last_page": str(path),
+                "method": "scrollbar",
+                "run": state["quest_run_id"],
+                "current_titles": sorted(observed_now),
+                "pages": pages,
+                "overlapping_pages": covered,
             }
             atomic_json(
                 directory / "quest-journal-inventory.json", state["journal_inventory"]
             )
+            return covered
+
+        visible = entries(items)
+        pending = state.get("pending_quest_completions", {})
+        scan_complete = False
+        if visible and (
+            pending
+            or state.get("journal_inventory", {}).get("run") != state["quest_run_id"]
+        ):
+            scan_complete = scan_pages()
             visible = entries(items)
         for t, p in visible:
             account_titles.setdefault(t, str(path))
-        pending = state.get("pending_quest_completions", {})
-        if pending and visible:
-            scroll_list(1)
-            scroll_list(-1)
-            scroll_list(1)
-            visible = entries(items)
+        if pending and scan_complete:
             for name, toast in list(pending.items()):
                 if name not in observed_now and name in account_titles:
                     verify_title(name, toast, toast)
@@ -1077,7 +1105,7 @@ def quest_panel(client, directory, state):
             click(point)
             f, items, path = capture("quest-game-time-check")
             detail = " ".join(v for v, (x, y) in items if x > 480 and 190 < y < 245)
-            instruction = journal_instruction(items, t)
+            instruction = read_journal_goal(f, items, t)
             current = observed_objective(t, detail)
             if current and not waiting_for_game_time(current[1]):
                 waiting.pop(t)
@@ -1178,7 +1206,12 @@ def quest_panel(client, directory, state):
 
         available = [
             t
-            for t in account_titles
+            for t in dict.fromkeys(
+                [
+                    *state.get("journal_inventory", {}).get("current_titles", []),
+                    *(name for name, _ in visible),
+                ]
+            )
             if t not in waiting
             and t not in verified
             and t not in state.get("deferred_this_pass", {})
@@ -1186,8 +1219,7 @@ def quest_panel(client, directory, state):
         if available:
             wanted = min(available, key=rank)
             if not any(t == wanted for t, p in visible):
-                scroll_list(1, wanted)
-                scroll_list(-1, wanted)
+                scan_pages(wanted)
                 visible = entries(items)
         choices = [
             (t, p)
@@ -1225,11 +1257,11 @@ def quest_panel(client, directory, state):
                 and named(items, controls)
             ):
                 click(point)
-                _, items, path = capture("quest-details")
+                f, items, path = capture("quest-details")
             state["selected_side_quest"] = title
             if state.get("first_quest") == title:
                 state.pop("first_quest")
-            detail = journal_instruction(items, title)
+            detail = read_journal_goal(f, items, title)
             if detail:
                 state.setdefault("journal_instructions", {})[title] = dict(
                     detail, evidence=str(path)
@@ -1316,6 +1348,8 @@ def quest_panel(client, directory, state):
                     f, items, p = arrived
             if not world(f):
                 leave_map(f, items)
+        elif map_title(f):
+            leave_map(f, items)
         elif not world(f) and category(items):
             client.key("esc")
             time.sleep(0.9)
@@ -1602,7 +1636,7 @@ def quest_panel(client, directory, state):
             # Tasks outside the optional catalog can change their instruction.
             # Re-read the selected journal entry and corroborate it on the field HUD.
             page, journal_rows, proof = open_category(f, items)
-            instruction = journal_instruction(journal_rows, title)
+            instruction = read_journal_goal(page, journal_rows, title)
             if not instruction:
                 entries = [
                     pt for t, pt in journal_entries(journal_rows, {title}) if t == title
@@ -1610,7 +1644,7 @@ def quest_panel(client, directory, state):
                 if len(entries) == 1:
                     click(entries[0])
                     page, journal_rows, proof = capture("quest-current-details")
-                    instruction = journal_instruction(journal_rows, title)
+                    instruction = read_journal_goal(page, journal_rows, title)
             client.key("esc")
             client.wait(world, timeout=12)
             f, items = rows()

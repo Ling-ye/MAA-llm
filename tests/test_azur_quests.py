@@ -9,14 +9,24 @@ from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 
-from azur.quests.clock import requested_window, tick_matches
+from azur.quests.clock import requested_window, target_hour, tick_matches
 from azur.quests.completion import achieved, observe_goal
 from azur_quests import main
-from azur_session_stages import hud_confirms_quest, quest_interaction
+from azur_session_stages import hud_confirms_quest, journal_entries, quest_interaction
 from azur_cloud import InputPaused
 
 
 class QuestTests(unittest.TestCase):
+    def test_journal_duplicate_glyph_and_punctuation_keep_one_account_title(self):
+        rows = [
+            ("驮龙大调查", (230, 98)),
+            ("弗利斯城邦", (230, 115)),
+            ("修补雅尔哈弯顶」", (230, 148)),
+            ("新芽山谷", (230, 165)),
+        ]
+        names = ["驮驮龙大调查", "修补「雅尔哈穹顶」"]
+        self.assertEqual([name for name, _ in journal_entries(rows, names)], names)
+
     def test_share_quest_interacts_only_with_matching_prompt(self):
         goal = "与河狸仔分享烤鱼"
         self.assertTrue(quest_interaction(goal, "河狸仔"))
@@ -123,6 +133,7 @@ class QuestTests(unittest.TestCase):
 
     def test_narrow_and_overnight_windows(self):
         goal = "与缇缇交谈（在13点到14点继续）"
+        self.assertEqual(target_hour(requested_window(goal)), 13)
         self.assertTrue(
             tick_matches(goal, requested_window(goal), (13, 640, 420, "13:00"))
         )
@@ -130,6 +141,7 @@ class QuestTests(unittest.TestCase):
             tick_matches(goal, requested_window(goal), (15, 640, 420, "15:00"))
         )
         overnight = requested_window("在22点到2点继续")
+        self.assertEqual(target_hour(overnight), 0)
         self.assertTrue(tick_matches("", overnight, (1, 640, 420, "次日1:00")))
         self.assertFalse(tick_matches("", overnight, (12, 640, 420, "12:00")))
         self.assertIsNone(requested_window("与守卫交谈"))

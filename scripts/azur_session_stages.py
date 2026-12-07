@@ -226,10 +226,22 @@ def journal_entries(rows, known=()):
     regions={"新芽山谷","弗利斯城邦","夏露露村","家园海岛"}
     left=sorted(((t,p) for t,p in rows if 130<p[0]<471 and 68<p[1]<575),key=lambda r:r[1][1])
     found=[]
+    def index_text(text):
+        return re.sub(r"(.)\1+",r"\1",text.translate(str.maketrans("","","，,「」")))
+    normalized={t:index_text(t) for t in known}
     for i,(name,point) in enumerate(left):
         if name in regions:
             continue
         paired=(i+1<len(left) and left[i+1][0] in regions and 9<=left[i+1][1][1]-point[1]<=25)
-        if name in known or (paired and re.fullmatch(r"[\u4e00-\u9fffA-Za-z0-9·！？！「」]{2,24}",name)):
+        if name not in known and paired:
+            shown=index_text(name)
+            matches=[t for t,key in normalized.items() if key==shown]
+            if not matches and len(shown)>=6:
+                matches=[t for t,key in normalized.items()
+                         if key[:3]==shown[:3] and key[-1:]==shown[-1:] and len(key)==len(shown)
+                         and sum(a!=b for a,b in zip(key,shown))==1]
+            if len(matches)==1:
+                name=matches[0]
+        if name in known or (paired and re.fullmatch(r"[\u4e00-\u9fffA-Za-z0-9·，,！？「」]{2,24}",name)):
             found.append((name,point))
     return found

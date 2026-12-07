@@ -7,7 +7,7 @@ import time
 from azur_cloud import world
 from runner import atomic_json
 
-CLOCK_READER = 5
+CLOCK_READER = 6
 
 
 def requested_window(goal):
@@ -29,6 +29,11 @@ def requested_window(goal):
 def in_window(hour, window):
     start, end = window
     return start <= hour < end if start < end else hour >= start or hour < end
+
+
+def target_hour(window):
+    start, end = window
+    return (start + ((end - start) % 24 or 24) // 2) % 24
 
 
 def tick_matches(goal, window, tick):
@@ -141,7 +146,7 @@ def advance_quest_time(client, ocr, directory, goal, already_clock=False):
         previous_hour = None
         elapsed = 0.0
         target_delta = None
-        alternate = False
+        unchanged = 0
         last_width = None
         calibration = None
         for index in range(12):
@@ -161,11 +166,10 @@ def advance_quest_time(client, ocr, directory, goal, already_clock=False):
                 if not start:
                     break
                 log["initial_hour"] = start[0]
-                lo, hi = window
                 if "第二天" not in goal and in_window(start[0], window):
                     log["already_in_window"] = True
                     break
-                desired = (lo + ((hi - lo) % 24 or 24) / 2) % 24
+                desired = target_hour(window)
                 target_delta = (desired - start[0]) % 24
                 if "第二天" in goal:
                     target_delta = 24 + desired - start[0]
@@ -174,25 +178,15 @@ def advance_quest_time(client, ocr, directory, goal, already_clock=False):
                 elapsed = (hour - start[0]) % 24
             else:
                 change = (hour - previous_hour + 12) % 24 - 12
-                if abs(change) < 0.05 and not alternate:
-                    alternate = True
-                    right = [
-                        p
-                        for p in ticks
-                        if 1 < (p[0] - hour) % 24 <= 6 and p[1] > middle[1] + 30
-                    ]
-                    if not right:
+                if abs(change) < 0.05:
+                    unchanged += 1
+                    if unchanged > 2:
                         break
-                    tick = max(right, key=lambda p: p[1])
-                    click(tick[1], tick[2] - 20)
-                    log["actions"].append("select_later_tick")
-                    f, rows = sample("tick-" + str(index))
-                    continue
-                if abs(change) <= 0.05:
-                    break
-                if last_width is not None:
-                    calibration = abs(last_width / change)
-                elapsed += change
+                else:
+                    unchanged = 0
+                    if last_width is not None:
+                        calibration = abs(last_width / change)
+                    elapsed += change
             if tick_matches(goal, window, middle):
                 confirm = [
                     p for t, p in rows if t in ("确认", "确定", "调整", "确认调整")
@@ -220,10 +214,12 @@ def advance_quest_time(client, ocr, directory, goal, already_clock=False):
             if not spacing:
                 break
             gap = target_delta - elapsed
-            width = min(
-                310,
-                max(12, (calibration or float(np.median(spacing))) * min(5, abs(gap))),
-            ) * (1 if gap >= 0 else -1)
+            pixels_per_hour = float(np.median(spacing))
+            scale = pixels_per_hour if abs(gap) <= 2 else calibration or pixels_per_hour
+            width = max(12, scale * min(5, abs(gap)))
+            if unchanged and last_width is not None:
+                width = max(width, abs(last_width) + pixels_per_hour / 2)
+            width = min(310, width) * (1 if gap >= 0 else -1)
             client.check()
             if not client.backend.drag(
                 640 * 1.5,
