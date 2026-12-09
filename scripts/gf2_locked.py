@@ -93,10 +93,10 @@ def endpoint_gone(guest):
     return not matches or (len(matches) == 1 and matches[0] == [guest.cfg["serial"], "offline"])
 
 
-def no_pending(root):
+def no_pending(root, *, prestart_candidate=None):
     from mumu_daily import ITEMS, current_items, load_record
 
-    guard_replay(root)
+    guard_replay(root, prestart_candidate=prestart_candidate)
     now = utcnow()
     need(not any((load_record(root, g, item, now) or {}).get("status") in {"reserved", "unknown"}
                  for g in ITEMS for item in current_items(root, g, now)),

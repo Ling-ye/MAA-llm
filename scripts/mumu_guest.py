@@ -419,9 +419,9 @@ def unresolved(root):
     return contained(root, "state/guest-steps/gf2-last.json")
 
 
-def guard_replay(root):
+def guard_replay(root, *, prestart_candidate=None):
     from gf2_native import guard_pending
-    guard_pending(root)
+    guard_pending(root, prestart_candidate=prestart_candidate)
     if unresolved(root).exists():
         prior = load(unresolved(root))
         need(seal(prior) == prior and prior.get("status") in ("captured_unverified","acknowledged_no_replay"),

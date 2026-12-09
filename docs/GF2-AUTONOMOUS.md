@@ -23,6 +23,7 @@
 
 ```text
 python scripts/workflow.py plan --game gf2 --gf2-profile autonomous
+# 先通过 tea、cooking 监督步骤依次验证饮品和餐品的实际加成
 python scripts/workflow.py step --game gf2 --step autonomous-cycle --mode execute --reviewed-settings
 python scripts/workflow.py step --game gf2 --step dorm-recreation-rewards --mode execute
 ```
@@ -42,7 +43,9 @@ enter-commission|enter-cycle|enter-activity-floor|open-recreation|enter-recreati
 「循环结束」和「确认」后，才点该结算页的确认一次，核对返回并逐项查结果。
 看不到运行提示且约 2 分钟无有效变化时保留证据排查；约 20 分钟监控窗口结束
 仍在运行则登记 `cycle_monitor_deferred`，保留会话继续观察，不重发、不关游戏，
-也不回退旧体力流程。
+也不回退旧体力流程。跨过北京时间 05:00 后，上一游戏日的「结果未核实」循环回执
+原样保留，不再阻断新游戏日。已预约但尚未确认提交、仍在监控、以及当日未决回执继续
+拦截；新一轮仍须在游戏内确认未运行且当前页面可开始。
 
 「逸趣事件」只点本页可见且唯一的一键领取，检测奖励弹窗；看不到按钮时记录当前
 进度、核对已领档和距离下一档的场景，不把缺按钮当作完成。达到每日逸趣上限且下档
@@ -70,3 +73,15 @@ enter-commission|enter-cycle|enter-activity-floor|open-recreation|enter-recreati
 部分关卡有官方预设队伍；用游戏内自动战斗时等实际胜败，不因战斗时长判断失败。
 普通模式的 100% 不计为额外英雄完成；英雄进度在收集面板单独显示，不原样重试
 已明确失败的阵容，也不把限时首通并入每日定时任务。
+
+## 自主循环前的顺序与弹窗恢复
+
+固定顺序为 **饮品 → 餐品 → 自主循环**。先验收当日免费饮品，再预约/验收免费餐品；
+两项须在同一少前 2 客户端会话、同一北京时间 05:00 游戏日留下实际生效证据。仅
+进入页面、未领取、跳过或结果未知都不算完成，不会触发自主循环；非自主循环模式不受此顺序限制。
+
+如果上一版已打开精确的「尚未使用饮品及餐品，是否开始循环？」提示，而战斗尚未开始，
+可用 `python scripts/gf2_cycle.py cancel-prestart --execute` 恢复。此命令只识别该
+提示并点击「取消」，保留原尝试与截图，另记取消和返回未开始页面的回执。只有核实取消
+且随后完成两项加成后，同一日才可以创建一份新循环尝试。其他弹窗、运行中、身份变化
+或结果未确认都不重放；不点击「确认」跳过准备。

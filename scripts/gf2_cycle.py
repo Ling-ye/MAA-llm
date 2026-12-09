@@ -5,7 +5,7 @@ import json
 from pathlib import Path
 import time
 
-from gf2_native import and_node, guard_pending, journal_root, native_session, poll, validate_binding
+from gf2_native import and_node, cycle_game_day, journal_root, native_session, poll, validate_binding
 from maa_source import PINS, definition, verify
 
 LEGACY = "non-autonomous"
@@ -17,6 +17,12 @@ ORDERS = ([475, 0, 310, 90], r"^每日订单$")
 CYCLE_ENTRY = ([49, 645, 99, 29], r"^自主循环$")
 CYCLE_SETTING = ([990, 642, 157, 45], r"^加入循环(?:队列|列队)$")
 START = ([141, 630, 111, 39], r"^开始循环$")
+PRESTART_TITLE = ([576, 126, 129, 61], r"^提示$")
+PRESTART_MSG = ([421, 315, 444, 54], r"^尚未使用饮品及餐品[，,]是否开始循环[？?]$")
+PRESTART_CONFIRM = ([772, 510, 132, 61], r"^确认$")
+PRESTART_CANCEL = ([428, 510, 132, 61], r"^取消$")
+PRESTART = (PRESTART_TITLE, PRESTART_MSG, PRESTART_CONFIRM, PRESTART_CANCEL)
+CYCLE_PREPARATION = ("tea", "cooking")
 RUNNING = ([508, 650, 180, 36], r"^循环进行中[\s—–…－一-]*$")
 CYCLE_HARD_LIMIT = 20 * 60
 CYCLE_STALL_LIMIT = 120
@@ -60,7 +66,7 @@ def profile(name):
         return {"profile": name, "name": "非自主循环自动化", "core": "现有逐项日常", "supplements": supplements}
     if name == AUTONOMOUS:
         return {"profile": name, "name": "自主循环自动化", "core": "自主循环：完成已核准的游戏内任务",
-                "supplements": supplements, "on_unknown": "不重发、不再走旧体力流程"}
+                "supplements": supplements, "before_start": list(CYCLE_PREPARATION), "on_unknown": "不重发、不再走旧体力流程"}
     raise ValueError("Unknown GF2 profile")
 
 
@@ -78,6 +84,8 @@ def classify(phase, scan):
     def yes(anchor):
         return len(scan(*anchor)) == 1
 
+    if phase == "cancel-prestart":
+        return {"state":"prestart_prompt" if all(map(yes, PRESTART)) else "unknown"}
     if phase in NAV:
         return {"state":"ready" if all(map(yes, NAV[phase])) and not scan(*DENY) else "unknown"}
     if phase == "dorm":
@@ -205,17 +213,105 @@ def monitor_cycle(capture, folder, row, today, day, *, clock=time.monotonic, wai
         wait(6)
 
 
+def require_cycle_preparation(root, now, ident, *, read=None, full=True):
+    from mumu_daily import load_record
+    from supervised_evidence import need, stamp
+    read = load_record if read is None else read
+    approved = []
+    for item in CYCLE_PREPARATION if full else CYCLE_PREPARATION[:1]:
+        row = read(root, "gf2", item, now) or {}
+        status = row.get("status")
+        proof = row.get("after" if status == "verified" else "observation") or {}
+        facts = proof.get("facts", {})
+        need(bool(ident) and status in {"verified", "observed_already_done"} and proof.get("guest_identity") == ident
+             and (facts.get("effect_verified") is True if item == "tea" else
+                  facts.get("active_meal_effect_reviewed") is True),
+             "GF2 autonomous order: verify the active " + item + " on this guest first")
+        at = stamp(proof.get("at"))
+        need(at <= now and cycle_game_day(at) == cycle_game_day(now) and
+             (not approved or approved[-1] < at),
+             "GF2 autonomous order: verify the drink before the meal on the same game day")
+        approved.append(at)
+
+
+def cancel_prestart(root, ident, check, tasker, observe, old_observe, utcnow, day, save):
+    """Cancel exactly the untouched drink/meal warning; keep the original receipt and evidence."""
+    from mumu_guest import checked_png
+    from supervised_evidence import contained, need, seal
+    current = day()
+    base = journal_root(root)/current
+    path = base/"cycle-guarded.json"
+    marker = base/"cycle-prestart-cancel.json"
+    need(not marker.exists(), "GF2 pre-start cancellation already attempted; do not replay")
+    old = json.loads(path.read_text("utf8"))
+    need(seal(old) == old and old.get("status") == "effect_unverified"
+         and old.get("phase") == "cycle" and old.get("game_day") == current
+         and old.get("source_commit") == PINS["gf2"][2] and old.get("guest") == ident
+         and old.get("after", {}).get("state") == "modal" and old.get("do_not_retry") is True,
+         "No exact unresolved GF2 cycle prompt on this guest")
+    original = old["after_image"]
+    frame = contained(root, original["path"])
+    data = frame.read_bytes()
+    need(frame.parent == base/"cycle-guarded-evidence" and checked_png(data) == [1280,720]
+         and hashlib.sha256(data).hexdigest() == original["sha256"]
+         and old_observe(frame)["state"] == "prestart_prompt",
+         "Original GF2 screenshot does not prove this exact drink/meal warning")
+    folder = base/"cycle-prestart-cancel-evidence"
+    folder.mkdir(exist_ok=True)
+
+    def current_check():
+        check()
+        need(day() == current, "GF2 game day changed during pre-start cancellation")
+
+    def capture(phase, name):
+        current_check()
+        target = folder/(name + ".png")
+        facts = observe(phase, target)
+        current_check()
+        return facts, {"path":target.relative_to(root).as_posix(), "captured_at":utcnow().isoformat(),
+                       "sha256":hashlib.sha256(target.read_bytes()).hexdigest()}
+
+    facts, before = capture("cancel-prestart", "before")
+    need(facts["state"] == "prestart_prompt", "Live GF2 drink/meal warning not found")
+    body = {"phase":"cycle-prestart-cancel", "status":"reserved_no_replay", "game_day":current,
+            "guest":ident, "original_integrity":old["integrity_sha256"], "before_image":before,
+            "game_action_performed":None}
+    save(marker,body,exclusive=True)
+    try:
+        body["task_id"] = click_once(tasker,root,"DotGF2CancelPrestart",PRESTART,current_check)
+        for index in range(3):
+            after, snap = capture("cycle", f"after-{index}")
+            if after["state"] == "ready" and snap["sha256"] != before["sha256"]:
+                body.update(status="prestart_cancelled",after=after,after_image=snap,game_action_performed=True)
+                break
+            need(after["state"] not in {"running","ended"}, "Cycle was not an unconfirmed pre-start")
+            time.sleep(.6)
+        else:
+            raise RuntimeError("Did not return to idle cycle page; do not replay")
+    except BaseException as exc:
+        body.update(status="effect_unverified",reason=str(exc),do_not_retry=True)
+    finally:
+        save(marker,body)
+    return body
+
+
 def run_scope(root, phase, ident, check, tasker, observe, utcnow, day, save):
     """Reserve an exact per-day write before posting it. Never replay a reserved phase."""
     path = journal_root(root)/day()/(phase+"-guarded.json")
+    if phase == "cycle" and path.exists():
+        from gf2_native import verified_prestart_cancellation
+        if verified_prestart_cancellation(root, path, json.loads(path.read_text("utf8"))):
+            path = path.with_name("cycle-guarded-retry.json")
     if path.exists():
         prior = json.loads(path.read_text("utf-8"))
         return {"status":"already_reserved_no_replay","prior_status":prior["status"],
                 "game_action_performed":False}
+    if phase == "cycle":
+        require_cycle_preparation(root, utcnow(), ident)
     before = observe(phase)
     if before["state"] != "ready":
         return {"status":"observed_only","facts":before,"game_action_performed":False}
-    folder = path.parent / (phase+"-guarded-evidence")
+    folder = path.parent / (path.stem+"-evidence")
     folder.mkdir(parents=True, exist_ok=True)
 
     def capture(label):
@@ -274,9 +370,9 @@ def run_scope(root, phase, ident, check, tasker, observe, utcnow, day, save):
 
 def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument("action", choices=("plan","inspect","navigate","run"))
+    p.add_argument("action", choices=("plan","inspect","navigate","run","cancel-prestart"))
     p.add_argument("--profile", choices=(LEGACY,AUTONOMOUS))
-    p.add_argument("--phase", choices=(*WRITE_ANCHORS,*NAV,*TEMPLATE_NAV), default="cycle")
+    p.add_argument("--phase", choices=(*WRITE_ANCHORS,*NAV,*TEMPLATE_NAV,"cancel-prestart"), default="cycle")
     p.add_argument("--execute", action="store_true")
     p.add_argument("--frame", type=Path, help="Offline inspection of a captured runtime frame")
     p.add_argument("--workflow-output", action="store_true")
@@ -288,9 +384,8 @@ def main(argv=None):
     from project_paths import runtime_root
     from runner import exclusive_lock
     from supervised_evidence import Blocked, need, save
-    from datetime import timedelta, timezone
     def day():
-        return (utcnow().astimezone(timezone(timedelta(hours=8)))-timedelta(hours=5)).date().isoformat()
+        return cycle_game_day(utcnow())
     try:
         root = runtime_root()
         src = verify("gf2")
@@ -308,7 +403,7 @@ def main(argv=None):
             report = {**selected_profile(args.profile), "pinned_commit":PINS["gf2"][2],
                       "generic_confirm_disabled":True,"game_action_performed":False}
         else:
-            mutating = args.action in {"navigate","run"}
+            mutating = args.action in {"navigate","run","cancel-prestart"}
             need(mutating == args.execute, "live action requires --execute")
             if args.action == "run":
                 need(args.phase in WRITE_ANCHORS, "Unknown GF2 write scope")
@@ -322,8 +417,9 @@ def main(argv=None):
                 if args.execute:
                     from workflow import observe_handoff
                     require_execution("gf2")
-                    no_pending(root)
-                    guard_pending(root)
+                    exception = (journal_root(root)/day()/"cycle-guarded.json"
+                                 if args.action == "cancel-prestart" else None)
+                    no_pending(root, prestart_candidate=exception)
                     handoff = observe_handoff("gf2")
                     need(handoff["status"] == "clear", "GF2 single-game handoff is not clear: " +
                          ", ".join(handoff.get("conflicts", ())))
@@ -334,6 +430,12 @@ def main(argv=None):
                 _,_,tasker,observe = native_session(root,src,guest,classifier=classify)
                 if args.action == "run":
                     report = run_scope(root,args.phase,ident,check,tasker,observe,utcnow,day,save)
+                elif args.action == "cancel-prestart":
+                    need(args.phase == "cycle" and not args.reviewed_settings, "Cancel only the exact cycle warning")
+                    def old_observe(frame):
+                        _,_,_,offline = native_session(root,src,frame=frame,classifier=classify)
+                        return offline("cancel-prestart")
+                    report = cancel_prestart(root,ident,check,tasker,observe,old_observe,utcnow,day,save)
                 else:
                     facts = observe(args.phase)
                     check()

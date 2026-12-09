@@ -574,6 +574,11 @@ def mutate(root, game, item, action, review, reason, now, *, authorize=require_e
         obs = frame(root, review, game, item, now, bind(game),
                     close_result=(item == "close" and action != "reserve"))
         facts = obs["facts"]
+        if game == "gf2" and item == "cooking" and (action == "reserve" or
+                action == "observe" and review.get("observation") == "already_done"):
+            from gf2_cycle import AUTONOMOUS, require_cycle_preparation, selected_profile
+            if selected_profile()["profile"] == AUTONOMOUS:
+                require_cycle_preparation(root, now, obs.get("guest_identity"), full=False)
         if action == "reserve":
             if game == "gf2":
                 from mumu_guest import guard_native_overlap, guard_replay

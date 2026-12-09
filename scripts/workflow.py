@@ -393,6 +393,18 @@ def main(argv=None):
                 if choice["profile"] == AUTONOMOUS:
                     result["cycle_core"] = "autonomous-cycle"
                     result["steps"] = [s for s in result["steps"] if s["id"] != "breakthrough-sweep"]
+                    # Build the same order even with a user's older local workflow JSON.
+                    steps = result["steps"]
+                    preparation = {s["id"]:s for s in steps if s["id"] in {"tea","cooking"}}
+                    if len(preparation) != 2:
+                        raise ValueError("GF2 autonomous profile needs both tea and cooking workflow steps")
+                    tea, meal = preparation["tea"], preparation["cooking"]
+                    insert = steps.index(tea)
+                    steps.remove(tea)
+                    steps.remove(meal)
+                    cycle_step = GF_PROFILE_STEPS["autonomous-cycle"]
+                    steps[insert:insert] = [tea, meal, {**cycle_step,
+                        "command":step_command("gf2",cycle_step,a,"preview")}]
                     result["cycle_core_requires_verified_settings"] = True
                 result["native_alternatives"] = [{**s,"command":step_command("gf2",s,a,"preview")}
                                                   for s in GF_NATIVE.values()]

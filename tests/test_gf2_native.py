@@ -1,6 +1,7 @@
 import sys
 import tempfile
 import unittest
+from datetime import datetime, timezone
 from pathlib import Path
 
 sys.path.insert(0,str(Path(__file__).resolve().parents[1] / "scripts"))
@@ -51,3 +52,33 @@ class GF2NativeRecognition(unittest.TestCase):
                 gf.guard_pending(root)
             p.write_text('{"status":"native_effect_verified"}')
             gf.guard_pending(root)
+
+    def test_old_unverified_cycle_is_retained_but_does_not_block_new_day(self):
+        from supervised_evidence import Blocked
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            p = gf.journal_root(root) / "2026-12-05" / "cycle-guarded.json"
+            p.parent.mkdir(parents=True)
+            raw = '{"phase":"cycle","game_day":"2026-12-05","status":"effect_unverified","do_not_retry":true}'
+            p.write_text(raw)
+            # Dec 6 04:59 CN is still the Dec 5 cycle day.
+            with self.assertRaises(Blocked):
+                gf.guard_pending(root, now=datetime(2026, 12, 5, 20, 59, tzinfo=timezone.utc))
+            gf.guard_pending(root, now=datetime(2026, 12, 5, 21, tzinfo=timezone.utc))
+            self.assertEqual(p.read_text(), raw)
+
+    def test_old_cycle_with_active_reservation_or_mismatched_date_still_blocks(self):
+        import json
+        from supervised_evidence import Blocked
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            p = gf.journal_root(root) / "2026-12-05" / "cycle-guarded.json"
+            p.parent.mkdir(parents=True)
+            now = datetime(2026, 12, 9, tzinfo=timezone.utc)
+            for status, day in (("cycle_monitor_deferred", "2026-12-05"),
+                                ("reserved_no_replay", "2026-12-05"),
+                                ("effect_unverified", "2026-12-06")):
+                with self.subTest(status=status, day=day):
+                    p.write_text(json.dumps({"status": status, "phase": "cycle", "game_day": day}))
+                    with self.assertRaises(Blocked):
+                        gf.guard_pending(root, now=now)

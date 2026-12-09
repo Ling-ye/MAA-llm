@@ -1,3 +1,4 @@
+import datetime as dt
 import json
 from pathlib import Path
 import sys
@@ -101,6 +102,46 @@ class CycleTests(unittest.TestCase):
                                          lambda: "2026-12-04", None)
                 self.assertEqual(result["status"], "already_reserved_no_replay")
                 click.assert_not_called()
+
+    def test_prestart_cancellation_requires_all_exact_anchors(self):
+        self.assertEqual(self.detect("cancel-prestart", *cycle.PRESTART)["state"], "prestart_prompt")
+        for index in range(len(cycle.PRESTART)):
+            self.assertEqual(self.detect("cancel-prestart", *(cycle.PRESTART[:index] +
+                             cycle.PRESTART[index+1:]))["state"], "unknown")
+
+    def test_preparation_requires_exact_active_same_guest_and_day_in_order(self):
+        from supervised_evidence import Blocked
+        now = dt.datetime(2026, 12, 9, 12, tzinfo=dt.timezone.utc)
+        guest = {"pid":1}
+        def evidence(minutes, identity=guest):
+            return {"at":(now - dt.timedelta(minutes=minutes)).isoformat(), "guest_identity":identity,
+                    "facts":{"effect_verified":True,"active_meal_effect_reviewed":True}}
+        tea = {"status":"verified","after":evidence(10)}
+        meal = {"status":"observed_already_done","observation":evidence(5)}
+        rows = {"tea":tea,"cooking":meal}
+        read=lambda root, game, item, clock: rows.get(item)
+        cycle.require_cycle_preparation(None, now, guest, read=read)
+        for bad in ({}, {"status":"reserved"}, {**meal,"observation":evidence(15)},
+                    {**meal,"observation":evidence(5,{"pid":2})},
+                    {**meal,"observation":evidence(25*60)}):
+            rows["cooking"] = bad
+            cycle.require_cycle_preparation(None, now, guest, read=read, full=False)
+            with self.assertRaises(Blocked):
+                cycle.require_cycle_preparation(None, now, guest, read=read)
+        rows["tea"]={}
+        with self.assertRaises(Blocked):
+            cycle.require_cycle_preparation(None, now, guest, read=read, full=False)
+
+    def test_no_new_cycle_reservation_or_click_without_preparation(self):
+        from supervised_evidence import Blocked
+        with TemporaryDirectory() as tmp, patch.object(cycle, "click_once") as click:
+            root = Path(tmp)
+            now = dt.datetime(2026,12,9,12,tzinfo=dt.timezone.utc)
+            with self.assertRaises(Blocked):
+                cycle.run_scope(root, "cycle", {"pid":1}, None, None, None,
+                                lambda:now, lambda:"2026-12-09", None)
+            click.assert_not_called()
+            self.assertFalse(cycle.journal_root(root).exists())
 
     def test_workflow_start_requires_settings_review(self):
         step = workflow.GF_PROFILE_STEPS["autonomous-cycle"]

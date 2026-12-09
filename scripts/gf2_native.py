@@ -1,5 +1,6 @@
 """Pinned MaaGF2 CN recognition/action adapter; no coarse composite or LLM input."""
 import argparse
+from datetime import datetime, timedelta, timezone
 import hashlib
 import json
 import os
@@ -306,11 +307,61 @@ def journal_root(root):
     return root/"state"/"gf2-native"
 
 
-def guard_pending(root):
-    """Never allow another gameplay adapter to overwrite an unresolved effect."""
+def cycle_game_day(now=None):
+    china = timezone(timedelta(hours=8))
+    return ((now or datetime.now(timezone.utc)).astimezone(china)
+            - timedelta(hours=5)).date().isoformat()
+
+
+def verified_prestart_cancellation(root, path, original):
+    from supervised_evidence import seal, stamp, verify_record_evidence
+    marker = path.with_name("cycle-prestart-cancel.json")
+    if (path.name != "cycle-guarded.json" or not marker.is_file()
+            or original.get("phase") != "cycle" or original.get("status") != "effect_unverified"
+            or original.get("after", {}).get("state") != "modal"
+            or original.get("game_day") != path.parent.name or seal(original) != original):
+        return False
+    row = json.loads(marker.read_text("utf8"))
+    if (seal(row) != row or row.get("status") != "prestart_cancelled"
+            or row.get("phase") != "cycle-prestart-cancel" or row.get("game_day") != path.parent.name
+            or row.get("original_integrity") != original["integrity_sha256"]
+            or row.get("guest") != original.get("guest") or row.get("after") != {"state":"ready"}
+            or type(row.get("task_id")) is not int or row["task_id"] <= 0):
+        return False
+    before, after = row.get("before_image", {}), row.get("after_image", {})
+    evidence_dir = path.parent/"cycle-prestart-cancel-evidence"
+    if (not all((root/image.get("path", "")).parent == evidence_dir and
+                re.fullmatch("[0-9a-f]{64}", image.get("sha256", "")) for image in (before, after))
+            or before["sha256"] == after["sha256"]
+            or not stamp(original["after_image"]["captured_at"]) < stamp(before["captured_at"]) < stamp(after["captured_at"])
+            or cycle_game_day(stamp(after["captured_at"])) != path.parent.name):
+        return False
+    verify_record_evidence(root,original)
+    verify_record_evidence(root,row)
+    return True
+
+
+def guard_pending(root, now=None, *, prestart_candidate=None):
+    """Keep old cycle evidence without blocking a different daily cycle."""
+    today = cycle_game_day(now)
     for path in journal_root(root).glob("*/*.json"):
         data=json.loads(path.read_text("utf8"))
         if data.get("status") in ("reserved_no_replay","effect_unverified","cycle_monitor_deferred"):
+            if (path == prestart_candidate and path.name == "cycle-guarded.json"
+                    and path.parent.name == today and data.get("status") == "effect_unverified"):
+                # Only the exact cancellation command can request this exception; it verifies the original modal.
+                continue
+            if verified_prestart_cancellation(root, path, data):
+                continue
+            if (path.name in {"cycle-guarded.json", "cycle-guarded-retry.json"}
+                    and data.get("phase") == "cycle"
+                    and data.get("status") == "effect_unverified"
+                    and data.get("game_day") == path.parent.name
+                    and re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", path.parent.name)
+                    and path.parent.name < today):
+                # A new date has a separate reservation. This does not reconcile
+                # the old submission or waive the live ready-state check.
+                continue
             from supervised_evidence import Blocked
             raise Blocked("Unsettled GF2 native operation: "+path.parent.name+"/"+path.name)
 
