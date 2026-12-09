@@ -1,18 +1,23 @@
 # Scheduled four-game daily batch
 
 This is the supervised entry point for the **05:00 Asia/Shanghai** recurring job:
-**明日方舟 MuMu #0 → 少女前线2 MuMu #1 → 终末地 CloudWeb → 蓝色星原 CloudShell**.
+**明日方舟 MuMu #0 → 少女前线2 MuMu #1 → 终末地 CloudWeb 和蓝色星原 CloudShell 并行**.
 It does not replace the per-game MAA adapters or send chat messages. Use the same
 explicit existing `MAA_RUNTIME_ROOT` and reviewed local `MAA_CONFIG_DIR` throughout.
 The ordered route and maximum three attempts are in `config.example/scheduled-daily.json`.
 
-## Route selection and serial handoff
+## Route selection and cloud supervision
 
-1. Start with `python -X utf8 scripts/scheduled_daily.py next`. Run the single
-   returned game plan, with its usual live evidence and authorization. An
-   existing dedicated client can be reused after its normal readiness check.
-   `preflight` is an optional preview of the same selection and does not reserve
-   a game. The batch does not close other clients before selecting a game.
+1. Start with `python -X utf8 scripts/scheduled_daily.py next`. For `ready`,
+   supervise the returned game. Once both MuMu results have been delivered, new
+   batches select both ready cloud games together. On `parallel_ready`, the
+   caller owns both plans in `games`. Run their authorized stages in separate
+   processes concurrently. Keep one input controller per game and review each
+   game's fresh frame and ledger before its next stage. Use the verified
+   CloudWeb and AZP windows, including for background input. A stage requiring
+   an exclusive desktop (such as the Valley overflow checkout) can finish after
+   the other client exits. If just one cloud route is ready, run it normally.
+   `preflight` previews this selection. Only `next` or `wait` reserves it.
 2. MuMu checks its configured instance and serial, using ADB for a running
    Android guest. Each cloud game checks its own CloudShell and needs a readable
    client frame to reuse it. Opening a new cloud window requires an active user
@@ -23,7 +28,11 @@ The ordered route and maximum three attempts are in `config.example/scheduled-da
    `python -X utf8 scripts/scheduled_daily.py wait` in the same runtime. It polls
    for a ready route, releases the batch lock between checks, and stops on STOP
    or at the game-day boundary. Desktop readiness checks do not consume gameplay
-   attempts. If the waiting process itself is in a different user session,
+   attempts. A repeat call during a reserved cloud pair returns
+   `parallel_in_progress`. Check the original workers and each remaining
+   game's receipts before resuming interrupted supervision. Keep an explicit
+   exploration pause in place when using Blue's scoped daily option.
+   If the waiting process itself is in a different user session,
    rerun `next` from the restored desktop with the same runtime and config.
 4. Capture progress, remaining resource and reward dispositions before exiting.
    Use the selected game's verified cleanup. To close a reviewed idle client,
@@ -39,7 +48,11 @@ The ordered route and maximum three attempts are in `config.example/scheduled-da
    with the local review JSON below. Deliver the report, then acknowledge it
    with `python -X utf8 scripts/scheduled_daily.py reported --game GAME --execute`.
    `next` and `wait` return a pending report before selecting another game.
-   Each recorded game is excluded from further selection that game day, even
+   For a cloud pair, wait for running input workers to yield before coordinator
+   cleanup or recording. Each game requires its own exit and evidence. Either
+   game can be recorded and acknowledged first. A blocked or partial result
+   belongs only to that game. A batch already underway at upgrade keeps its
+   original route for that day. Each recorded game is excluded from further selection that game day, even
    when an earlier game was deferred. `status` reads the current journal.
 
 Apply existing resource limits and the three-attempt limit to gameplay. Resolve

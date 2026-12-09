@@ -49,7 +49,10 @@ class ScheduledDailyTests(unittest.TestCase):
         (self.root / "report.json").write_text(json.dumps(data), encoding="utf-8")
         return data
 
-    def test_sequence_requires_close_then_per_game_delivery(self):
+    def test_existing_batch_keeps_serial_selection_and_per_game_delivery(self):
+        state = self.root / "state/scheduled-daily" / (DAY + ".json")
+        state.parent.mkdir(parents=True)
+        state.write_text(json.dumps({"game_day": DAY, "results": {}, "selected": "arknights"}))
         for game in batch.ORDER:
             ready = self.step("next")[0]
             self.assertEqual(ready["game"], game)
@@ -70,6 +73,66 @@ class ScheduledDailyTests(unittest.TestCase):
             self.assertEqual(self.step("next")[0], recorded)
             self.step("reported", game, execute=True)
         self.assertEqual(self.step("next")[0]["status"], "batch_complete")
+
+    def finish_emulators(self):
+        for game in ("arknights", "gf2"):
+            plan = self.step("next")[0]
+            self.assertEqual((plan["status"], plan["game"]), ("ready", game))
+            self.review(game)
+            self.step("record", game, "report.json", True)
+            self.step("reported", game, execute=True)
+
+    def test_cloud_pair_is_reserved_once_and_reports_in_either_order(self):
+        self.finish_emulators()
+        preview = self.step("preflight")[0]
+        self.assertEqual(preview["status"], "parallel_ready")
+        self.assertEqual([g["game"] for g in preview["games"]], ["endfield", "azur"])
+        self.assertIn("manual_checklist", preview["games"][1])
+        self.assertEqual(self.step("wait")[0], preview)
+        self.assertEqual(self.step("next")[0], {"status": "parallel_in_progress",
+                                               "remaining": ["endfield", "azur"]})
+        self.review("endfield")
+        with self.assertRaisesRegex(ValueError, "identity/game day"):
+            self.step("record", "azur", "report.json", True)
+        self.review("azur")
+        self.assertEqual(self.step("record", "azur", "report.json", True,
+                                   observed=[{"game": "azur"}])[0]["status"], "handoff_blocked")
+        self.step("record", "azur", "report.json", True, observed=[{"game": "endfield"}])
+        with self.assertRaisesRegex(ValueError, "selected game"):
+            self.step("record", "azur", "report.json", True)
+        self.assertEqual(self.step("next")[0]["game"], "azur")
+        self.review("endfield", status="partial")
+        self.step("record", "endfield", "report.json", True)
+        self.step("reported", "endfield", execute=True)
+        self.step("reported", "azur", execute=True)
+        self.assertEqual(self.step("next")[0]["status"], "batch_complete")
+        results = self.step("status")[0]["results"]
+        self.assertEqual([results[g]["evidence"]["status"] for g in ("endfield", "azur")],
+                         ["partial", "complete"])
+
+    def test_cloud_selection_respects_blue_pause_scope(self):
+        self.finish_emulators()
+        stop = self.root / "state/azur-kibo/STOP"
+        stop.parent.mkdir()
+        stop.write_text("user-paused-azur-exploration-2026-12-01")
+        def ready(game, host):
+            return batch.route_ready(game, host, guests=self.targets, launch=lambda: None)
+        self.assertEqual(self.step("preflight", ready=ready)[0]["status"], "parallel_ready")
+        stop.write_text("rare sighting")
+        plan = self.step("next", ready=ready)[0]
+        self.assertEqual((plan["status"], plan["game"], plan["waiting"]),
+                         ("ready", "endfield", {"azur": "azur_STOP"}))
+        self.assertEqual(stop.read_text(), "rare sighting")
+
+    def test_stop_during_second_cloud_probe_does_not_reserve_pair(self):
+        self.finish_emulators()
+        def ready(game, host):
+            if game == "azur":
+                (self.root / "STOP").touch()
+            return []
+        with self.assertRaisesRegex(ValueError, "STOP"):
+            self.step("next", ready=ready)
+        self.assertEqual(self.step("status")[0]["cloud_pair"], "available")
 
     def test_incomplete_missing_measurements_not_misrepresented(self):
         self.step("next")

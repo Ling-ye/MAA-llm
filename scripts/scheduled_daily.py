@@ -1,4 +1,4 @@
-"""Select one reachable game at a time for the supervised daily batch."""
+"""Coordinate the supervised daily batch, including the two dedicated cloud clients."""
 from __future__ import annotations
 
 import argparse
@@ -147,6 +147,10 @@ def check_cloud_launch():
 
 
 def route_ready(game, host, *, guests=None, launch=check_cloud_launch, window=None):
+    if game == "azur":
+        from azur_cloud import check_input_pause
+        from azur.state import stops
+        check_input_pause(*stops(runtime_root()), allow_daily_under_exploration_pause=True)
     if game == "arknights" and any(row["name"] == "maa" for row in host):
         raise RuntimeError("Check the existing Arknights MAA assistant before running a second controller")
     if guests is None:
@@ -255,6 +259,14 @@ def report(label, evidence):
             f'每日活跃奖励：{rewards[activity["status"]]}（{activity["detail"]}）\n游戏：已核实退出')
 
 
+def route_plan(game, hits, policy):
+    result = {**policy["games"][ORDER.index(game)], "attempt_limit": policy["max_attempts"],
+              "plan": PLAN[game], "close_route": CLOSE[game], "existing_client": hits}
+    if game in MANUAL_CHECKLIST:
+        result["manual_checklist"] = list(MANUAL_CHECKLIST[game])
+    return result
+
+
 def step(args, root, policy, *, observe=inventories, ready=route_ready, targets=target_inventory,
          clock=None, expected_day=None, cleanup=None):
     if not os.environ.get("MAA_RUNTIME_ROOT"):
@@ -290,25 +302,32 @@ def step(args, root, policy, *, observe=inventories, ready=route_ready, targets=
                 closed = False
             return {"status": "closed" if closed else "close_unverified", "detail": detail,
                     "game": args.game}, 0 if closed else 2
-        data = read(state) if state.exists() else {"game_day": day, "results": {}}
+        # A batch already underway keeps the selection policy it started with.
+        data = read(state) if state.exists() else {"game_day": day, "results": {}, "cloud_pair": "available"}
         results = data["results"]
         selected = data.get("selected")
+        pair = data.get("cloud_pair") == "in_progress"
+        clouds_left = [game for game in CLOUD_PROCESS if game not in results]
         if (data["game_day"] != day or not set(results).issubset(ORDER) or
+                (pair and (selected or not clouds_left or not all(g in results for g in ORDER[:2]))) or
                 (selected is not None and (selected not in ORDER or selected in results))):
             raise ValueError("Invalid batch journal")
         pending = next((g for g, r in results.items() if not r["reported"]), None)
         if args.action == "reported":
-            if not args.execute or not pending or pending != args.game:
+            if not args.execute or args.game not in results or results[args.game]["reported"]:
                 raise ValueError("Only acknowledge the pending report after confirmed delivery")
-            results[pending]["reported"] = True
+            results[args.game]["reported"] = True
             atomic_json(state, data)
-            return {"status": "report_acknowledged", "game": pending}, 0
+            return {"status": "report_acknowledged", "game": args.game}, 0
         if args.action in ("preflight", "next", "wait"):
             if pending:
                 return {"status": "report_pending", "game": pending, "report": results[pending]["report"]}, 0
             remaining = [game for game in ORDER if game not in results]
             if not remaining:
                 return {"status": "batch_complete"}, 0
+            if pair:
+                # Only the caller receiving parallel_ready dispatches fresh work.
+                return {"status": "parallel_in_progress", "remaining": clouds_left}, 0
             host = observe()
             if any(row["game"] == "worker" for row in host):
                 return {"status": "waiting", "reason": "A managed automation worker is still running"}, 2
@@ -316,27 +335,37 @@ def step(args, root, policy, *, observe=inventories, ready=route_ready, targets=
                 remaining.remove(selected)
                 remaining.insert(0, selected)
             waiting = {}
+            plans = []
+            can_pair = (data.get("cloud_pair") == "available" and not selected
+                        and remaining == list(CLOUD_PROCESS))
             for game in remaining:
                 try:
                     hits = ready(game, host)
                 except OBSERVATION_ERRORS as exc:
                     waiting[game] = str(exc)
                     continue
-                if (root / "STOP").exists() or game_day(clock or dt.datetime.now(dt.timezone.utc)) != day:
-                    raise ValueError("STOP or game-day change during inventory; do not proceed")
-                if args.action != "preflight" and selected != game:
-                    data["selected"] = game
+                plans.append(route_plan(game, hits, policy))
+                if not can_pair:
+                    break
+            if not plans:
+                return {"status": "waiting", "waiting": waiting}, 2
+            if (root / "STOP").exists() or game_day(clock or dt.datetime.now(dt.timezone.utc)) != day:
+                raise ValueError("STOP or game-day change during inventory; do not proceed")
+            if len(plans) == 2:
+                if args.action != "preflight":
+                    data["cloud_pair"] = "in_progress"
                     atomic_json(state, data)
-                result = {"status": "ready", **policy["games"][ORDER.index(game)],
-                          "attempt_limit": policy["max_attempts"], "plan": PLAN[game],
-                          "close_route": CLOSE[game], "existing_client": hits, "waiting": waiting}
-                if game in MANUAL_CHECKLIST:
-                    result["manual_checklist"] = list(MANUAL_CHECKLIST[game])
-                return result, 0
-            return {"status": "waiting", "waiting": waiting}, 2
-        if pending or not selected or not args.execute or args.game != selected or not args.receipt:
+                return {"status": "parallel_ready", "games": plans}, 0
+            game = plans[0]["game"]
+            if args.action != "preflight" and selected != game:
+                data["selected"] = game
+                atomic_json(state, data)
+            return {"status": "ready", **plans[0], "waiting": waiting}, 0
+        recordable = clouds_left if pair else [selected]
+        if (not args.execute or not args.receipt or not args.game or args.game not in recordable
+                or (pending and not pair)):
             raise ValueError("Record only the selected game using --receipt and --execute after any pending report")
-        game = selected
+        game = args.game
         host = observe()
         if (hits := targets(game, host)) or any(row["game"] == "worker" for row in host):
             return {"status": "handoff_blocked", "game": game, "occupancy": hits}, 2
@@ -348,7 +377,9 @@ def step(args, root, policy, *, observe=inventories, ready=route_ready, targets=
         evidence = facts(root, read(review), game, day, now, policy["max_attempts"])
         results[game] = {"reported": False, "evidence": evidence,
                          "report": report(policy["games"][ORDER.index(game)]["label"], evidence)}
-        data.pop("selected")
+        data.pop("selected", None)
+        if pair and len(clouds_left) == 1:
+            data.pop("cloud_pair")
         atomic_json(state, data)
         return {"status": "report_pending", "game": game, "report": results[game]["report"]}, 0
 
