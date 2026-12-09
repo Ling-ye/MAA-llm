@@ -68,6 +68,13 @@ class Watch:
                 path = folder / "hit.png"
                 frame_file(frame, path)
                 event["screenshot"] = str(path)
+                from PIL import Image
+                if isinstance(frame, Image.Image):
+                    from .rare_alerts import record
+                    alert = record(self.root, frame, hit, stage="world")
+                    if alert is not None:
+                        event["rare_alert_id"] = alert["id"]
+                        event["marked_image"] = alert["marked_image"]
             else:
                 event["reason"] = "candidate_outside_confirmed_world"
         except (OSError, RuntimeError, ValueError) as exc:
@@ -110,6 +117,8 @@ class Session(Cloud):
         self.raw = self.backend
         self.bound = self.window
         if watch:
+            # World already applies its established sighting pause gate.
+            self.sightings = None
             watch.window = self.bound
         self.held = set()
         self.buttons = {}
@@ -207,6 +216,8 @@ def connect(world_task, *, start=False, allow_daily_under_exploration_pause=Fals
         monitor = stack.enter_context(coop.PhysicalInputMonitor())
         client = Session(CloudWindowTakeover(monitor), watch, start=start,
                          allow_daily_under_exploration_pause=scoped)
+        if client.sightings is not None:
+            client.sightings.stage = "quest" if allow_quest_under_exploration_pause else "cloud"
         client.backend = cloud.CloudBackend(
             client.raw.config, _post_message_fn=client.post,
             _find_window_fn=lambda: client.raw.find_window(auto_launch=False),

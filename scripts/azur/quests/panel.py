@@ -28,6 +28,34 @@ from .resources import catalog
 from .clock import CLOCK_READER, advance_quest_time
 from .completion import observe_goal
 
+class QuestNavigationBlocked(RuntimeError):
+    """Only a field navigation problem; no uncertain interaction to replay."""
+
+
+def note_navigation_progress(state, title, goal, distance=None, *, now=None):
+    if not title or not goal:
+        return
+    now = time.time() if now is None else now
+    rows = state.setdefault("quest_navigation_progress", {})
+    row = rows.get(title)
+    if row is None or row.get("goal") != goal:
+        rows[title] = {"goal": goal, "at": now, "best_m": distance}
+    elif distance is not None and (
+        row.get("best_m") is None or distance <= row["best_m"] - 2
+    ):
+        row.update(at=now, best_m=distance)
+
+
+def same_quest_recovery_due(state, title, *, now=None):
+    row = state.get("quest_navigation_progress", {}).get(title)
+    now = time.time() if now is None else now
+    return bool(row and 0 <= now - row["at"] < 600)
+
+
+def quest_marker_turn(x, tolerance=45):
+    return round((x - 640) * 0.45) if abs(x - 640) > tolerance else 0
+
+
 TRACK_ON = {"追踪目标", "追踪任务", "任务追踪", "追踪", "开始追踪"}
 TRACK_OFF = {"取消追踪", "停止追踪", "追踪中"}
 
@@ -75,7 +103,10 @@ def journal_open(frame):
 
 def quest_panel(client, directory, state):
     from azp.vision import mask_uid_image
-    from .vision import labels, quest_ocr, world_quest_marker
+    from .story import StoryAtPin, settle_quest_field
+    from .vision import (
+        labels, quest_ocr, story_skip_confirmation, story_skip_point, world_quest_marker,
+    )
 
     ocr = quest_ocr()
 
@@ -268,6 +299,8 @@ def quest_panel(client, directory, state):
         # The supervising agent can choose an OCR label on an unfamiliar quest
         # screen without receiving the image or competing for the input lock.
         frame, shown, observation = capture(label)
+        if story_skip_point(frame) or story_skip_confirmation(shown):
+            return frame, shown, observation
         if label == "quest-story-choice" and handover_screen(
             shown, state.get("selected_side_quest")
         ):
@@ -341,6 +374,13 @@ def quest_panel(client, directory, state):
             client.check()
             if time.monotonic() >= next_observation:
                 fresh, now_items = rows()
+                if story_skip_point(fresh) or story_skip_confirmation(now_items):
+                    result = capture("quest-known-story", (fresh, now_items))
+                    atomic_json(
+                        ticket,
+                        dict(evidence, phase="known_story", result=str(result[2])),
+                    )
+                    return result
                 next_observation = time.monotonic() + (3 if field_review else 1.4)
                 old_controls = {label_text(t) for t, p in shown if p[1] < 90} & {
                     "AUTO",
@@ -586,7 +626,8 @@ def quest_panel(client, directory, state):
                     "evidence": str(observation),
                 }
             )
-        raise RuntimeError(reason + "; see " + str(observation))
+        error = QuestNavigationBlocked if field_review and world(client.frame()) else RuntimeError
+        raise error(reason + "; see " + str(observation))
 
     def note_completion(frame, words, title):
         from .completion import achieved, save
@@ -635,14 +676,34 @@ def quest_panel(client, directory, state):
         )
 
     def story_transition(frame, words, title):
-        from .vision import story_button
         from azur_session_stages import quest_handover
 
         previous = None
         last_control = None
+        skip_count = 0
         submitted = False
         unchanged_since = time.monotonic()
-        while not world(frame):
+        deadline = unchanged_since + 120
+        while time.monotonic() < deadline:
+            confirm = story_skip_confirmation(words)
+            skip = None if confirm else story_skip_point(frame)
+            if confirm or skip:
+                kind = "confirm" if confirm else "skip"
+                if kind != last_control:
+                    if skip_count >= 12:
+                        break
+                    last_control = kind
+                    skip_count += 1
+                    _, _, proof = capture("quest-story-" + kind, (frame, words))
+                    print(json.dumps({"event": "quest_story_" + kind, "evidence": str(proof)}), flush=True)
+                    click(confirm or skip)
+                else:
+                    time.sleep(0.25)
+                frame, words = rows()
+                continue
+            last_control = None
+            if world(frame):
+                break
             texts = [t for t, _ in words]
             note_completion(frame, words, title)
             if handover_screen(words, title):
@@ -673,12 +734,6 @@ def quest_panel(client, directory, state):
                 frame, words, after = capture("quest-materials-after")
                 state["quest_handovers"][-1]["after"] = str(after)
                 atomic_json(directory / "state.json", state)
-                continue
-            control = story_button(frame, words)
-            if control and control != last_control:
-                last_control = control
-                click(control)
-                frame, words = rows()
                 continue
             button = close_receipt_point(frame)
             if button:
@@ -798,10 +853,13 @@ def quest_panel(client, directory, state):
     selected = state.get("selected_side_quest")
     if (
         selected
-        and not world(f)
-        and any(
-            label_text(t) in {"AUTO", "SKIP", "回顾", "剧情回顾"} and y < 100
-            for t, (x, y) in items
+        and (
+            story_skip_point(f)
+            or story_skip_confirmation(items)
+            or (not world(f) and any(
+                label_text(t) in {"AUTO", "SKIP", "回顾", "剧情回顾"} and y < 100
+                for t, (x, y) in items
+            ))
         )
     ):
         # An interrupted conversation can already be open when the worker reconnects.
@@ -1401,6 +1459,9 @@ def quest_panel(client, directory, state):
             f = client.wait(world, timeout=12)
             f, items = rows()
     from azp.vision import check_hud_state
+    from .navigation import (
+        QUEST_TELEPORT_DISTANCE_M, climb_for_quest, descend_at_quest, flight_climb_seconds,
+    )
 
     def set_tracking(title, enabled):
         nonlocal f, items, path
@@ -1548,7 +1609,8 @@ def quest_panel(client, directory, state):
             target or state.get("quest_destination_check")
         ):
             goal = next(
-                (g for key, g in quest_steps(title) if key == step or g == step), None
+                (g for key, g in quest_steps(title) if key == step or g == step),
+                state.get("journal_instructions", {}).get(title, {}).get("goal"),
             )
             atomic_json(
                 directory / "quest-marker-reference.json",
@@ -1573,6 +1635,7 @@ def quest_panel(client, directory, state):
     previous = None
     previous_forward_frame = None
     close_follow_since = None
+    marker_turn_attempts = 0
     stalls = 0
     last_objective = None
     last_interaction = None
@@ -1581,7 +1644,7 @@ def quest_panel(client, directory, state):
     compared = set()
     camera_searches = set()
     sonar_checked = set()
-    raised_for = set()
+    descent_attempts = {}
     steered = 0
     landed_for = set()
     combat_start = None
@@ -1593,7 +1656,14 @@ def quest_panel(client, directory, state):
     travel_log = directory / (
         "quest-marker-path-" + time.strftime("%Y%m%d-%H%M%S") + ".jsonl"
     )
-    while world(f):
+    while True:
+        if story_skip_point(f) or story_skip_confirmation(items):
+            f, items = story_transition(f, items, state.get("selected_side_quest"))
+            if not world(f):
+                _, _, proof = capture("quest-story-not-cleared", (f, items))
+                raise RuntimeError("Quest story did not return to the field; see " + str(proof))
+        elif not world(f):
+            break
         if note_completion(f, items, state.get("selected_side_quest")):
             return "progress"
         tracker = " ".join(t for t, (x, y) in items if x < 320 and 108 < y < 302)
@@ -1679,6 +1749,8 @@ def quest_panel(client, directory, state):
                 raise RuntimeError(
                     "The selected journal instruction and field tracker could not be paired"
                 )
+        if title and objective:
+            note_navigation_progress(state, title, objective[1])
         if objective and last_objective != objective:
             proof_key = {"title": title, "step": objective[0], "goal": objective[1]}
             _, _, source = capture("quest-objective", (f, items))
@@ -1698,6 +1770,7 @@ def quest_panel(client, directory, state):
             if changed:
                 state["refresh_quest_map"] = True
                 return "progress"
+        icon_marker = world_quest_marker(f, items, title, world_ranges(items))
         prompt = read_interact_prompt(f)
         payload = str(prompt.get("primary", ""))
         near_pin = (
@@ -1705,7 +1778,7 @@ def quest_panel(client, directory, state):
             and approach.distance_to_goal is not None
             and approach.distance_to_goal <= (10 if approach.searching else 3)
             and registered_step == (title, objective)
-        )
+        ) or bool(icon_marker and icon_marker[0] <= 4)
         if (
             title
             and prompt.get("has_interact_f")
@@ -1735,9 +1808,7 @@ def quest_panel(client, directory, state):
                 return "progress"
             continue
         hud = check_hud_state(f)
-        marker = tracked_distance(items) or world_quest_marker(
-            f, items, title, world_ranges(items)
-        )
+        marker = icon_marker or tracked_distance(items)
         following = bool(
             objective
             and objective[1].startswith(("跟随", "追上", "追逐", "护送", "押送"))
@@ -1771,6 +1842,20 @@ def quest_panel(client, directory, state):
             and objective[1].startswith(("救下", "保护", "护送", "押送"))
             and hud["in_combat"]
         )
+        if title and objective and approach and hud["in_combat"]:
+            from .boss_retreat import incidental_boss, retreat
+
+            boss = incidental_boss(f, items, hud, objective[1], protected=bool(enemy or rescue_combat))
+            if boss:
+                fresh, fresh_items, evidence = capture("quest-incidental-boss")
+                if boss == incidental_boss(
+                    fresh, fresh_items, check_hud_state(fresh), objective[1],
+                    protected=bool(enemy or rescue_combat),
+                ) and retreat(client, approach, directory, title, objective[1], boss, evidence):
+                    registered_step = None
+                    approach = None
+                    f, items = rows()
+                    continue
         if enemy or rescue_combat:
             target_visible = bool(
                 enemy
@@ -1858,14 +1943,38 @@ def quest_panel(client, directory, state):
             approach
             and title
             and objective
-            and (not marker or (not following and marker[0] > 14))
+            and (
+                not marker
+                or (
+                    not following and (
+                        marker[0] > 14 or hud.get("is_flying", False)
+                    )
+                )
+                or (not approach.travel_checked and marker[0] > QUEST_TELEPORT_DISTANCE_M)
+            )
             and registered_step == (title, objective)
         ):
             controls = "".join(
                 t for t, (xx, yy) in items if xx > 990 and 310 < yy < 575
             )
             flying = "退出骑乘" in controls and "高度" in controls
-            status = approach.advance(client, f, flying)
+            use_marker = flying and icon_marker and not approach.via and not following
+            if use_marker and quest_marker_turn(icon_marker[1]):
+                note_navigation_progress(state, title, objective[1], icon_marker[0])
+                marker_turn_attempts += 1
+                if marker_turn_attempts >= 6:
+                    raise QuestNavigationBlocked("Could not center the pinned quest icon")
+                client.check()
+                if not client.backend.turn_camera(
+                    quest_marker_turn(icon_marker[1]), 0, gw=client.window
+                ):
+                    raise RuntimeError("Quest marker turn was not delivered")
+                time.sleep(0.35)
+                f, items = rows()
+                continue
+            marker_turn_attempts = 0
+            status = approach.advance(client, f, flying, facing_marker=bool(use_marker))
+            note_navigation_progress(state, title, objective[1], approach.distance_to_goal)
             journal_goal = state.get("journal_instructions", {}).get(title, {})
             if (
                 approach.distance_to_goal is not None
@@ -1886,12 +1995,12 @@ def quest_panel(client, directory, state):
                 f, items = rows()
                 continue
             if status == "at_pin":
-                if flying and registered_step not in landed_for:
-                    landed_for.add(registered_step)
-                    client.key("t")
-                    time.sleep(1.7)
-                    f, items, _ = capture("quest-landed-at-pin")
-                    continue
+                if flying:
+                    action = descend_at_quest(client, descent_attempts, registered_step)
+                    if action:
+                        time.sleep(1.0)
+                        f, items, _ = capture("quest-pin-" + action)
+                        continue
                 state["quest_at_pin"] = str(capture("quest-at-pin", (f, items))[2])
                 if registered_step not in checked_at_pin and objective:
                     from azur_navigation import face_puzzle
@@ -1919,7 +2028,15 @@ def quest_panel(client, directory, state):
                             objective[1], result["primary"], at_pin=True
                         )
 
-                    if face_puzzle(client, client.frame(), current_prompt):
+                    try:
+                        found_prompt = face_puzzle(
+                            client, client.frame(), current_prompt, settle=settle_quest_field
+                        )
+                    except StoryAtPin as story:
+                        f = story.frame
+                        items = labels(f, (0, 0, 1280, 695), ocr)
+                        continue
+                    if found_prompt:
                         f, items, path = capture("quest-interaction-at-pin")
                         continue
                     if approach.inspect_area():
@@ -2059,6 +2176,8 @@ def quest_panel(client, directory, state):
                 )
                 continue
         distance, x = marker
+        if title and objective:
+            note_navigation_progress(state, title, objective[1], distance)
         with travel_log.open("a", encoding="utf8") as trace:
             trace.write(
                 json.dumps(
@@ -2091,16 +2210,12 @@ def quest_panel(client, directory, state):
             controls = "".join(
                 t for t, (xx, yy) in items if xx > 990 and 310 < yy < 575
             )
-            if (
-                "退出骑乘" in controls
-                and "高度" in controls
-                and marker_id not in landed_for
-            ):
-                landed_for.add(marker_id)
-                client.key("t")
-                time.sleep(1.7)
-                f, items, path = capture("quest-on-arrival")
-                continue
+            if "退出骑乘" in controls and "高度" in controls:
+                action = descend_at_quest(client, descent_attempts, (title, objective))
+                if action:
+                    time.sleep(1.0)
+                    f, items, path = capture("quest-arrival-" + action)
+                    continue
             if title and distance <= 1:
                 f, items, path = select_observed(
                     "quest-field-review",
@@ -2128,17 +2243,13 @@ def quest_panel(client, directory, state):
             controls = "".join(
                 t for t, (xx, yy) in items if xx > 990 and 310 < yy < 575
             )
-            if (
-                stalls == 2
-                and "退出骑乘" in controls
-                and "高度" in controls
-                and marker_id not in raised_for
-            ):
-                raised_for.add(marker_id)
-                client.check()
-                client.backend.hold_keys(["s"], 0.8, gw=client.window)
-                client.check()
-                client.backend.hold_keys(["space"], 0.55, gw=client.window)
+            climb = (
+                flight_climb_seconds(stalls)
+                if not following and distance >= 4 and "退出骑乘" in controls and "高度" in controls
+                else None
+            )
+            if climb is not None:
+                climb_for_quest(client, climb)
                 time.sleep(0.45)
                 f, items, path = capture("quest-flight-recovery")
                 continue
@@ -2156,12 +2267,13 @@ def quest_panel(client, directory, state):
             if stalls >= 5:
                 break
         client.check()
-        if abs(x - 640) > 55:
+        turn = quest_marker_turn(x)
+        if turn:
             steered += 1
             if steered > 5:
                 break
             if not client.backend.turn_camera(
-                round((x - 640) * 0.45), 0, gw=client.window
+                turn, 0, gw=client.window
             ):
                 raise RuntimeError("Quest marker turn did not arrive")
         else:
@@ -2192,6 +2304,5 @@ def quest_panel(client, directory, state):
                 "evidence": str(p),
             }
         )
-    raise RuntimeError(
-        "Tracked side quest needs an identifiable marker or action; see " + str(p)
-    )
+    error = QuestNavigationBlocked if world(f) and title and last_objective else RuntimeError
+    raise error("Tracked side quest needs an identifiable marker or action; see " + str(p))

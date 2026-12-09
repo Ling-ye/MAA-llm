@@ -130,6 +130,26 @@ class PatrolRecoveryTests(unittest.TestCase):
         moves = [c.args[0][0] for c in client.backend.hold_keys.call_args_list if c.args[0] != ["space"]]
         self.assertCountEqual(moves, ("w", "a", "s", "d"))
 
+    def test_ordinary_flight_can_recover_to_city_without_patrol_filter(self):
+        client, atlas = Mock(), Mock()
+        client.backend.hold_keys.return_value = True
+        client.frame.return_value = "grounded_mount"
+        client.wait.side_effect = [ScreenTimeout("no flight"), "flying"]
+        x, y = CITY_CENTER
+        atlas.map = {"Id": CITY_MAP, "Teleports": [
+            {"ArrivalMapId": CITY_MAP, "Name": "origin", "LandingX": x + 1000, "LandingY": y},
+            {"ArrivalMapId": CITY_MAP, "Name": "center", "LandingX": x, "LandingY": y},
+        ]}
+        with patch("azur.takeoff.mount_mode", side_effect=lambda f: f), \
+                patch("azur.takeoff.random.sample", return_value=[]), \
+                patch("azur.takeoff.position", return_value=([x + 1000, y], 9)), \
+                patch("azur.takeoff.field", return_value="grounded_mount"), \
+                patch("azur.takeoff.travel", return_value={"node":"center","position":[x,y]}) as travel:
+            self.assertEqual(recover(client, atlas, "grounded_mount", lambda _: None,
+                                     avoid_patrol_city=False), "flying")
+        travel.assert_called_once_with(client, atlas, [x + 1000, y], exclude="origin")
+        client.watch.fix.assert_called_once_with(atlas, [x, y])
+
     def test_takeoff_never_recovers_past_stop_or_unsafe_hud(self):
         client, atlas = Mock(), Mock()
         with patch("azur.takeoff.mount_mode", return_value="unsafe"), patch("azur.takeoff.travel") as travel:

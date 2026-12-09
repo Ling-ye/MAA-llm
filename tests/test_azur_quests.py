@@ -17,6 +17,118 @@ from azur_cloud import InputPaused
 
 
 class QuestTests(unittest.TestCase):
+    def test_pending_visual_review_will_not_open_game_without_review(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder)
+            state = {"pending_visual_review": {"token": "one", "quest": "种子"}}
+            (path / "state.json").write_text(json.dumps(state), encoding="utf8")
+            report = main(["--directory", folder, "--execute"])
+            self.assertEqual(report["status"], "needs_visual_review")
+            self.assertEqual(report["token"], "one")
+
+    def test_visual_review_requires_bound_frame_and_does_not_replay_unknown_input(self):
+        from azur_quests import resolve_visual_review
+        with tempfile.TemporaryDirectory() as folder:
+            d = Path(folder)
+            frame = d / "review.png"
+            frame.touch()
+            state = {"pending_visual_review": {
+                "token": "one", "screenshot": str(frame), "quest": "种子",
+                "reason": "pending input", "safe_to_defer": True,
+            }}
+            with self.assertRaises(ValueError):
+                resolve_visual_review(d, state, "old", "defer")
+            with self.assertRaises(ValueError):
+                resolve_visual_review(d, state, "one", "retry")
+            self.assertNotIn("deferred_this_pass", state)
+            resolve_visual_review(d, state, "one", "defer")
+            self.assertNotIn("pending_visual_review", state)
+            self.assertEqual(state["deferred_this_pass"]["种子"]["visual_review"], str(frame))
+
+    def test_seed_objective_accepts_actual_investigate_prompt_only_at_pin(self):
+        for goal in ("帮艾妮丝找到种子", "帮艾尼斯找到种子"):
+            self.assertTrue(quest_interaction(goal, "调查", at_pin=True))
+            self.assertFalse(quest_interaction(goal, "调查", at_pin=False))
+            self.assertFalse(quest_interaction(goal, "采集灌木", at_pin=True))
+
+    def test_navigation_retry_keeps_progress_but_does_not_reset_on_jitter(self):
+        from azur.quests.panel import note_navigation_progress, same_quest_recovery_due
+        state = {}
+        note_navigation_progress(state, "支线", "终点", 44, now=10)
+        note_navigation_progress(state, "支线", "终点", 43, now=500)
+        self.assertFalse(same_quest_recovery_due(state, "支线", now=610))
+        note_navigation_progress(state, "支线", "终点", 39, now=611)
+        self.assertTrue(same_quest_recovery_due(state, "支线", now=1200))
+        note_navigation_progress(state, "支线", "新目标", now=1200)
+        self.assertTrue(same_quest_recovery_due(state, "支线", now=1799))
+
+    def test_flight_icon_heading_has_a_center_deadband(self):
+        from azur.quests.panel import quest_marker_turn
+        self.assertEqual(quest_marker_turn(670), 0)
+        self.assertLess(quest_marker_turn(550), 0)
+        self.assertGreater(quest_marker_turn(730), 0)
+
+    def test_flight_recovery_raises_only_after_two_stalls_and_is_bounded(self):
+        from azur.quests.navigation import flight_climb_seconds
+
+        self.assertEqual(
+            [flight_climb_seconds(n) for n in range(6)],
+            [None, None, 2.0, 3.0, 4.0, None],
+        )
+
+    def test_quest_can_attempt_takeoff_on_safe_grounded_mount(self):
+        from azur.quests.navigation import try_quest_takeoff
+
+        client = Mock()
+        with patch("azur.takeoff.mount_mode", side_effect=["grounded_mount", "unsafe", "flying"]):
+            self.assertTrue(try_quest_takeoff(client, "ground"))
+            self.assertFalse(try_quest_takeoff(client, "modal"))
+            self.assertFalse(try_quest_takeoff(client, "airborne"))
+        client.check.assert_called_once_with()
+        client.backend.hold_keys.assert_called_once_with(["space"], 0.8, gw=client.window)
+
+    def test_quest_arrival_descends_before_dismounting(self):
+        from azur.quests.navigation import descend_at_quest
+
+        client = Mock()
+        attempts = {}
+        step = ("支线", "到达")
+        for _ in range(3):
+            self.assertEqual(descend_at_quest(client, attempts, step), "descended")
+        self.assertEqual(
+            [call.args for call in client.backend.hold_keys.call_args_list],
+            [(["ctrl"], 0.7), (["ctrl"], 1.0), (["ctrl"], 1.3)],
+        )
+        client.key.assert_not_called()
+        self.assertEqual(descend_at_quest(client, attempts, step), "dismounted")
+        client.key.assert_called_once_with("t")
+        self.assertIsNone(descend_at_quest(client, attempts, step))
+
+    def test_long_quest_teleport_threshold_uses_metres_and_filters_fallbacks(self):
+        from azur.quests.navigation import closer_quest_waypoints
+
+        def node(name, x, region="A"):
+            return {"Name": name, "LandingX": x, "LandingY": 0, "ArrivalMapId": region}
+
+        good = node("near", 40)
+        nodes = [good, node("farther", 399), node("wrong map", 0, "B")]
+        self.assertEqual(closer_quest_waypoints(nodes, "A", (0, 0), 200, 2), [])
+        self.assertEqual(closer_quest_waypoints(nodes, "A", (0, 0), 201, 2), [good])
+        self.assertEqual(
+            closer_quest_waypoints(nodes, "A", (0, 0), 201, 2, excluded="near"), []
+        )
+
+    def test_dimmed_quest_pin_requires_a_compact_centered_component(self):
+        import numpy as np
+        from azur.quests.navigation import centered_quest_pin
+
+        hsv = np.zeros((77, 77, 3), dtype=np.uint8)
+        hsv[26:50, 26:50] = (107, 130, 58)
+        self.assertFalse(centered_quest_pin(hsv))
+        self.assertTrue(centered_quest_pin(hsv, dimmed=True))
+        hsv[10:65, 10:65] = (107, 130, 58)
+        self.assertFalse(centered_quest_pin(hsv, dimmed=True))
+
     def test_journal_duplicate_glyph_and_punctuation_keep_one_account_title(self):
         rows = [
             ("驮龙大调查", (230, 98)),

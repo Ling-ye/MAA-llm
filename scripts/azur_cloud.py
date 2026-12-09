@@ -59,6 +59,7 @@ class CloudWindowTakeover:
         self.physical_monitor = physical_monitor
         self.game_in_foreground = game_in_foreground
         self.was_foreground = bool(game_in_foreground and game_in_foreground())
+        self.last_physical_ts = physical_monitor.last_physical_ts
         self.interrupted = False
 
     @classmethod
@@ -80,15 +81,30 @@ class CloudWindowTakeover:
 
         self.game_in_foreground = game_in_foreground
         self.was_foreground = game_in_foreground()
-        if self.was_foreground and self.physical_monitor.physical_idle_seconds() < 2:
+        self.last_physical_ts = self.physical_monitor.last_physical_ts
+        if (
+            self.was_foreground
+            and self.physical_monitor.is_interrupted()
+            and self.physical_monitor.physical_idle_seconds() < 2
+        ):
             self.interrupted = True
 
     def is_interrupted(self):
         if self.game_in_foreground is None:
             return False  # Cloud checks STOP before launching or finding its window.
         foreground = self.game_in_foreground()
-        if foreground and (not self.was_foreground or self.physical_monitor.is_interrupted()):
+        # Windows can drop and restore focus across a lock/RDP transition.
+        # Neither focus alone nor the monitor's sticky event proves takeover.
+        # Count new physical input while focused, including a recent user action
+        # that brought the game to the foreground just before this poll.
+        physical_ts = self.physical_monitor.last_physical_ts
+        if (
+            foreground
+            and physical_ts != self.last_physical_ts
+            and (self.was_foreground or self.physical_monitor.physical_idle_seconds() < 2)
+        ):
             self.interrupted = True
+        self.last_physical_ts = physical_ts
         self.was_foreground = foreground
         return self.interrupted
 
@@ -110,6 +126,10 @@ class Cloud:
         from maa.toolkit import Toolkit
 
         self.guard = guard
+        self.sightings = None
+        if guard is not None:
+            from azur.rare_alerts import EncounterAlerts
+            self.sightings = EncounterAlerts(runtime_root(), "cloud")
         self.allow_daily_under_exploration_pause = allow_daily_under_exploration_pause
         self.stop = runtime_root() / "STOP"
         self.game_stop = runtime_root() / "state/azur-kibo/STOP"
@@ -162,7 +182,10 @@ class Cloud:
         self.check()
         if not self.maa.post_screencap().wait().succeeded:
             raise RuntimeError("MaaFramework capture failed")
-        return Image.fromarray(self.maa.cached_image[:, :, ::-1])
+        image = Image.fromarray(self.maa.cached_image[:, :, ::-1])
+        if getattr(self, "sightings", None) is not None:
+            self.sightings.observe(image)
+        return image
 
     def key(self, key):
         self.check()
@@ -244,8 +267,10 @@ def world(image):
     return hud["in_world_hud"] and not hud["loading"] and not hud["confirm_dialog"]
 
 
-def stable_field(client, frame):
+def stable_field(client, frame, *, observe=None):
     def clear(image):
+        if observe is not None:
+            observe(image)
         hud = observed_hud(image)
         return (
             hud["in_world_hud"]

@@ -2,7 +2,7 @@
 import json
 import time
 
-from azur_cloud import close_receipt_point, world, words
+from azur_cloud import ScreenTimeout, close_receipt_point, observed_hud, world, words
 from .assets import aa_dir, point
 
 
@@ -21,6 +21,51 @@ def daily_field(frame):
         return True
     labels = "".join(row["text"] for row in words(frame, (1580, 675, 1900, 836)))
     return "家园中枢" in labels and "离开家园" in labels
+
+
+def companion_toggle_state(frame):
+    """Read only the normal field's Z shortcut, not names floating in the world."""
+    if frame is None:
+        return None
+    hud = observed_hud(frame)
+    if not hud["in_world_hud"] or any(
+        hud.get(key) for key in ("loading", "confirm_dialog", "in_combat", "hazard_vignette", "is_flying")
+    ):
+        return None
+    labels = set()
+    on_foot = False
+    for row in words(frame, (1610, 620, 1895, 830)):
+        if row.get("score", 0) < 0.75:
+            continue
+        label = "".join(row["text"].split())
+        if any(cue in label for cue in ("退出骑乘", "提升高度", "降低高度")):
+            return None
+        # OCR sometimes merges the trailing keycap with the caption.
+        _, y = row["center"]
+        if 635 <= y <= 667 and label.removesuffix("T") == "骑乘":
+            on_foot = True
+        if 782 <= y <= 818:
+            labels.add(label.removesuffix("Z"))
+    stowed, summoned = "召出奇波" in labels, "唤回奇波" in labels
+    if on_foot and stowed != summoned:
+        return "stowed" if stowed else "summoned"
+    return None
+
+
+def stow_companion_for_daily(client):
+    before = companion_toggle_state(client.frame())
+    if before == "stowed":
+        return {"status": "nothing_available", "reason": "already_stowed", "input_sent": False}
+    if before != "summoned" or companion_toggle_state(client.frame()) != "summoned":
+        return {"status": "not_verified", "reason": "no_stable_companion_shortcut", "input_sent": False}
+    client.key("z")
+    try:
+        client.wait(lambda frame: companion_toggle_state(frame) == "stowed",
+                    timeout=4, description="the 召出奇波 shortcut after stowing")
+    except ScreenTimeout:
+        # Z toggles both ways; an unconfirmed submission must never be replayed blindly.
+        return {"status": "not_verified", "reason": "stow_result_not_seen", "input_sent": True}
+    return {"status": "verified", "input_sent": True}
 
 
 def enter(client, key, page):

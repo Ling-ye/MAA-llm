@@ -88,14 +88,16 @@ def assets():
                 tuple(box[k] for k in ("X", "Y", "Width", "Height")),
                 row["Threshold"],
             )
-    path = next((ROOT / "ok-ap/assets/templates").glob("skip_dialog_1920x1080_*.png"))
-    x, y = map(int, path.stem.split("_")[-2:])
-    tpl = cv2.imdecode(np.fromfile(path, np.uint8), 0)
-    selected["ok-skip"] = (
-        tpl,
-        (x - 32, y - 20, tpl.shape[1] + 64, tpl.shape[0] + 40),
-        0.80,
-    )
+    path = next((ROOT / "ok-ap/assets/templates").glob("skip_dialog_1920x1080_*.png"), None)
+    if path is not None:
+        x, y = map(int, path.stem.split("_")[-2:])
+        tpl = cv2.imdecode(np.fromfile(path, np.uint8), 0)
+        if tpl is not None:
+            selected["ok-skip"] = (
+                tpl,
+                (x - 32, y - 20, tpl.shape[1] + 64, tpl.shape[0] + 40),
+                0.80,
+            )
     return selected
 
 
@@ -175,11 +177,17 @@ def interact_prompt(frame, ocr, goal=None):
     )
 
 
-def story_button(frame, words):
+def story_skip_point(frame):
+    """Recognize the top-right SKIP and its same-row AUTO companion without OCR."""
     gray = cv2.resize(np.asarray(frame.convert("L")), (1920, 1080))
 
     def find(key):
-        tpl, (x, y, w, h), minimum = assets()[key]
+        try:
+            tpl, (x, y, w, h), minimum = assets()[key]
+        except (OSError, KeyError):
+            return None
+        if tpl is None:
+            return None
         _, score, _, (dx, dy) = cv2.minMaxLoc(
             cv2.matchTemplate(gray[y : y + h, x : x + w], tpl, cv2.TM_CCOEFF_NORMED)
         )
@@ -189,13 +197,22 @@ def story_button(frame, words):
             else None
         )
 
-    if any("是否确认跳过本段剧情" in t for t, p in words):
-        return next((p for t, p in words if t == "确认" and p[0] > 640), None)
     skip = find("dialogue-skip-label") or find("ok-skip")
-    auto = find("dialogue-auto-label") or any(
-        "AUTO" in t.upper() and p[1] < 90 for t, p in words
+    auto = find("dialogue-auto-label") if skip else None
+    if auto and 35 <= skip[0] - auto[0] <= 105 and abs(auto[1] - skip[1]) <= 7:
+        return skip
+    return None
+
+
+def story_skip_confirmation(words):
+    """Accept only a named story-skip question and its unique confirmation button."""
+    question = any(
+        "".join(t.split()).rstrip("？?") == "是否确认跳过本段剧情"
+        and 320 < x < 960 and 235 < y < 460
+        for t, (x, y) in words
     )
-    return skip if auto else None
+    buttons = [p for t, p in words if t in {"确认", "确定"} and 640 < p[0] < 970 and 330 < p[1] < 600]
+    return buttons[0] if question and len(buttons) == 1 else None
 
 
 def labels(image, box, ocr, zoom=1.5):

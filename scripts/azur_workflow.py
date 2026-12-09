@@ -10,8 +10,8 @@ from project_paths import runtime_root
 from runner import game_day
 
 
-def run_daily(client, stages):
-    from azur.daily_tasks import harvest, activity, free_gift, daily_field, home_hub_ready, exit_to_field
+def run_daily(client, stages, *, startup=None):
+    from azur.daily_tasks import harvest, activity, free_gift, daily_field, home_hub_ready, exit_to_field, stow_companion_for_daily
     from azur.seeds import buy_seeds
     from azur.home_crops import crop_harvest, refill_seeds, warehouse, end_panel
     from azur.home_food import cook_bobo, fill_bobo_trough
@@ -22,6 +22,12 @@ def run_daily(client, stages):
     journal = Journal("daily-" + game_day())
     results = {}
     halted = None
+    if startup is not None:
+        if any(r.get("status") in {"pending", "unknown"} for r in journal.rows.values()):
+            startup["stow_companion"] = {"status": "skipped", "reason": "earlier_transaction_unresolved",
+                                       "input_sent": False}
+        else:
+            startup["stow_companion"] = stow_companion_for_daily(client)
     for stage in stages:
         if halted:
             results[stage] = {"status":"skipped", "reason":halted}
@@ -68,6 +74,12 @@ def main(argv=None):
     sub = parser.add_subparsers(dest="action", required=True)
     sub.add_parser("plan")
     sub.add_parser("status")
+    sub.add_parser("rare-alerts", help="list unsent marked sightings without opening CloudShell")
+    review = sub.add_parser("review-rare-alert", help="record a visual review or a successful chat delivery")
+    review.add_argument("--id", required=True)
+    review.add_argument("--decision", choices=("confirmed", "rejected", "delivered"), required=True)
+    review.add_argument("--label")
+    review.add_argument("--message-id")
     close = sub.add_parser("close-after-share", help="call only after the sighting image was shown to the operator")
     close.add_argument("--id", required=True, help="id from the sighting receipt")
     close.add_argument("--execute", action="store_true")
@@ -93,6 +105,12 @@ def main(argv=None):
         return plan(), 0
     if args.action == "status":
         return status(runtime_root()), 0
+    if args.action == "rare-alerts":
+        from azur.rare_alerts import alerts
+        return {"alerts": alerts(runtime_root())}, 0
+    if args.action == "review-rare-alert":
+        from azur.rare_alerts import review
+        return review(runtime_root(), args.id, args.decision, args.label, args.message_id), 0
     if args.action == "close-after-share":
         from azur.handoff import close_after_share
         result = close_after_share(runtime_root(), args.id, args.execute)
@@ -131,6 +149,7 @@ def main(argv=None):
     from azur_cloud import InputPaused
     try:
         closing = None
+        startup = None
         with connect(is_world, start=args.start,
                      verify_patrol_area=is_world and args.stage == "rare",
                      allow_daily_under_exploration_pause=getattr(args, "while_exploration_paused", False)) as client:
@@ -146,11 +165,16 @@ def main(argv=None):
                     from azur.handoff import close_finished_patrol
                     closing = close_finished_patrol(runtime_root(), client)
             else:
-                results = run_daily(client, stages)
+                if getattr(client, "sightings", None) is not None:
+                    client.sightings.stage = "daily"
+                startup = {}
+                results = run_daily(client, stages, startup=startup)
         ok = all(r["status"] in ("verified", "nothing_available", "scanned", "route_traversed")
                  for r in results.values())
         ok = ok and (closing is None or closing["status"] == "closed")
         report = {"status": "finished" if ok else "partial", "stages": results}
+        if startup is not None:
+            report["startup"] = startup
         if closing is not None:
             report["window_close"] = closing
         return report, 0 if ok else 2

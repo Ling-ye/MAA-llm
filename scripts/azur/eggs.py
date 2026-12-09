@@ -7,7 +7,7 @@ import json
 
 from azur_cloud import ScreenTimeout, field, map_title, observed_hud, open_map, words, world
 from azur_map import MARKERS, SCENES
-from azur_navigation import approach, face_puzzle, map_fit, minimap_position, position, select_map
+from azur_navigation import approach, face_puzzle, map_fit, minimap_position, position, select_map, travel
 from .providers import pickup_lines
 from .state import Journal
 
@@ -738,7 +738,7 @@ class EggAlongRoute(Exception):
     """An airborne switch exposed an egg before the planned observation site."""
 
 
-def fly_to_view(client,atlas,site,radius,refresh,guard):
+def fly_to_view(client,atlas,site,radius,refresh):
     def observe(frame,current_atlas,xy):
         switches = refresh.confirmed_switches
         frame = observe_flight(client,frame,current_atlas,xy,refresh)
@@ -748,7 +748,7 @@ def fly_to_view(client,atlas,site,radius,refresh,guard):
         return frame
     try:
         return approach(client,atlas,site,follow_symbol=False,position_radius_px=radius,
-                        on_navigation_frame=observe,**guard)
+                        on_navigation_frame=observe)
     except EggAlongRoute:
         client.release()
         return "egg_along_route"
@@ -757,7 +757,6 @@ def fly_to_view(client,atlas,site,radius,refresh,guard):
 def fly_survey(client, atlas, map_pins, limit, ledger):
     from azur_flight_scan import SCENES as FLIGHT
     from .rare import Refresh
-    from .patrol_area import CITY_MAP, bypass, excluded, patrol_travel, segment_allowed
     from .takeoff import mount_mode, recover
     from azur_cloud import output
     from project_paths import runtime_root
@@ -766,28 +765,23 @@ def fly_survey(client, atlas, map_pins, limit, ledger):
     scene = FLIGHT[key]
     scale = scene.atlas_size/(scene.east-scene.west)
     sites = flight_sites(key)
-    waiting = {p for p in sites if not excluded(key,p)}
+    waiting = set(sites)
     blocked = []
     samples, visits = [], []
-    guard = ({"plan_guarded_route":lambda a,b:bypass(key,a,b), "segment_guard":lambda a,b:segment_allowed(key,a,b)}
-             if key == CITY_MAP else {})
     field(client)
     landing = None
     if not map_fit(atlas,open_map(client)):
-        landing = patrol_travel(client,atlas,next(iter(map_pins), (atlas.map["Width"]/2,atlas.map["Height"]/2)))
+        landing = travel(client,atlas,next(iter(map_pins), (atlas.map["Width"]/2,atlas.map["Height"]/2)))
     xy,_ = position(client,atlas)
-    if excluded(key,xy):
-        landing = patrol_travel(client,atlas,xy)
-        xy = landing["position"]
     client.watch.fix(atlas,xy)
     if key == "200000" and village_mount_restriction(client,field(client)):
         walked = walk_village_pins(client,atlas,map_pins[:limit],ledger)
         return {"status":"flight_unavailable","samples":[], "reason":"当前场景无法骑乘",
                 "unvisited_sites":len(waiting), "blocked":[], "pickups":walked}
-    refresh = Refresh(client,atlas,landing=landing,destination=xy)
+    refresh = Refresh(client,atlas,landing=landing,destination=xy,avoid_patrol_city=False)
     def flight_guard(frame, current_atlas, location):
         return observe_flight(client,frame,current_atlas,location,refresh)
-    marked = [tuple(p) for p in map_pins if not excluded(key,p)]
+    marked = [tuple(p) for p in map_pins]
     known_pins = list(marked)
     first = True
     while first or waiting or marked:
@@ -810,7 +804,7 @@ def fly_survey(client, atlas, map_pins, limit, ledger):
         interrupted_route = False
         if math.dist(xy,dest) > radius:
             site = {"id":"egg-flight-view", "x":dest[0], "y":dest[1]}
-            outcome = fly_to_view(client,atlas,site,radius,refresh,guard)
+            outcome = fly_to_view(client,atlas,site,radius,refresh)
             interrupted_route = outcome == "egg_along_route"
             if outcome != "arrived" and not interrupted_route:
                 waiting.discard(dest)
@@ -821,7 +815,7 @@ def fly_survey(client, atlas, map_pins, limit, ledger):
         samples.append(sample)
         xy = sample["position"]
         for p in sample["adventure_pins"]:
-            if not excluded(key,p) and all(math.dist(p,q)>12 for q in known_pins):
+            if all(math.dist(p,q)>12 for q in known_pins):
                 marked.append(tuple(p))
                 known_pins.append(tuple(p))
         if pin_visit and interrupted_route and math.dist(xy,dest) > radius:
@@ -843,7 +837,7 @@ def fly_survey(client, atlas, map_pins, limit, ledger):
             # disappeared while hovering; do not keep interrupting at it.
             site = {"id":"egg-flight-view","x":dest[0],"y":dest[1]}
             outcome = approach(client,atlas,site,follow_symbol=False,position_radius_px=radius,
-                               on_navigation_frame=flight_guard,**guard)
+                               on_navigation_frame=flight_guard)
             xy,_ = position(client,atlas)
             if outcome != "arrived":
                 waiting.discard(dest)
@@ -853,9 +847,6 @@ def fly_survey(client, atlas, map_pins, limit, ledger):
         # location using the existing navigation before following the 3D cue.
         while sample["minimap_pins"] or sample["field_distances_m"]:
             hint = sample["minimap_pins"][0] if sample["minimap_pins"] else xy
-            if excluded(key,hint):
-                blocked.append({"position":hint,"reason":"excluded_multiplayer_city"})
-                break
             if not sample["field_distances_m"]:
                 try:
                     confirmed = minimap_eggs(client.frame(),atlas,xy)
@@ -866,7 +857,7 @@ def fly_survey(client, atlas, map_pins, limit, ledger):
                     break
                 site = {"id":"observed-egg", "x":hint[0], "y":hint[1]}
                 outcome = approach(client,atlas,site,follow_symbol=False,position_radius_px=8*scale,
-                                   on_navigation_frame=flight_guard,**guard)
+                                   on_navigation_frame=flight_guard)
                 if outcome != "arrived":
                     blocked.append({"position":hint,"reason":outcome})
                     break
@@ -878,7 +869,8 @@ def fly_survey(client, atlas, map_pins, limit, ledger):
             mode = mount_mode(client.frame())
             if mode == "on_foot":
                 template = runtime_root()/"config"/"azur"/"rare-flight-mount.png"
-                recover(client,atlas,client.frame(),template=template if template.is_file() else None)
+                recover(client,atlas,client.frame(),template=template if template.is_file() else None,
+                        avoid_patrol_city=False)
             if visit["status"] != "verified":
                 if interrupted_route:
                     waiting.discard(dest)
@@ -892,7 +884,7 @@ def fly_survey(client, atlas, map_pins, limit, ledger):
             field(client)
     complete = not blocked and all(v["status"]=="verified" for v in visits)
     return {"status":"scanned" if complete else "partial","samples":samples,"unvisited_sites":len(waiting),
-            "blocked":blocked,"excluded_sites":len(sites)-sum(not excluded(key,p) for p in sites),"pickups":visits}
+            "blocked":blocked,"excluded_sites":0,"pickups":visits}
 
 
 def gather_eggs(client, atlas, limit):
@@ -917,12 +909,10 @@ def gather_eggs(client, atlas, limit):
     try:
         flight = fly_survey(client,atlas,live,limit,ledger)
     except EggEncounter as exc:
-        from .patrol_area import eligible_node
-        from azur_navigation import travel
         from azur_cloud import open_map_from_combat
         open_map_from_combat(client)
         loc,_ = position(client,atlas)
-        landing = travel(client,atlas,loc,allowed_node=lambda n:eligible_node(map_id,n) and "星脉节点" in n["Name"])
+        landing = travel(client,atlas,loc,allowed_node=lambda n:"星脉节点" in n["Name"])
         field(client)
         pickups = [v for k,v in ledger.rows.items() if k.startswith(f"egg/{map_id}/")
                    and v.get("evidence") != previous_evidence.get(k)]

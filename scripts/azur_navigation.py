@@ -446,9 +446,9 @@ def background_motion(before, after):
     return float(np.median(displacement[valid.ravel().astype(bool)]))
 
 
-def face_puzzle(client, im, hint=kibo_hint):
+def face_puzzle(client, im, hint=kibo_hint, *, settle=stable_field):
     for _ in range(4):
-        im = stable_field(client, im)
+        im = settle(client, im)
         if hint(im):
             return True
         client.check()

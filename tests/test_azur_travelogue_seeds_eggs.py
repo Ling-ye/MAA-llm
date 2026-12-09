@@ -143,7 +143,7 @@ class EggTests(unittest.TestCase):
             self.fail("continued flying past the new egg")
         with patch.object(eggs,"approach",side_effect=fly),patch.object(eggs,"words",return_value=[]), \
                 patch.object(eggs,"field_eggs",return_value=[{"distance_m":55}]):
-            self.assertEqual(eggs.fly_to_view(client,atlas,{"x":40,"y":50},20,refresh,{}),"egg_along_route")
+            self.assertEqual(eggs.fly_to_view(client,atlas,{"x":40,"y":50},20,refresh),"egg_along_route")
         client.release.assert_called_once()
 
     def test_refresh_reads_the_two_confirmed_airborne_switches(self):
@@ -304,6 +304,28 @@ class EggTests(unittest.TestCase):
             result = eggs.gather_eggs(Mock(),atlas,None)
         self.assertEqual(fly.call_args.args[2],[])
         self.assertEqual(result["status"],"partial")
+
+    def test_egg_survey_starts_and_counts_center_instead_of_patrol_exclusion(self):
+        from azur.patrol_area import CITY_CENTER, CITY_MAP
+
+        client, atlas = Mock(), Mock()
+        atlas.map = {"Id": CITY_MAP}
+        sample = {"position": CITY_CENTER, "adventure_pins": [], "minimap_pins": [],
+                  "minimap_unlocalized": False, "field_distances_m": []}
+        with patch.object(eggs, "flight_sites", return_value=[CITY_CENTER]), \
+                patch.object(eggs, "field"), patch.object(eggs, "open_map"), \
+                patch.object(eggs, "map_fit", return_value=True), \
+                patch.object(eggs, "position", return_value=(CITY_CENTER, 20)), \
+                patch.object(eggs, "travel") as transfer, \
+                patch.object(eggs, "refresh_egg_view", return_value=(sample, None)), \
+                patch("azur.rare.Refresh") as preflight:
+            result = eggs.fly_survey(client, atlas, [], 1, Mock())
+        self.assertEqual((result["status"], result["unvisited_sites"], result["excluded_sites"]),
+                         ("scanned", 0, 0))
+        self.assertEqual(result["samples"], [sample])
+        transfer.assert_not_called()
+        preflight.assert_called_once_with(client, atlas, landing=None, destination=CITY_CENTER,
+                                          avoid_patrol_city=False)
 
     def test_mount_restriction_requires_the_games_own_message(self):
         client=Mock()

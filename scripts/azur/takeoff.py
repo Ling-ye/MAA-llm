@@ -87,7 +87,7 @@ def select_flying_mount(client, frame, template, record):
     return frame
 
 
-def recover(client, atlas, frame, record=output, template=None):
+def recover(client, atlas, frame, record=output, template=None, *, avoid_patrol_city=True):
     """Try the current mount, clear nearby terrain, then try one verified alternate landing."""
     def read():
         return client.frame()
@@ -137,7 +137,7 @@ def recover(client, atlas, frame, record=output, template=None):
     if mode == "flying":
         return im
     for key in random.sample(("w", "a", "s", "d"), 4):
-        if atlas.map["Id"] == CITY_MAP:
+        if avoid_patrol_city and atlas.map["Id"] == CITY_MAP:
             xy, _ = position(client, atlas)
             im = field(client)
             if not eligible_node(CITY_MAP, {"LandingX":xy[0], "LandingY":xy[1]}):
@@ -168,9 +168,9 @@ def recover(client, atlas, frame, record=output, template=None):
     # Existing travel code may skip unavailable choices before submission;
     # after a submitted teleport it only waits and verifies the landing.
     criteria = ({"allowed_node": lambda node: eligible_node(CITY_MAP, node)}
-                if atlas.map["Id"] == CITY_MAP else {})
+                if avoid_patrol_city and atlas.map["Id"] == CITY_MAP else {})
     landing = travel(client, atlas, xy, exclude=origin["Name"], **criteria)
-    if excluded(atlas.map["Id"], landing["position"]):
+    if avoid_patrol_city and excluded(atlas.map["Id"], landing["position"]):
         raise RuntimeError("Takeoff recovery landed inside the city exclusion")
     client.watch.fix(atlas, landing["position"])
     record({"phase": "alternate_landing", "node": landing["node"],

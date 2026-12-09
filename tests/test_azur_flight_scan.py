@@ -22,22 +22,61 @@ FLIGHT = dict(in_field=True, flying=True, companions_stowed=True,
 
 
 class CloudTakeoverTests(unittest.TestCase):
-    def test_other_window_input_allows_background_flight_until_game_is_selected(self):
+    def test_lock_and_restore_focus_without_new_input_do_not_pause(self):
         monitor = Mock()
+        monitor.last_physical_ts = 10
+        # A hook event from earlier input can stay set during the whole run.
+        monitor.is_interrupted.return_value = True
+        foreground = Mock(return_value=True)
+        guard = CloudWindowTakeover(monitor, foreground)
+        self.assertFalse(guard.is_interrupted())
+        foreground.return_value = False
+        self.assertFalse(guard.is_interrupted())
+        foreground.return_value = True
+        self.assertFalse(guard.is_interrupted())
+
+    def test_other_window_input_is_not_reused_on_passive_foreground_restore(self):
+        monitor = Mock()
+        monitor.last_physical_ts = 10
         monitor.is_interrupted.return_value = True
         foreground = Mock(return_value=False)
         guard = CloudWindowTakeover(monitor, foreground)
+        monitor.last_physical_ts = 11
         self.assertFalse(guard.is_interrupted())
+        foreground.return_value = True
+        self.assertFalse(guard.is_interrupted())
+
+    def test_new_physical_input_selecting_game_pauses_and_pause_stays_latched(self):
+        monitor = Mock()
+        monitor.last_physical_ts = 10
+        monitor.is_interrupted.return_value = True
+        monitor.physical_idle_seconds.return_value = 0.1
+        foreground = Mock(return_value=False)
+        guard = CloudWindowTakeover(monitor, foreground)
+        monitor.last_physical_ts = 11
         foreground.return_value = True
         self.assertTrue(guard.is_interrupted())
         foreground.return_value = False
         self.assertTrue(guard.is_interrupted())
 
+    def test_stale_unobserved_input_does_not_count_on_foreground_restore(self):
+        monitor = Mock()
+        monitor.last_physical_ts = 10
+        monitor.is_interrupted.return_value = True
+        monitor.physical_idle_seconds.return_value = 60
+        foreground = Mock(return_value=False)
+        guard = CloudWindowTakeover(monitor, foreground)
+        monitor.last_physical_ts = 11
+        foreground.return_value = True
+        self.assertFalse(guard.is_interrupted())
+
     def test_untouched_foreground_game_can_fly_and_yields_on_input(self):
         monitor = Mock()
+        monitor.last_physical_ts = 10
         monitor.is_interrupted.return_value = False
         guard = CloudWindowTakeover(monitor, lambda: True)
         self.assertFalse(guard.is_interrupted())
+        monitor.last_physical_ts = 11
         monitor.is_interrupted.return_value = True
         self.assertTrue(guard.is_interrupted())
 

@@ -76,7 +76,7 @@ def main():
     print(f"# {SCENES[args.map]} · 奇波蛋手动巡查\n")
     print(f"视频参考：{ROUTE_VIDEO}。下表来自本地地图索引，不是视频逐点转录。\n")
     print("先核对星脉已解锁及路线可达；地图 X/Y 是参考图像坐标，不是屏幕坐标。")
-    print("点位、直线顺序和刷新均未实机验收；城镇中心、禁飞区或地形不通就记受阻。")
+    print("点位、直线顺序和刷新均未实机验收；实机禁止骑乘、无法起飞或地形不通时，记录实际受阻原因。")
     print("记录日期与结果；只凭获得提示或背包变化记已拾取，不进行孵化。\n")
     for anchor, points, count in groups:
         print(f"## {anchor['n']}（{anchor['id']}） · 分组 {count} 个候选\n")

@@ -5,14 +5,14 @@ import time
 from azur_cloud import ScreenTimeout, field, observed_hud, output, words, world
 from azur_flight_scan import Patrol, SWITCH_SECONDS
 from azur_flight_trial import roster_list_proof
-from azur_navigation import position
+from azur_navigation import position, travel
 from .assets import ok_module
 from .patrol_area import excluded, patrol_travel
 from .takeoff import recover
 from project_paths import runtime_root
 
 
-def open_formation(client, atlas, landing=None, destination=None):
+def open_formation(client, atlas, landing=None, destination=None, *, avoid_patrol_city=True):
     frame = field(client)
     hud = observed_hud(frame)
     if hud["in_combat"] or hud["hazard_vignette"]:
@@ -23,8 +23,9 @@ def open_formation(client, atlas, landing=None, destination=None):
         if landing is None:
             if destination is None:
                 destination, _ = position(client, atlas)
-            landing = patrol_travel(client, atlas, destination)
-        if excluded(atlas.map["Id"], landing["position"]):
+            transfer = patrol_travel if avoid_patrol_city else travel
+            landing = transfer(client, atlas, destination)
+        if avoid_patrol_city and excluded(atlas.map["Id"], landing["position"]):
             raise RuntimeError("Formation landing is inside the multiplayer city buffer")
         client.watch.fix(atlas, landing["position"])
         frame = field(client)
@@ -42,8 +43,8 @@ def open_formation(client, atlas, landing=None, destination=None):
     client.key("l")
 
 
-def verify_pair(client, atlas, landing=None, destination=None):
-    open_formation(client, atlas, landing, destination)
+def verify_pair(client, atlas, landing=None, destination=None, *, avoid_patrol_city=True):
+    open_formation(client, atlas, landing, destination, avoid_patrol_city=avoid_patrol_city)
     def names(im, area):
         return {r["text"]: r["center"] for r in words(im, area)
                 if re.fullmatch(r"第[一二三四五六七八九十0-9]+小队", r["text"])}
@@ -80,13 +81,13 @@ def verify_pair(client, atlas, landing=None, destination=None):
 
 
 class Refresh:
-    def __init__(self, client, atlas, landing=None, destination=None, record_takeoff=output):
+    def __init__(self, client, atlas, landing=None, destination=None, record_takeoff=output, *, avoid_patrol_city=True):
         self.read_hud = ok_module("team_portraits").read_team_hud
         self.client = client
         self.confirmed_switches = 0
         self.hp_by_slot = {}
         self.label_by_slot = {}
-        frame = verify_pair(client, atlas, landing, destination)
+        frame = verify_pair(client, atlas, landing, destination, avoid_patrol_city=avoid_patrol_city)
         # The cloud game dims all three badges on some mounts. Learn the two
         # current characters' HP readouts while their ground badges are clear.
         slot = self.badge(frame)
@@ -114,7 +115,7 @@ class Refresh:
             self.label_by_slot[slot] = health_label(frame)
         template = runtime_root() / "config" / "azur" / "rare-flight-mount.png"
         recover(client, atlas, frame, record=record_takeoff,
-                template=template if template.is_file() else None)
+                template=template if template.is_file() else None, avoid_patrol_city=avoid_patrol_city)
         self.patrol = Patrol(time.monotonic()+SWITCH_SECONDS)
         output({"rare_preflight": "verified", "distinct_hp_readouts": None not in self.hp_by_slot.values()
                 and len(set(self.hp_by_slot.values())) == 2})

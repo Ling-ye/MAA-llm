@@ -117,6 +117,12 @@ def quest_interaction(goal,label,at_pin=False):
         return True
     if "上药" in goal and re.fullmatch(r"给[\u4e00-\u9fff]{2,12}上药",label):
         return True
+    if (
+        at_pin
+        and re.fullmatch(r"帮艾[妮尼][丝斯]找到种子", goal)
+        and label in ("调查", "查看种子", "调查种子", "拾取种子")
+    ):
+        return True
     if at_pin and "调查" in goal and label.startswith(("调查","查看","观察")):
         return True
     if at_pin and (("果园附近调查" in goal and "绒毛" in label)

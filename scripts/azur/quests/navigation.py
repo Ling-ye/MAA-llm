@@ -17,6 +17,104 @@ from azur_map import Atlas, NAV
 from azur_navigation import map_fit, minimap_position
 
 
+QUEST_TELEPORT_DISTANCE_M = 200
+MIN_QUEST_TELEPORT_SAVING_M = 10
+
+FLIGHT_RECOVERY_CLIMBS = (2.0, 3.0, 4.0)
+QUEST_ARRIVAL_DESCENTS = (0.7, 1.0, 1.3)
+
+
+def flight_climb_seconds(stalls):
+    """Increase clearance on consecutive failed attempts, not on normal flight."""
+    i = stalls - 2
+    return FLIGHT_RECOVERY_CLIMBS[i] if 0 <= i < len(FLIGHT_RECOVERY_CLIMBS) else None
+
+
+def try_quest_takeoff(client, frame):
+    """Only attempt takeoff on a verified safe, grounded mount."""
+    from azur.takeoff import mount_mode
+
+    if mount_mode(frame) != "grounded_mount":
+        return False
+    client.check()
+    if not client.backend.hold_keys(["space"], 0.8, gw=client.window):
+        raise RuntimeError("Quest takeoff input was not delivered")
+    return True
+
+
+def climb_for_quest(client, seconds):
+    """Climb in place, and release the key as soon as flight is interrupted."""
+    from azp.vision import check_hud_state
+
+    def can_climb():
+        client.check()
+        hud = check_hud_state(client.frame())
+        return hud["in_world_hud"] and hud["is_flying"] and not any(
+            hud[k] for k in ("loading", "confirm_dialog", "in_combat", "hazard_vignette")
+        )
+
+    if not can_climb():
+        return False
+    backend, window = client.backend, client.window
+    if not backend.key_down("space", gw=window):
+        raise RuntimeError("Quest climb input did not arrive")
+    try:
+        end = time.monotonic() + seconds
+        while time.monotonic() < end:
+            if not can_climb():
+                break
+            time.sleep(min(0.15, max(0, end - time.monotonic())))
+    finally:
+        backend.key_up("space", gw=window)
+    return True
+
+
+def descend_at_quest(client, attempts, objective):
+    """Lower altitude first; dismount only as a bounded, near-pin fallback."""
+    i = attempts.get(objective, 0)
+    client.check()
+    if i < len(QUEST_ARRIVAL_DESCENTS):
+        if not client.backend.hold_keys(
+            ["ctrl"], QUEST_ARRIVAL_DESCENTS[i], gw=client.window
+        ):
+            raise RuntimeError("Quest descent input was not delivered")
+        attempts[objective] = i + 1
+        return "descended"
+    if i == len(QUEST_ARRIVAL_DESCENTS):
+        client.key("t")
+        attempts[objective] = i + 1
+        return "dismounted"
+    return None
+
+
+def closer_quest_waypoints(nodes, map_id, target, distance_m, scale, excluded=None):
+    """Keep only same-map landings with a meaningful saving over walking."""
+    if distance_m <= QUEST_TELEPORT_DISTANCE_M:
+        return []
+    return [
+        n for n in nodes
+        if n["ArrivalMapId"] == map_id and n["Name"] != excluded
+        and math.dist(target, (n["LandingX"], n["LandingY"])) / scale
+        <= distance_m - MIN_QUEST_TELEPORT_SAVING_M
+    ]
+
+
+def centered_quest_pin(hsv, *, dimmed=False):
+    # The quest drawer dims the map before the selected pin animation ends.
+    minimum = (87, 75, 47) if dimmed else (83, 100, 125)
+    mask = cv2.inRange(hsv, minimum, (129, 255, 255))
+    _, _, boxes, _ = cv2.connectedComponentsWithStats(mask)
+    return sum(
+        18 <= w <= (34 if dimmed else 65)
+        and 20 <= h <= (34 if dimmed else 65)
+        and l < 38 < l + w and t < 38 < t + h
+        and abs(l + w / 2 - 38) < (5 if dimmed else 10)
+        and abs(t + h / 2 - 38) < (5 if dimmed else 10)
+        and (not dimmed or n >= w * h * 0.35)
+        for l, t, w, h, n in boxes[1:]
+    ) == 1
+
+
 def map_pin(map_file, title, goal, allow_player_overlap=False):
     words = json.loads(map_file.read_text("utf8"))
     right = [r for r in words if r["at"][0] > 860]
@@ -55,20 +153,8 @@ def map_pin(map_file, title, goal, allow_player_overlap=False):
         rgb = cv2.resize(np.asarray(frame), (1280, 720))
     x, y = 640, 360
     crop = rgb[y - 38 : y + 39, x - 38 : x + 39]
-    blue = cv2.inRange(
-        cv2.cvtColor(crop, cv2.COLOR_RGB2HSV), (83, 100, 125), (129, 255, 255)
-    )
-    _, _, boxes, _ = cv2.connectedComponentsWithStats(blue)
-    centered = [
-        (l, t, w, h)
-        for l, t, w, h, n in boxes[1:]
-        if 18 <= w <= 65
-        and 20 <= h <= 65
-        and l < 38 < l + w
-        and t < 38 < t + h
-        and abs(l + w / 2 - 38) < 10
-        and abs(t + h / 2 - 38) < 10
-    ]
+    hsv = cv2.cvtColor(crop, cv2.COLOR_RGB2HSV)
+    centered = centered_quest_pin(hsv) or centered_quest_pin(hsv, dimmed=True)
     gold = rgb[y - 8 : y + 8, x - 8 : x + 8].astype(np.int16)
     player_overlap = (
         allow_player_overlap
@@ -79,7 +165,7 @@ def map_pin(map_file, title, goal, allow_player_overlap=False):
         )
         >= 6
     )
-    if len(centered) != 1 and not player_overlap:
+    if not centered and not player_overlap:
         # Lake water can join the blue pin fill. Its inner glyph remains the same
         # as the registered pin independently verified by toggling quest tracking.
         known = map_file.parent / "quest-map-target.json"
@@ -240,10 +326,12 @@ class QuestApproach:
         self.raised = False
         self.mount_attempted = False
         self.travel_checked = False
+        self.last_climb_stall = None
         self.searching = False
         self.searched = False
         self.trace = trace
         self.distance_to_goal = None
+        self.boss_detour = False
 
     def inspect_area(self):
         if self.searched:
@@ -378,8 +466,9 @@ class QuestApproach:
         )
         return True
 
-    def advance(self, client, frame, flying):
+    def advance(self, client, frame, flying, *, facing_marker=False):
         from azp.minimap import estimate_player_heading
+        from .boss_retreat import avoiding_route, hazards_for
 
         fix = minimap_position(self.atlas, frame, self.near)
         if fix is None:
@@ -395,6 +484,23 @@ class QuestApproach:
             frame = field(client)
         else:
             loc, inliers = fix[0], fix[1]
+        hazards = hazards_for(self.trace.parent, self.atlas.map["Id"])
+        if hazards:
+            bypass = avoiding_route(loc, self.target, hazards)
+            if bypass is None:
+                raise RuntimeError("No verified route outside the recorded boss encounter")
+            if bypass:
+                if self.boss_detour:
+                    raise RuntimeError("The boss detour drifted toward the recorded encounter")
+                self.via = [*bypass, *(self.via or [])]
+                self.target = np.asarray(self.via[0])
+                self.boss_detour = True
+                self.before_forward = None
+                facing_marker = False
+                # Don't transfer back onto the far side of the same unverified route.
+                self.travel_checked = True
+                with self.trace.open("a", encoding="utf8") as out:
+                    out.write(json.dumps({"boss_avoidance_waypoints": bypass}) + "\n")
         distance = float(np.linalg.norm(self.target - loc) / self.scale)
         self.distance_to_goal = math.dist(self.final, loc) / self.scale
         heading = estimate_player_heading(frame)
@@ -410,6 +516,8 @@ class QuestApproach:
                 np.linalg.norm(self.target - self.before_forward) / self.scale
             )
             self.stalls = self.stalls + 1 if old_distance - distance < 0.5 else 0
+            if not self.stalls:
+                self.last_climb_stall = None
         self.near = loc
         self.before_forward = None
         with self.trace.open("a", encoding="utf8") as out:
@@ -454,18 +562,20 @@ class QuestApproach:
                 ),
                 None,
             )
-            nodes = [n for n in nodes if n["Name"] != excluded]
-            remaining = math.dist(loc, self.final)
-            closest = min(
-                (math.dist(self.final, (n["LandingX"], n["LandingY"])) for n in nodes),
-                default=math.inf,
+            candidates = closer_quest_waypoints(
+                nodes, self.atlas.map["Id"], self.final, self.distance_to_goal,
+                self.scale, excluded
             )
-            if remaining > 650 and closest + 300 < remaining:
+            if candidates:
                 from azur_navigation import travel, WaypointUnavailable
                 from azur_cloud import field
 
+                eligible_names = {n["Name"] for n in candidates}
                 try:
-                    receipt = travel(client, self.atlas, self.final, exclude=excluded)
+                    receipt = travel(
+                        client, self.atlas, self.final,
+                        allowed_node=lambda n: n["Name"] in eligible_names,
+                    )
                 except WaypointUnavailable:
                     field(client)
                 else:
@@ -473,7 +583,12 @@ class QuestApproach:
                     with self.trace.open("a", encoding="utf8") as out:
                         out.write(
                             json.dumps(
-                                {"at": time.time(), "verified_quest_transfer": receipt},
+                                {
+                                    "at": time.time(),
+                                    "before_m": round(self.distance_to_goal, 2),
+                                    "after_m": round(math.dist(self.final, self.near) / self.scale, 2),
+                                    "verified_quest_transfer": receipt,
+                                },
                                 ensure_ascii=False,
                             )
                             + "\n"
@@ -495,12 +610,14 @@ class QuestApproach:
                 return "moving"
         elif self.via and (
             distance <= 3
-            or passed_waypoint(
+            or (not self.boss_detour and passed_waypoint(
                 loc, self.target, self.via[1] if len(self.via) > 1 else self.final
-            )
+            ))
         ):
             self.via.pop(0)
             self.target = np.asarray(self.via[0]) if self.via else self.final
+            if not self.via:
+                self.boss_detour = False
             self.stalls = 0
             self.raised = False
             return "moving"
@@ -510,9 +627,18 @@ class QuestApproach:
             or (distance <= 5 and self.stalls >= 1)
         ):
             return "at_pin"
+        climb = flight_climb_seconds(self.stalls) if flying and not self.searching else None
+        if climb is not None and self.last_climb_stall != self.stalls:
+            self.last_climb_stall = self.stalls
+            if not climb_for_quest(client, climb):
+                return "moving"
+            with self.trace.open("a", encoding="utf8") as out:
+                out.write(json.dumps({"flight_climb_s": climb, "stalls": self.stalls}) + "\n")
+            # The next registered frame steers toward the target before testing forward again.
+            return "moving"
         if (
             not self.searching
-            and self.stalls >= 3
+            and self.stalls >= (5 if flying else 3)
             and not any(math.dist(loc, p) / self.scale < 5 for p in self.detours)
         ):
             from azur_navigation import terrain_waypoints, village_walk
@@ -557,16 +683,22 @@ class QuestApproach:
                         + "\n"
                     )
                 return "moving"
-        if not flying and distance > 25 and not self.mount_attempted:
-            from azp.flight import detect_mount_state
-            from azur_cloud import observed_hud
+        if not flying and not self.mount_attempted and (
+            distance > 25 or (distance > 8 and self.stalls >= 2)
+        ):
+            from azur.takeoff import mount_mode
 
-            if detect_mount_state(frame, observed_hud(frame)) == "on_foot":
+            mode = mount_mode(frame)
+            if mode == "grounded_mount":
+                self.mount_attempted = True
+                try_quest_takeoff(client, frame)
+                return "moving"
+            if mode == "on_foot":
                 self.mount_attempted = True
                 client.key("t")
                 time.sleep(0.75)
                 mounted = client.frame()
-                if detect_mount_state(mounted, observed_hud(mounted)) == "on_foot":
+                if mount_mode(mounted) == "on_foot":
                     from azur_cloud import words
 
                     notice = "".join(
@@ -582,16 +714,11 @@ class QuestApproach:
                             raise RuntimeError("Mount clearance step was not delivered")
                         time.sleep(0.3)
                         ground = client.frame()
-                        if (
-                            detect_mount_state(ground, observed_hud(ground))
-                            == "on_foot"
-                        ):
+                        if mount_mode(ground) == "on_foot":
                             client.key("t")
                             time.sleep(0.75)
                             mounted = client.frame()
-                if detect_mount_state(mounted, observed_hud(mounted)) == "flying":
-                    client.check()
-                    client.backend.hold_keys(["space"], 0.38, gw=client.window)
+                try_quest_takeoff(client, mounted)
                 return "moving"
         if self.stalls >= 5:
             return "moving" if self.another_entry(client, loc) else "stalled"
@@ -601,13 +728,6 @@ class QuestApproach:
             if not client.backend.hold_keys(["w", "space"], 0.65, gw=client.window):
                 raise RuntimeError("Quest ground obstacle jump was not delivered")
             self.before_forward = loc.copy()
-            return "moving"
-        if self.stalls >= 2 and flying and not self.raised:
-            self.raised = True
-            for keys, seconds in ((["s"], 0.8), (["space"], 0.55)):
-                client.check()
-                if not client.backend.hold_keys(keys, seconds, gw=client.window):
-                    raise RuntimeError("Flight recovery input did not arrive")
             return "moving"
         angle = math.degrees(
             math.atan2(self.target[0] - loc[0], loc[1] - self.target[1])
@@ -631,7 +751,7 @@ class QuestApproach:
             )
             keys = list(directions[direction])
             self.walk_offset = 45 * direction
-        elif heading is not None:
+        elif heading is not None and not facing_marker:
             self.walk_offset = None
             turn = (angle - heading + 180) % 360 - 180
             if abs(turn) > 8:

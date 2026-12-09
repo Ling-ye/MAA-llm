@@ -748,6 +748,8 @@ def main(argv=None):
     ):
         guard = CloudWindowTakeover(monitor) if active else None
         client = Cloud(guard, start=args.action in ("start", "sweep"))
+        if active and client.sightings is not None:
+            client.sightings.stage = "legacy_puzzle"
         if active and args.action not in ("start", "sweep"):
             from azp.cloud_session import _resume_screen
 
