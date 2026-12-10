@@ -50,16 +50,17 @@ PRODUCTION_TAB = ([61,166,180,80], "^资源生产$")
 PRODUCTION_HEADER = ([660,61,300,80], "^当前生产.+$")
 PRODUCTION_CLAIM = ([813,589,340,76], "^收取$")
 PRODUCTION_STOCK = ([1004,521,170,55], r"^[0-9]{1,3}\s*/\s*[0-9]{1,3}$")
-WATER_STAGE = ([966,200,250,78], "^生长阶段$")
-WATER_DAY = ([958,170,248,58], "^栽培天数$")
-WATER_CLICK = ([989,365,91,52], "^浇灌$")
-WATER_AVAILABLE = ([987,411,90,44], r"^0\s*/\s*1$")
-WATER_DONE = ([987,411,90,44], r"^1\s*/\s*1$")
-WATER_MATURE = ([1160,188,105,78], "^盛放$")
+WATER_STAGE = ([890,270,145,45], "^生长阶段$")
+WATER_DAY = ([890,232,145,46], "^栽培天数$")
+WATER_CLICK = ([930,454,84,46], "^浇灌$")
+WATER_AVAILABLE = ([935,522,70,47], r"^0\s*/\s*1$")
+WATER_DONE = ([935,522,70,47], r"^1\s*/\s*1$")
+WATER_MATURE = ([1163,266,100,51], "^盛放$")
 OVERLAY = ([447,55,386,98], "^获得(?:道具|奖励)$")
 CLOSE = ([498,552,295,142], "^点击空白(?:处)?关闭$")
 NO_MAIL = ([255,252,738,206], "^无可领取物品$")
 
+MAIL_UNAVAILABLE = ([372,309,532,73], r"^无可领取物品或有道具库存达到上限[。！]?$")
 
 def ocr(anchor):
     roi, expression = anchor
@@ -98,7 +99,7 @@ def pipeline(source, phase):
         graph[close] = and_node((OVERLAY,CLOSE),box_index=1, enabled=True,
                                  action="Click",max_hit=1,on_error=[],next=[])
         graph["DotGF2CloseReward"] = {"timeout":2500,"next":[close],"on_error":[]}
-    if phase=="dispatch-production":
+    if phase in ("dispatch-production","watering"):
         graph["DotGF2CloseReward"] = and_node((OVERLAY,CLOSE),box_index=1,enabled=True,
                                              action="Click",max_hit=1,on_error=[],next=[])
     return graph
@@ -131,6 +132,8 @@ def classify(phase, scan):
     if phase=="mail":
         if yes(OVERLAY,CLOSE):
             return {"state":"reward"}
+        if yes(MAIL,MAIL_BUTTON,MAIL_UNAVAILABLE):
+            return {"state":"unavailable_or_capacity"}
         if yes(MAIL,NO_MAIL):
             return {"state":"empty"}
         if yes(MAIL,MAIL_BUTTON):
@@ -154,6 +157,8 @@ def classify(phase, scan):
                 return {"state":"empty","stock":0}
             if stock and 0<stock[0]<=stock[1] and yes(PRODUCTION_CLAIM):
                 return {"state":"ready","stock":stock[0],"capacity":stock[1]}
+    if phase=="watering" and yes(OVERLAY,CLOSE):
+        return {"state":"reward"}
     if phase=="watering" and yes(WATER_STAGE,WATER_DAY):
         if yes(WATER_MATURE):
             return {"state":"mature"}
@@ -341,6 +346,48 @@ def verified_prestart_cancellation(root, path, original):
     return True
 
 
+
+def mail_resolution(root, path, original, *, read_toast=None):
+    """Acknowledge an exact native no-claim response; no mailbox input or reward assumed."""
+    from supervised_evidence import need, save, seal, verify_record_evidence
+    sidecar = path.with_name("mail-unavailable-recovery.json")
+    expected = journal_root(root)/path.parent.name/"mail.json"
+    if path != expected or (not sidecar.is_file() and read_toast is None):
+        return False
+    need(seal(original)==original and
+         (original.get("status"), original.get("phase"), original.get("game_day"),
+          original.get("source_commit"), original.get("do_not_retry")) ==
+         ("effect_unverified", "mail", path.parent.name, PINS["gf2"][2], True) and
+         original.get("reason")=="Native post-state does not prove empty/reward" and
+         original.get("game_action_performed") is None and
+         original.get("before")=={"state":"ready"}, "Not an eligible mailbox response")
+    events=original["events"]
+    clicks=[event for event in events if event[1]=="claimAllEmails"]
+    need(len(clicks)==1 and events[:2]==[[clicks[0][0],"DotGF2Scope0"],clicks[0]] and
+         all(event[1]=="DotGF2ReadOnly" for event in events[2:]),
+         "Exact one-click native mailbox trace required")
+    base=path.parent/"mail-evidence"
+    before, first, second, third = (base/n for n in ("before.png","result1.png","result2.png","result3.png"))
+    need(not any(f.is_symlink() for f in (before,first,second,third)) and
+         original["before_image"]["path"]==before.relative_to(root).as_posix(),
+         "Original mailbox frame must be preserved")
+    verify_record_evidence(root,original)
+    before_data=before.read_bytes()
+    need(second.read_bytes()==third.read_bytes()==before_data and first.read_bytes()!=before_data,
+         "Mailbox did not return to the exact unchanged pre-click frame")
+    toast={"path":first.relative_to(root).as_posix(),"sha256":hashlib.sha256(first.read_bytes()).hexdigest()}
+    row={"status":"mail_unavailable_response_not_claimed","phase":"mail","game_day":path.parent.name,
+         "original":{"path":path.relative_to(root).as_posix(),"sha256":hashlib.sha256(path.read_bytes()).hexdigest()},
+         "toast":toast,"no_repeat":True,"reward_verified":False}
+    if sidecar.is_file():
+        need(json.loads(sidecar.read_text("utf8"))==seal(row), "Mailbox recovery evidence changed")
+    else:
+        need(read_toast(first)=={"state":"unavailable_or_capacity"},
+             "Exact in-game no-claim/stock-capacity toast not recognized")
+        save(sidecar,row,exclusive=True)
+    return True
+
+
 def guard_pending(root, now=None, *, prestart_candidate=None):
     """Keep old cycle evidence without blocking a different daily cycle."""
     today = cycle_game_day(now)
@@ -350,6 +397,8 @@ def guard_pending(root, now=None, *, prestart_candidate=None):
             if (path == prestart_candidate and path.name == "cycle-guarded.json"
                     and path.parent.name == today and data.get("status") == "effect_unverified"):
                 # Only the exact cancellation command can request this exception; it verifies the original modal.
+                continue
+            if path.name == "mail.json" and mail_resolution(root,path,data):
                 continue
             if verified_prestart_cancellation(root, path, data):
                 continue
@@ -415,6 +464,9 @@ def verified_scope(root, phase, now, binding):
             "dispatch-production":"empty","watering":"watered"}[phase]
     need(data.get("before",{}).get("state")=="ready" and after.get("state")==wanted and names==needed,
          "Maa callback or terminal visual evidence is incomplete")
+    if phase=="watering" and "result_image" in data:
+        need(any(x[1]=="DotGF2CloseReward" for x in events),
+             "Watering reward close not proven")
     if phase=="daily-rewards":
         need(type(after.get("activity")) is int and after["activity"]>=80 and after.get("goal")==80
              and after.get("claimed_tiers")==[20,40,60,80],"Daily reward evidence incomplete")
@@ -499,8 +551,8 @@ def run_native(root, phase, guest, src):
             if sid is None:
                 raise RuntimeError("Missing Maa callback recorder")
             node=ROOT_NODES[phase][1]
-            def wait_state(states, label):
-                for i in range(3):
+            def wait_state(states, label, attempts=3):
+                for i in range(attempts):
                     facts, image=recognized_frame(label+str(i+1))
                     if facts["state"] in states:
                         return facts,image
@@ -523,7 +575,11 @@ def run_native(root, phase, guest, src):
                 act("DotGF2CloseReward","DotGF2CloseReward")
                 after,after_image=wait_state({"empty"},"after")
             else:
-                after,after_image=wait_state({"watered"},"after")
+                after,after_image=wait_state({"watered","reward"},"watering-result")
+                if after["state"]=="reward":
+                    record["result_image"]=after_image
+                    act("DotGF2CloseReward","DotGF2CloseReward")
+                    after,after_image=wait_state({"watered"},"after")
             record.update(status="native_effect_verified",after=after,after_image=after_image,
                           game_action_performed=True)
         except BaseException as exc:
@@ -538,7 +594,7 @@ def run_native(root, phase, guest, src):
 
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action",choices=("plan","inspect","run"))
+    parser.add_argument("action",choices=("plan","inspect","run","reconcile-mail"))
     parser.add_argument("--phase",required=True,choices=ALL_PHASES)
     parser.add_argument("--frame",type=Path)
     parser.add_argument("--execute",action="store_true")
@@ -565,6 +621,21 @@ def main():
             _, _, _, observe=native_session(root,src,frame=bound)
             report={"status":"native_observation","phase":args.phase,"facts":observe(args.phase),
                     "game_action_performed":False}
+        elif args.action=="reconcile-mail":
+            if args.phase!="mail" or args.frame or not args.execute:
+                raise ValueError("Reconcile the original mail journal only; explicit --execute writes local evidence")
+            from runner import exclusive_lock, game_day
+            from mumu_guest import stop
+            require_execution("gf2")
+            with exclusive_lock(root/"state/pipeline.lock"):
+                stop(root)
+                path=journal_root(root)/game_day()/"mail.json"
+                def observed(frame):
+                    _, _, _, observe=native_session(root,src,frame=frame)
+                    return observe("mail")
+                if not mail_resolution(root,path,json.loads(path.read_text("utf8")),read_toast=observed):
+                    raise ValueError("No eligible mail resolution")
+            report={"status":"mail_unavailable_response_not_claimed","game_action_performed":False}
         else:
             if not args.execute or args.frame or args.phase not in ROOT_NODES:
                 raise ValueError("Live native action requires explicit --execute and a supported phase; no replay image")

@@ -37,6 +37,45 @@ class GF2NativeRecognition(unittest.TestCase):
         d[gf.WATER_MATURE[1]]=["盛放"]
         self.assertEqual(self.classify("watering",d)["state"],"mature")
 
+    def test_mail_toast_never_confirms_a_reward_and_needs_the_mail_page(self):
+        anchors = {gf.MAIL[1]: ["邮件"], gf.MAIL_BUTTON[1]: ["领取全部"],
+                   gf.MAIL_UNAVAILABLE[1]: ["无可领取物品或有道具库存达到上限"]}
+        self.assertEqual(self.classify("mail", anchors), {"state": "unavailable_or_capacity"})
+        del anchors[gf.MAIL[1]]
+        self.assertEqual(self.classify("mail", anchors), {"state": "unknown"})
+
+    def test_exact_mail_no_claim_recovery_is_bound_to_unmodified_evidence(self):
+        from hashlib import sha256
+        from supervised_evidence import Blocked, save
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            day = "2026-12-09"
+            folder = gf.journal_root(root)/day/"mail-evidence"
+            folder.mkdir(parents=True)
+            path = folder.parent/"mail.json"
+            for name,data in (("before",b"mail"),("result1",b"toast"),("result2",b"mail"),("result3",b"mail")):
+                (folder/(name+".png")).write_bytes(data)
+            save(path, {"status":"effect_unverified","phase":"mail","game_day":day,
+                        "source_commit":gf.PINS["gf2"][2],"do_not_retry":True,
+                        "reason":"Native post-state does not prove empty/reward",
+                        "game_action_performed":None,"before":{"state":"ready"},
+                        "before_image":{"path":(folder/"before.png").relative_to(root).as_posix(),
+                                        "sha256":sha256(b"mail").hexdigest()},
+                        "events":[[1,"DotGF2Scope0"],[1,"claimAllEmails"],[2,"DotGF2ReadOnly"]]})
+            import json
+            original_bytes = path.read_bytes()
+            original = json.loads(original_bytes)
+            with self.assertRaises(Blocked):
+                gf.mail_resolution(root,path,original,read_toast=lambda _:{"state":"ready"})
+            self.assertFalse(gf.mail_resolution(root,path,original))
+            self.assertTrue(gf.mail_resolution(root,path,original,
+                                                read_toast=lambda _:{"state":"unavailable_or_capacity"}))
+            self.assertTrue(gf.mail_resolution(root,path,original))
+            self.assertEqual(path.read_bytes(),original_bytes)
+            (folder/"result1.png").write_bytes(b"other toast")
+            with self.assertRaises(Blocked):
+                gf.mail_resolution(root,path,original)
+
     def test_other_source_tasks_are_inspection_only(self):
         for phase in gf.READ_ONLY:
             self.assertFalse(self.classify(phase,{})["authorized_to_click"])
