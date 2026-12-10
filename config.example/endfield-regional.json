@@ -1,0 +1,22 @@
+{
+  "valleyiv": [
+    "elastic-sell",
+    "elastic-buy",
+    "tail-valleyiv",
+    "transfer-OriginiumSciencePark",
+    "transfer-OriginLodespring",
+    "transfer-PowerPlateau",
+    "recycle-valleyiv"
+  ],
+  "wuling": [
+    "elastic-sell",
+    "elastic-buy",
+    "tail-wuling",
+    "transfer-WulingCity",
+    "transfer-TestArea",
+    "recycle-wuling"
+  ],
+  "monitoring": [
+    "environment-monitoring"
+  ]
+}

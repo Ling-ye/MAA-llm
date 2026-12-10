@@ -57,8 +57,11 @@ class ScheduledDailyTests(unittest.TestCase):
             ready = self.step("next")[0]
             self.assertEqual(ready["game"], game)
             if game == "azur":
-                self.assertIn("大地图找奇波蛋", ready["manual_checklist"][0])
+                self.assertTrue(any("大地图找奇波蛋" in line for line in ready["manual_checklist"]))
+                self.assertIn("character-experience", ready["manual_checklist"][0])
                 self.assertNotIn("--execute", ready["plan"])
+            elif game == "endfield":
+                self.assertIn("regional-tickets", ready["manual_checklist"][0])
             else:
                 self.assertNotIn("manual_checklist", ready)
             self.review(game)
@@ -70,6 +73,9 @@ class ScheduledDailyTests(unittest.TestCase):
             recorded = self.step("record", game, "report.json", True)[0]
             self.assertEqual(recorded["status"], "report_pending")
             self.assertIn("0/240 AP", recorded["report"])
+            if game == "endfield":
+                self.assertIn("仓储已验收 0/3", recorded["report"])
+                self.assertIn("仓储已验收 0/2", recorded["report"])
             self.assertEqual(self.step("next")[0], recorded)
             self.step("reported", game, execute=True)
         self.assertEqual(self.step("next")[0]["status"], "batch_complete")
@@ -97,7 +103,11 @@ class ScheduledDailyTests(unittest.TestCase):
         self.review("azur")
         self.assertEqual(self.step("record", "azur", "report.json", True,
                                    observed=[{"game": "azur"}])[0]["status"], "handoff_blocked")
-        self.step("record", "azur", "report.json", True, observed=[{"game": "endfield"}])
+        az = self.step("record", "azur", "report.json", True, observed=[{"game": "endfield"}])[0]
+        self.assertIn("经验本：本轮未确认完成", az["report"])
+        self.assertIn("基因突变：未确认", az["report"])
+        self.assertIn("生产建筑：未确认收齐", az["report"])
+        self.assertIn("作坊商品：未确认完成", az["report"])
         with self.assertRaisesRegex(ValueError, "selected game"):
             self.step("record", "azur", "report.json", True)
         self.assertEqual(self.step("next")[0]["game"], "azur")
@@ -108,7 +118,31 @@ class ScheduledDailyTests(unittest.TestCase):
         self.assertEqual(self.step("next")[0]["status"], "batch_complete")
         results = self.step("status")[0]["results"]
         self.assertEqual([results[g]["evidence"]["status"] for g in ("endfield", "azur")],
-                         ["partial", "complete"])
+                         ["partial", "partial"])
+
+    def test_azur_xp_receipt_requires_same_day_and_matching_original(self):
+        row={"status":"verified","claims":1,"reward_multiplier":3,"mutation":"occurred",
+             "evidence":str(self.root / "xp")}
+        original=Path(row["evidence"]) / "receipt.json"
+        original.parent.mkdir()
+        original.write_text(json.dumps({"task":"character-experience", **row}),encoding="utf-8")
+        os.utime(original,(NOW.timestamp(),NOW.timestamp()))
+        state = self.root / "state/azur" / f"daily-{DAY}.json"
+        state.parent.mkdir(parents=True)
+        state.write_text(json.dumps({"character-experience":row,
+            "harvest":{"scopes":{"building":{"status":"collected"},"ranch":{"status":"collected"}}},
+            "home-crop-harvest":{"status":"nothing_available"},
+            "home-mill":{"status":"verified","recipe":"派派粉","quantity":400},
+            "home-workshop":{"status":"verified","recipe":"灵角摆饰","quantity":400},
+        }),encoding="utf-8")
+        data=self.review("azur")
+        checked=batch.facts(self.root,data,"azur",DAY,NOW,3)
+        self.assertEqual(checked["status"],"complete")
+        self.assertIn("已观察到基因突变",checked["experience_checklist"]["mutation"])
+        original.write_text(json.dumps({"task":"character-experience", **row, "mutation":"unknown"}),encoding="utf-8")
+        os.utime(original,(NOW.timestamp(),NOW.timestamp()))
+        with self.assertRaisesRegex(ValueError,"does not match"):
+            batch.facts(self.root,data,"azur",DAY,NOW,3)
 
     def test_cloud_selection_respects_blue_pause_scope(self):
         self.finish_emulators()

@@ -1,0 +1,806 @@
+"""Blue home production: exact building, recipe, quantity and settlement checks."""
+from dataclasses import dataclass
+import json
+import re
+import time
+
+from project_paths import config_path
+from .daily_tasks import daily_field, exit_to_field, home_hub_ready, open_home_hub
+from .home_food import rows, unique
+from .state import frame_file
+
+MILL = "home-mill"
+WORKSHOP = "home-workshop"
+TAB = (1540, 90, 1890, 465)
+GOODS_TAB = (875,153,962,248)
+HEADER = (0, 0, 530, 241)
+HUB_BUILD = (125, 675, 345, 773)
+BUILDINGS = (115, 152, 1540, 939)
+EDITOR = (730, 120, 1870, 1040)
+RECIPE_LIST = (490, 230, 1205, 916)
+CONFIRM = (375, 278, 1560, 892)
+MILL_NAMES = ("派派粉", "红茄酱", "玉米粉", "面粉")
+PRODUCT = "灵角摆饰"
+DETAIL_TITLE = (1240,169,1730,255)
+MATERIALS = (1230,327,1670,532)
+QUANTITY = (1352,797,1584,855)
+MINIMUM = (1252,800,1305,861)
+MAXIMUM = (1638,800,1689,864)
+START = (1512,867,1682,929)
+QUEUE = (190,542,450,957)
+MAX_NATIVE_BATCH = 100
+ALIASES = {"面粉":("金麦面粉","普通金麦面粉"),
+           "派派粉":("派派粉","普通派派粉"),"红茄酱":("红茄酱","普通红茄酱"),
+           "玉米粉":("玉米粉","普通玉米粉"),PRODUCT:(PRODUCT,"普通"+PRODUCT)}
+
+PROHIBITED = ("付费", "充值", "星珀", "源晶", "立即完成", "快速完成", "购买材料",
+              "自动购买", "自动补足", "自动替代", "替代材料")
+
+
+@dataclass(frozen=True)
+class Production:
+    key: str
+    building: str
+    priority: tuple
+    quantity: int
+
+
+def policies(path=None):
+    data=json.loads((path or config_path("azur-home-production.json")).read_text("utf-8-sig"))
+    if data.get("schema")!=1 or set(data)-{"schema","mill","workshop"}:
+        raise ValueError("Invalid Blue home production configuration")
+    plans={}
+    for key, fields, buildings, names in (
+        (MILL,"mill",{"磨坊"},set(MILL_NAMES)),
+        (WORKSHOP,"workshop",{"工作室"},{PRODUCT}),
+    ):
+        spec=data[fields]
+        order=spec["priority"]
+        quantity=spec["quantity"]
+        if (not isinstance(order,list) or len(order)!=len(names) or set(order)!=names
+                or spec["building"] not in buildings or type(quantity) is not int or not 1<=quantity<=400):
+            raise ValueError("Invalid station, recipe or production quantity")
+        plans[key]=Production(key,spec["building"],tuple(order),quantity)
+    return plans
+
+
+def target(data, *names):
+    row=unique(data,names)
+    return row[1] if row else None
+
+
+def label(frame, region, *names):
+    return target(rows(frame,region),*names)
+
+
+def building_management(frame):
+    return bool(label(frame,HEADER,"建筑管理") and label(frame,TAB,"生产建筑"))
+
+
+def open_buildings(client):
+    frame=client.frame()
+    if building_management(frame):
+        return frame
+    frame=open_home_hub(client)
+    marker=label(frame,HUB_BUILD,"建筑管理")
+    if not marker:
+        raise RuntimeError("No exact 建筑管理 control")
+    client.click(marker)
+    return client.wait(building_management,timeout=12,description="exact building management page")
+
+
+def confirmed_building(frame, plan):
+    return bool(label(frame,(45,143,320,245),plan.building)
+                or label(frame,HEADER,plan.building)
+                or label(frame,(1060,15,1900,172),plan.building))
+
+
+def visible_cards(frame, names):
+    return [xy for value,xy in rows(frame,BUILDINGS) if value in names]
+
+
+def occupied_workshop_tile(frame,plan):
+    """Find the hidden No.25 caption via two visible same-row neighbours."""
+    if plan.key!=WORKSHOP:
+        return None
+    slots={}
+    for name,xy in rows(frame,BUILDINGS):
+        m=re.fullmatch(r"NO[.]?(27|28)",name,re.I)
+        if m:
+            slots.setdefault(int(m[1]),[]).append(xy)
+    if any(len(slots.get(i,()))!=1 for i in (27,28)):
+        return None
+    (x,y),(right,other_y)=slots[27][0],slots[28][0]
+    spacing=right-x
+    if abs(y-other_y)>15 or not 325<=spacing<=375:
+        return None
+    point=(round(x-2*spacing+60),round(y+58))
+    if not (230<=point[0]<=435 and 195<=point[1]<=915):
+        return None
+    return point
+
+
+def open_producer(client, plan):
+    frame=client.frame()
+    if confirmed_building(frame,plan):
+        return frame
+    frame=open_buildings(client)
+    names=(plan.building,)
+    for _ in range(12):
+        found=visible_cards(frame,names)
+        if len(found)==1:
+            anchor=found[0]
+            client.click((anchor[0]+68,anchor[1]+66))
+            return client.wait(lambda im:confirmed_building(im,plan),timeout=12,
+                               description=f"exact {plan.building} title")
+        if len(found)>1:
+            raise RuntimeError("Several production buildings match; cannot choose one confidently")
+        if (tile:=occupied_workshop_tile(frame,plan)):
+            client.click(tile)
+            return client.wait(lambda im:confirmed_building(im,plan),timeout=12,
+                               description="exact workshop title after opening its hidden-caption card")
+
+        # CloudShell emits one wheel notch regardless of a larger delta.
+        # Move only the proven list; bind updated labels and their positions.
+        def signature(im):
+            return tuple(sorted((t,round(x/12),round(y/12)) for t,(x,y) in rows(im,BUILDINGS)))
+        old=signature(frame)
+        for _ in range(4):
+            client.check()
+            if not client.backend.scroll(-1,1070,820,gw=client.window):
+                raise RuntimeError("Building list scroll not delivered")
+            time.sleep(.12)
+        frame=client.wait(lambda im:building_management(im) and signature(im)!=old,
+                          timeout=5,description="building list scroll change")
+    raise RuntimeError(f"Producer not found: {plan.building}")
+
+
+def editor_open(frame, plan):
+    return confirmed_building(frame,plan) and any(
+        t in {n for name in plan.priority for n in ALIASES.get(name,(name,))}
+        for t,_ in rows(frame,RECIPE_LIST))
+
+
+def goods_selected(frame):
+    from PIL import Image
+    goods=label(frame,GOODS_TAB,"商品")
+    if not goods:
+        return False
+    view=frame.convert("RGB").resize((1920,1080),Image.Resampling.BILINEAR)
+    x,y=map(round,goods)
+    pixels=view.crop((x-20,y-12,x+20,y+12)).getdata()
+    gold=sum(r>=166 and r>=g+24 and g>=b+25 for r,g,b in pixels)
+    return gold>=45
+
+
+def open_workshop_goods(client, frame, plan):
+    goods=label(frame,GOODS_TAB,"商品")
+    if not goods:
+        raise RuntimeError("Exact 商品 category not found")
+    if not goods_selected(frame):
+        client.click((goods[0],goods[1]-31))
+        frame=client.wait(lambda im:confirmed_building(im,plan) and goods_selected(im),
+                          timeout=9,description="selected 商品 category")
+    return client.wait(lambda im:editor_open(im,plan) and goods_selected(im),timeout=9,
+                       description="商品/灵角摆饰 recipe list")
+
+def safe(data):
+    return not any(any(word in text for word in PROHIBITED) for text,_ in data)
+
+
+def number(data, names):
+    matches=[]
+    for text,_ in data:
+        m=re.fullmatch(r"(.+?):?([0-9]{1,6})(?:份|件|个)?",text)
+        # Match the known prefix first, so a greedy prefix cannot swallow digits.
+        if m is None:
+            continue
+        for n in names:
+            m=re.fullmatch(re.escape(n)+r":?([0-9]{1,6})(?:份|件|个)?",text)
+            if m:
+                matches.append(int(m[1]))
+                break
+    return matches[0] if len(matches)==1 else None
+
+
+@dataclass(frozen=True)
+class Quote:
+    recipe: str
+    batches: int | None
+    limit: int
+    yield_each: int
+    start: tuple | None
+    maximum: tuple | None
+    amount_control: tuple | None
+    plus: tuple | None
+    minus: tuple | None
+    material: tuple=()
+    native: bool=False
+
+
+def qty_value(frame):
+    valid=[(int(text),point) for text,point in rows(frame,QUANTITY) if re.fullmatch(r"[1-9][0-9]{0,2}",text)]
+    return valid[0] if len(valid)==1 else (None,None)
+
+
+def value_pairs(frame,expected=()):
+    pairs={}
+    # Narrow OCR sometimes reads the slash as 7 (e.g. 48167500).
+    # Retry at native context width and bind only the ingredient box.
+    for region in (MATERIALS,(1230,159,1730,956)):
+        for text,point in rows(frame,region):
+            x,y=point
+            if not (1230<=x<=1670 and 327<=y<=532):
+                continue
+            m=re.fullmatch(r"(\d{1,7})/(\d{1,5})",text)
+            if m and int(m[2])>0:
+                bucket=(round(x/24),round(y/24))
+                numbers=(int(m[1]),int(m[2]))
+                if bucket in pairs and pairs[bucket]!=numbers:
+                    return ()
+                pairs[bucket]=numbers
+            elif expected and re.fullmatch(r"[0-9]{3,13}",text):
+                # Only reconcile a known post-debit expectation. The OCR may
+                # render "/" as "7"; no general insertion of punctuation.
+                candidates=[pair for pair in expected if text==f"{pair[0]}7{pair[1]}"]
+                if len(candidates)==1:
+                    bucket=(round(x/24),round(y/24))
+                    if bucket in pairs and pairs[bucket]!=candidates[0]:
+                        return ()
+                    pairs[bucket]=candidates[0]
+            elif re.fullmatch(r"\d+(?:\.\d+)?万/\d+",text):
+                # Compact OCR cannot establish the exact material debit.
+                return ()
+    return tuple(pairs[key] for key in sorted(pairs))
+
+
+
+def native_quote(frame,plan,recipe,*,require_start=True,expected_material=()):
+    if (not confirmed_building(frame,plan) or not label(frame,DETAIL_TITLE,*ALIASES.get(recipe,(recipe,)))
+            or (plan.key==WORKSHOP and not goods_selected(frame))):
+        return None
+    quantity,control=qty_value(frame)
+    materials=value_pairs(frame,expected_material)
+    start=label(frame,START,"开始生产")
+    if not quantity or not materials or (require_start and not start):
+        return None
+    data=rows(frame,(1230,159,1730,956))
+    if not safe(data):
+        return None
+    # This UI may switch required material from per unit to current total
+    # after editing or queueing. Only quantity-one or a known prior per-unit
+    # cost can be used to calculate larger-stock availability.
+    limit=min(n//rate for n,rate in materials)
+    return Quote(recipe,quantity,limit,1,start,label(frame,MAXIMUM,"MAX"),control,None,None,materials,True)
+
+
+def quote(frame, plan, recipe):
+    if not confirmed_building(frame,plan):
+        return None
+    native = native_quote(frame,plan,recipe)
+    if native is not None:
+        return native
+    data = rows(frame,EDITOR)
+    if not safe(data) or not target(data,recipe):
+        return None
+    limit=number(data,("可制作","最多可制作","可生产","最多可生产"))
+    per=number(data,("单次产出","每次产出","每份产出","单次生产"))
+    if limit is None or per is None or not 1<=per<=50:
+        return None
+    amount=number(data,("数量","制作数量","生产数量"))
+    qty_edit=target(data,"输入数量","自定义数量","修改数量")
+    return Quote(recipe,amount,limit,per,target(data,"开始制作","开始生产","确认制作","确认生产"),
+                 target(data,"最大","MAX"),qty_edit,target(data,"+"),target(data,"-","−"))
+
+
+def pick_recipe(client, frame, plan, *, previous=None, still_needed=None):
+    for recipe in ((previous,) if previous else plan.priority):
+        chosen=quote(frame,plan,recipe)
+        if not chosen:
+            marker=label(frame,RECIPE_LIST,*ALIASES.get(recipe,(recipe,)))
+            if not marker:
+                # Missing OCR for the preferred recipe does not mean it is
+                # unavailable; never manufacture a lower-priority substitute.
+                raise RuntimeError("Preferred recipe not recognized: "+recipe)
+            client.click((marker[0],marker[1]-62) if plan.key==WORKSHOP else (marker[0]+48,marker[1]))
+            frame=client.wait(lambda im:quote(im,plan,recipe),timeout=8,description="recipe quote: "+recipe)
+            chosen=quote(frame,plan,recipe)
+        if chosen.native and chosen.batches!=1:
+            frame=stock_one(client,frame,plan,chosen)
+            chosen=native_quote(frame,plan,recipe)
+        # A positively recognized insufficient limit may advance priority.
+        required=plan.quantity if still_needed is None else still_needed
+        if required%chosen.yield_each==0 and required//chosen.yield_each<=chosen.limit:
+            return frame,chosen
+    return frame,None
+
+
+def top_amount_editor(frame):
+    labels=rows(frame,(1690,0,1910,55))
+    confirm=target(labels,"确认")
+    cancel=target(labels,"取消")
+    return confirm if confirm and cancel else None
+
+
+def native_quantity(client, frame, plan, recipe, desired):
+    quote_now=native_quote(frame,plan,recipe)
+    if not quote_now or not quote_now.amount_control:
+        raise RuntimeError("Native producer quantity control not recognized")
+    if quote_now.batches==desired:
+        return frame
+    edge=quote_now.maximum if desired==MAX_NATIVE_BATCH else label(frame,MINIMUM,"MIN") if desired==1 else None
+    if edge:
+        client.click(edge)
+        return client.wait(lambda im:(q:=native_quote(im,plan,recipe)) and q.batches==desired,
+                           timeout=6,description="verified native MAX/MIN quantity")
+    client.click(quote_now.amount_control)
+    client.wait(top_amount_editor,timeout=7,description="official top numeric entry and cancel")
+    client.key("backspace")
+    client.check()
+    if not client.backend.type_text(str(desired),gw=client.window):
+        raise RuntimeError("Quantity text was not delivered")
+    def exact(im):
+        return top_amount_editor(im) and label(im,(0,0,240,56),str(desired))
+    verified=client.wait(exact,timeout=6,description="official numeric entry with exact digits")
+    client.click(top_amount_editor(verified))
+    return client.wait(lambda im:not top_amount_editor(im) and
+                        (q:=native_quote(im,plan,recipe)) and q.batches==desired,
+                       timeout=6,description="recipe displayed exact batch quantity")
+
+
+def stock_one(client,frame,plan,quote_now):
+    return native_quantity(client,frame,plan,quote_now.recipe,1)
+
+
+def free_slots(frame):
+    return sum(text=="空闲中" for text,_ in rows(frame,QUEUE))
+
+
+def queue_counts(frame):
+    found={}
+    for text,point in rows(frame,QUEUE):
+        match=re.fullmatch(r"(\d{1,3})/(\d{1,3})",text)
+        if match and 0<=int(match[1])<=int(match[2])<=MAX_NATIVE_BATCH:
+            index=round((point[1]-595)/99)
+            if 0<=index<4:
+                found[index]=tuple(map(int,match.groups()))
+    return found
+
+
+def observed_busy_slots(frame):
+    """Only count recognizable slot positions; missing OCR is not occupancy."""
+    occupied=queue_counts(frame)
+    idle={round((xy[1]-595)/99) for text,xy in rows(frame,QUEUE)
+          if text=="空闲中" and 0<=round((xy[1]-595)/99)<4}
+    if idle & occupied.keys() or len(idle)+len(occupied)!=4:
+        return None
+    if occupied and not any(done<total for done,total in occupied.values()):
+        return None  # Finished-but-uncollected output is not active production.
+    return {slot:count[1] for slot,count in occupied.items()}
+
+
+def stable_busy_slots(client,plan,frame):
+    first=observed_busy_slots(frame)
+    if not first:
+        return None
+    time.sleep(.35)
+    second=client.frame()
+    if confirmed_building(second,plan) and observed_busy_slots(second)==first:
+        return second,first
+    return None
+
+
+def verified_debit(before,after,per_unit,quantity,display_batches=None):
+    if not (before and after and len(before.material)==len(after.material)==len(per_unit)):
+        return False
+    display_batches=quantity if display_batches is None else display_batches
+    return all(old-used==new and needed in (rate,rate*display_batches)
+               for (old,_),(new,needed),rate in zip(before.material,after.material,per_unit)
+               for used in (rate*quantity,))
+
+
+def native_jobs(client,journal,key,plan,frame,initial):
+    prefix=key+"/job-"
+    records=[journal.rows[k] for k in sorted(journal.rows) if k.startswith(prefix)]
+    if any(r.get("status") not in {"verified","queued"} or r.get("recipe")!=initial.recipe for r in records):
+        raise RuntimeError("An earlier native job for this station is not settled")
+    total=sum(r["quantity"] for r in records)
+    recipe=initial.recipe
+    if total>plan.quantity:
+        raise RuntimeError("Earlier queue contains excess amount")
+    if not records and free_slots(frame)!=4:
+        raise RuntimeError("Pre-existing production queue; no new order without matching same-day receipts")
+    visible=queue_counts(frame)
+    matched={rec["slot"]:rec["quantity"] for rec in records}
+    if free_slots(frame)+len(visible)!=4 or any(matched.get(slot)!=amount for slot,(_,amount) in visible.items()):
+        raise RuntimeError("Station contains production without a matching same-day receipt")
+    while total<plan.quantity:
+        unit=stock_one(client,frame,plan,native_quote(frame,plan,recipe))
+        unit_quote=native_quote(unit,plan,recipe)
+        left=plan.quantity-total
+        if unit_quote.limit<left:
+            raise RuntimeError("Remaining raw material no longer covers the requested order")
+        if free_slots(unit)<1:
+            break
+        batch=min(left,MAX_NATIVE_BATCH)
+        frame=native_quantity(client,unit,plan,recipe,batch)
+        before=client.frame()
+        q=native_quote(before,plan,recipe)
+        rates=tuple(required for _,required in unit_quote.material)
+        slots=free_slots(before)
+        original=queue_counts(before)
+        if (not q or q.batches!=batch or q.start is None or not slots
+                or len(q.material)!=len(rates)
+                or any(required not in (rate,rate*batch) or supply<rate*batch
+                       for (supply,required),rate in zip(q.material,rates))):
+            raise RuntimeError("Quantity or material cost changed before native production")
+        job=f"{prefix}{len(records)}"
+        journal.require_resolved(job)
+        def submit_job():
+            from pathlib import Path
+            folder=Path(journal.rows[job]["evidence"])
+            client.click(q.start)
+            def observed(im):
+                expected=tuple((old-rate*batch,shown) for (old,_),rate in zip(q.material,rates)
+                               for shown in {rate,rate*batch})
+                after=native_quote(im,plan,recipe,require_start=False,expected_material=expected)
+                new=queue_counts(im)
+                introduced=[idx for idx,c in new.items() if idx not in original and c[1]==batch]
+                if free_slots(im)==slots-1 and len(introduced)==1 and verified_debit(q,after,rates,batch):
+                    return introduced[0]
+                return None
+            post=client.wait(lambda im:observed(im) is not None,timeout=12,
+                             description="new native queue slot, batch count and raw material debit")
+            slot=observed(post)
+            frame_file(post,folder/"queue.png")
+            return {"status":"queued","recipe":recipe,"quantity":batch,"slot":slot,"building":plan.building},post
+        records.append(journal.submit(job,before,submit_job))
+        total+=batch
+        frame=client.frame()
+    result=journal.save(key,status="queued" if total==plan.quantity else "partial", recipe=recipe,
+                        quantity=total, produced=0, requested=plan.quantity, building=plan.building,
+                        jobs=[{"quantity":r["quantity"],"slot":r.get("slot"),"evidence":r["evidence"]} for r in records])
+    close_producer(client,plan)
+    return result
+
+def same_stock(old,new):
+    return (old.recipe,old.limit,old.yield_each)==(new.recipe,new.limit,new.yield_each)
+
+
+def prepare_exact(client, frame, plan, initial):
+    batches=plan.quantity//initial.yield_each
+    def selected(im):
+        q=quote(im,plan,initial.recipe)
+        return q and same_stock(initial,q) and q.batches==batches and q.start
+    if selected(frame):
+        return frame
+    if initial.maximum and initial.limit==batches:
+        client.click(initial.maximum)
+    elif initial.amount_control:
+        client.click(initial.amount_control)
+        def dialog(im):
+            data=rows(im,CONFIRM)
+            return safe(data) and target(data,"输入数量","设置数量","制作数量","生产数量")
+        client.wait(dialog,timeout=5,description="explicit batch quantity editor")
+        client.check()
+        if not client.backend.hold_keys(["ctrl","a"],.10,gw=client.window):
+            raise RuntimeError("Selection of the quantity field failed")
+        client.check()
+        if not client.backend.type_text(str(batches),gw=client.window):
+            raise RuntimeError("Quantity text was not delivered")
+        def adjusted(im):
+            data=rows(im,CONFIRM)
+            return dialog(im) and (number(data,("数量","制作数量","生产数量"))==batches
+                                   or target(data,str(batches))) and target(data,"确认","确定")
+        done=client.wait(adjusted,timeout=6,description="exact editable batch quantity")
+        client.click(adjusted(done))
+    elif initial.batches is not None and abs(initial.batches-batches)<=12:
+        value=initial.batches
+        while value!=batches:
+            direction=1 if value<batches else -1
+            current=quote(client.frame(),plan,initial.recipe)
+            if not current or not same_stock(initial,current) or current.batches!=value:
+                raise RuntimeError("Recipe changed before quantity adjustment")
+            control=current.plus if direction==1 else current.minus
+            if not control:
+                raise RuntimeError("A safe exact quantity control is missing")
+            client.click(control)
+            value+=direction
+            client.wait(lambda im:(q:=quote(im,plan,initial.recipe)) and same_stock(initial,q) and q.batches==value,
+                        timeout=4,description="one bounded batch adjustment")
+    else:
+        raise RuntimeError("No safe path to select the exact production quantity")
+    return client.wait(selected,timeout=8,description="exact eligible batch quantity and start button")
+
+
+def recipe_quantity(data, recipe, count):
+    exact={recipe, f"{recipe}×{count}", f"{recipe}x{count}", f"{recipe}X{count}",f"{recipe}{count}"}
+    names=[t for t,_ in data if t in exact]
+    explicit={f"产量{count}",f"产量:{count}",f"产出{count}",f"产出:{count}",f"总产量{count}",f"总产量:{count}",
+              f"制作{count}个",f"生产{count}个",f"数量{count}",f"数量:{count}"}
+    return bool(len(names)==1 and (names[0]!=recipe or any(t in explicit for t,_ in data)))
+
+
+def post_state(frame, recipe, quantity):
+    data=rows(frame,CONFIRM)
+    if not safe(data) or not recipe_quantity(data,recipe,quantity):
+        return None
+    labels={t for t,_ in data}
+    if labels & {"制作完成","生产完成","获得物品","成功制作","已获得"}:
+        return "produced",None
+    if labels & {"制作中","生产中","加入生产队列","已加入生产队列","开始生产成功"}:
+        return "queued",None
+    if target(data,"取消","返回") and target(data,"确认制作","确认生产","开始制作","开始生产"):
+        return "confirm",target(data,"确认制作","确认生产","开始制作","开始生产")
+    return None
+
+
+def close_producer(client, plan):
+    frame=client.frame()
+    if confirmed_building(frame,plan):
+        client.key("esc")
+        frame=client.wait(lambda im:building_management(im) or home_hub_ready(im) or daily_field(im),
+                          description="safe home production return")
+    if building_management(frame):
+        client.key("esc")
+        frame=client.wait(lambda im:home_hub_ready(im) or daily_field(im),description="home hub return")
+    if home_hub_ready(frame):
+        exit_to_field(client)
+    elif not daily_field(frame):
+        raise RuntimeError("Production return page is not recognized")
+
+
+def produce(client, journal, key):
+    plan=policies()[key]
+    journal.require_resolved(key)
+    previous=journal.rows.get(key,{})
+    if previous.get("status") in {"verified","queued"}:
+        return {**previous,"already_recorded":True}
+    frame=open_producer(client,plan)
+    if key==WORKSHOP:
+        frame=open_workshop_goods(client,frame,plan)
+    jobs=[job for k,job in journal.rows.items() if k.startswith(key+"/job-")]
+    if any(job.get("status") not in {"queued","verified"} for job in jobs):
+        raise RuntimeError("Earlier production submission is unresolved")
+    if not jobs:
+        busy=stable_busy_slots(client,plan,frame)
+        required=(plan.quantity+MAX_NATIVE_BATCH-1)//MAX_NATIVE_BATCH
+        if busy and 4-len(busy[1])<required:
+            from project_paths import runtime_root
+            from uuid import uuid4
+            evidence=runtime_root()/"evidence"/"azur"/f"busy-{uuid4().hex}.png"
+            evidence.parent.mkdir(parents=True,exist_ok=True)
+            frame_file(busy[0],evidence)
+            result=journal.save(key,status="skipped_busy",reason="existing_production_slots",
+                                occupied_slots=len(busy[1]),required_slots=required,
+                                building=plan.building,requested=plan.quantity,quantity=0,
+                                evidence=str(evidence))
+            close_producer(client,plan)
+            return result
+    if jobs:
+        recipes={job["recipe"] for job in jobs}
+        if len(recipes)!=1:
+            raise RuntimeError("Existing jobs do not match one configured recipe")
+        frame,initial=pick_recipe(client,frame,plan,previous=recipes.pop(),
+                                  still_needed=plan.quantity-sum(job["quantity"] for job in jobs))
+    else:
+        frame,initial=pick_recipe(client,frame,plan)
+    if initial is None:
+        result=journal.save(key,status="limited",quantity=0,
+                            reason="No configured recipe can safely produce the whole requested order")
+        close_producer(client,plan)
+        return result
+    if initial.native:
+        return native_jobs(client,journal,key,plan,frame,initial)
+    frame=prepare_exact(client,frame,plan,initial)
+    before=client.frame()
+    ready=quote(before,plan,initial.recipe)
+    if (not ready or not same_stock(initial,ready) or not ready.start or ready.batches is None
+            or ready.batches*ready.yield_each!=plan.quantity):
+        raise RuntimeError("Recipe, available stock or requested output changed")
+
+    def submit():
+        from pathlib import Path
+        folder=Path(journal.rows[key]["evidence"])
+        client.click(ready.start)
+        verified=client.wait(lambda im:post_state(im,ready.recipe,plan.quantity),
+                             timeout=20,description="exact production or quantity confirmation")
+        state,confirm=post_state(verified,ready.recipe,plan.quantity)
+        if state=="confirm":
+            frame_file(verified,folder/"confirmation.png")
+            if post_state(client.frame(),ready.recipe,plan.quantity)!=(state,confirm):
+                raise RuntimeError("Production confirmation changed before agreeing")
+            client.click(confirm)
+            verified=client.wait(lambda im:(s:=post_state(im,ready.recipe,plan.quantity)) and s[0]!="confirm",
+                                 timeout=22,description="observed production or queue identity and amount")
+            state,_=post_state(verified,ready.recipe,plan.quantity)
+        return {"status":"verified" if state=="produced" else "queued","recipe":ready.recipe,
+                "quantity":plan.quantity,"produced":plan.quantity if state=="produced" else 0,
+                "building":plan.building},verified
+
+    result=journal.submit(key,before,submit)
+    # A dedicated success popup may be the last receipt: only dismiss via its
+    # positively recognized close instruction and never guess a button.
+    seen=client.frame()
+    if post_state(seen,initial.recipe,plan.quantity) and not confirmed_building(seen,plan):
+        overlay=label(seen,(430,730,1530,1030),"点击下方空白处关闭","点击空白处关闭","关闭")
+        if overlay:
+            client.click(overlay)
+    close_producer(client,plan)
+    return result
+
+
+def checklist(row, name):
+    status=row.get("status")
+    if status=="skipped_busy":
+        return f"{name}：已有 {row['occupied_slots']}/4 槽生产或排队，正常跳过，本轮未新增"
+    if status=="partial" and row.get("quantity") and row.get("requested"):
+        return f"{name}：已核实排产 {row['quantity']}/{row['requested']}，未补齐"
+    if status not in {"verified","queued"}:
+        return f"{name}：未确认完成" + ("（材料不足）" if status=="limited" else "")
+    suffix="已产出" if status=="verified" else "已排产，尚未产出"
+    return f"{name}：{row['recipe']} × {row['quantity']}，{suffix}"
+
+def home_checklist(rows):
+    aggregate=rows.get("harvest",{}).get("scopes",{})
+    crop=rows.get("home-crop-harvest",{}).get("status")
+    result={}
+    for kind,zh in (("building","生产建筑"),("ranch","奇波牧场"),("crop","耕作小屋")):
+        status=aggregate.get(kind,{}).get("status") if kind!="crop" else crop
+        result[kind]=zh+"："+{"collected":"已收取","verified":"已收取","nothing_available":"确认无可收取产出"}.get(
+            status,"未确认收齐")
+    result["mill"]=checklist(rows.get(MILL,{}),"磨坊")
+    result["workshop"]=checklist(rows.get(WORKSHOP,{}),"作坊商品")
+    return result
+
+
+def home_complete(rows):
+    scopes=rows.get("harvest",{}).get("scopes",{})
+    return (all(scopes.get(k,{}).get("status") in {"collected","nothing_available"} for k in ("building","ranch"))
+            and rows.get("home-crop-harvest",{}).get("status") in {"verified","nothing_available"}
+            and all(rows.get(k,{}).get("status") in {"verified","skipped_busy"} for k in (MILL,WORKSHOP)))
+
+
+
+
+def reconcile_queue_images(plan, before_frame, after_frame):
+    """Prove an operator's one reviewed 400-order from the two raw images."""
+    if plan.quantity != 400 or free_slots(before_frame)!=4 or queue_counts(before_frame):
+        raise ValueError("Need a 400-unit policy and the four idle slots before submission")
+    if free_slots(after_frame)!=0 or {i:n for i,(_,n) in queue_counts(after_frame).items()}!={i:100 for i in range(4)}:
+        raise ValueError("After evidence must identify four active 100-unit slots")
+    choices=[]
+    for recipe in plan.priority:
+        before=native_quote(before_frame,plan,recipe)
+        if not before or before.batches!=1:
+            continue
+        rates=tuple(cost for _,cost in before.material)
+        expected=tuple((old-rate*400,shown) for (old,_),rate in zip(before.material,rates)
+                       for shown in {rate,rate*100})
+        after=native_quote(after_frame,plan,recipe,require_start=False,expected_material=expected)
+        if not after or after.batches!=100:
+            continue
+        if verified_debit(before,after,rates,400,display_batches=100):
+            choices.append((recipe,rates,tuple(n for n,_ in before.material),tuple(n for n,_ in after.material)))
+    if len(choices)!=1:
+        raise ValueError("The same permitted recipe, one-unit quote and exact materials debit did not match")
+    recipe,rates,before,after=choices[0]
+    return {"status":"queued","recipe":recipe,"quantity":400,"produced":0,"requested":400,
+            "building":plan.building,"job_quantities":[100]*4,"material_per_unit":rates,
+            "material_before":before,"material_after":after}
+
+
+def record_home_queue(root,key,before,after,execute=False):
+    from contextlib import nullcontext
+    from datetime import datetime,timezone
+    from hashlib import sha256
+    from io import BytesIO
+    from pathlib import Path
+    from PIL import Image
+    from runner import exclusive_lock,game_day
+    from .state import Journal
+
+    root=Path(root).resolve()
+    if execute and (root/"STOP").exists():
+        raise ValueError("STOP prevents writing a new queue record")
+    day=game_day()
+    journal_name="daily-"+day
+    imgs=[]
+    for candidate in (before,after):
+        path=Path(candidate).resolve(strict=True)
+        if not path.is_relative_to(root/"evidence") or path.suffix.lower()!=".png" or not path.is_file():
+            raise ValueError("Use original CloudShell PNGs inside this runtime's evidence directory")
+        stamp=datetime.fromtimestamp(path.stat().st_mtime,timezone.utc)
+        if game_day(stamp)!=day or stamp>datetime.now(timezone.utc):
+            raise ValueError("Queue evidence must belong to the current game day")
+        raw=path.read_bytes()
+        if not raw.startswith(b"\x89PNG\r\n\x1a\n") or len(raw)>20*1024*1024:
+            raise ValueError("Queue evidence must be a real supported PNG")
+        with Image.open(BytesIO(raw)) as im:
+            if im.size not in ((1280,720),(1920,1080)):
+                raise ValueError("Queue evidence must use the known CloudShell resolution")
+            frame=im.convert("RGB")
+        imgs.append((stamp,sha256(raw).hexdigest(),frame,path))
+    if imgs[0][0]>=imgs[1][0] or imgs[0][1]==imgs[1][1]:
+        raise ValueError("Before and after queue evidence must be separate chronological frames")
+    output=reconcile_queue_images(policies()[key],imgs[0][2],imgs[1][2])
+    evidence={name:{"path":str(im[3].relative_to(root)), "sha256":im[1],"captured":im[0].isoformat()}
+              for name,im in zip(("before","after"),imgs)}
+    with (exclusive_lock(root/"state/azur-kibo.lock") if execute else nullcontext()):
+        journal=Journal(journal_name,root)
+        if game_day()!=day or (execute and (root/"STOP").exists()):
+            raise ValueError("Current game day changed or STOP is present")
+        if any(r.get("status") in {"unknown","pending"} for r in journal.rows.values()):
+            raise ValueError("Unresolved submission exists; cannot import a manual queue")
+        existing=journal.rows.get(key,{})
+        if existing.get("status") not in {None,"limited","blocked"} or any(
+            name.startswith(key+"/job-") for name in journal.rows
+        ):
+            raise ValueError("This station already has a production record; do not replay or overwrite")
+        fields={**output,"source":"visual_operator_queue","original_frames":evidence,"input_sent":False}
+        if not execute:
+            return {"status":"preview","eligible_queue":fields}
+        return journal.submit(key,imgs[0][2],lambda:(fields,imgs[1][2]))
+
+
+
+
+def reconcile_building_harvest(root, after, execute=False):
+    """Reopen a single pending building receipt only when its original reward is preserved."""
+    from contextlib import nullcontext
+    from datetime import datetime,timezone
+    from hashlib import sha256
+    from io import BytesIO
+    from pathlib import Path
+    from PIL import Image
+    from runner import atomic_json,exclusive_lock,game_day
+    from .daily_tasks import harvest_receipt
+    from .state import Journal,timestamp
+
+    root=Path(root).resolve()
+    day=game_day()
+    def artifact(path):
+        p=Path(path).resolve(strict=True)
+        stamp=datetime.fromtimestamp(p.stat().st_mtime,timezone.utc)
+        if (not p.is_relative_to(root/"evidence") or p.suffix.lower()!=".png"
+                or game_day(stamp)!=day or stamp>datetime.now(timezone.utc)):
+            raise ValueError("Harvest evidence must be a current-day PNG within the runtime")
+        raw=p.read_bytes()
+        if not raw.startswith(b"\x89PNG\r\n\x1a\n") or len(raw)>20*1024*1024:
+            raise ValueError("Invalid harvest evidence PNG")
+        with Image.open(BytesIO(raw)) as image:
+            if image.size not in ((1280,720),(1920,1080)):
+                raise ValueError("Unknown harvest evidence resolution")
+            frame=image.convert("RGB")
+        return frame,stamp,{"path":str(p.relative_to(root)),"sha256":sha256(raw).hexdigest()}
+    with (exclusive_lock(root/"state/azur-kibo.lock") if execute else nullcontext()):
+        if game_day()!=day or (execute and (root/"STOP").exists()):
+            raise ValueError("Game day changed or STOP prevents writing a harvest recovery")
+        journal=Journal("daily-"+day,root)
+        matched=[(k,row) for k,row in journal.rows.items() if k.startswith("home-output/building/sweep-")
+                 and row.get("status")=="pending"]
+        if len(matched)!=1:
+            raise ValueError("Need exactly one pending native building harvest")
+        key,row=matched[0]
+        folder=Path(row["evidence"]).resolve(strict=True)
+        if not folder.is_relative_to(root/"evidence"/"azur"):
+            raise ValueError("Original building harvest evidence folder is not owned by this runtime")
+        original=json.loads((folder/"receipt.json").read_text("utf-8-sig"))
+        if original!={"task":key,**row}:
+            raise ValueError("Original building harvest pending record does not match")
+        raw,when,proof=artifact(folder/"harvest.png")
+        current,fresh,after_proof=artifact(after)
+        if (not harvest_receipt(raw,"building") or not building_management(current)
+                or fresh<=when or proof["sha256"]==after_proof["sha256"]):
+            raise ValueError("The original building loot and later building management view are not both established")
+        crop=harvest_receipt(raw,"crop")
+        result={**row,"status":"verified","kind":"building","cycle":int(key.rsplit("-",1)[1]),
+                "crop_included":crop,"reconciled_at":timestamp(),"original_harvest":proof,
+                "return_frame":after_proof,"input_sent":False}
+        if not execute:
+            return {"status":"preview","eligible_recovery":result}
+        atomic_json(folder/"harvest-reconciliation.json",{"task":key,**result})
+        if crop and journal.rows.get("home-crop-harvest",{}).get("status") not in {"verified","unknown","pending"}:
+            journal.save("home-crop-harvest",status="verified",source="combined_building_crop_receipt",
+                         evidence=row["evidence"],source_key=key)
+        return journal.save(key,**result)

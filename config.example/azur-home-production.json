@@ -1,0 +1,20 @@
+{
+  "schema": 1,
+  "mill": {
+    "building": "磨坊",
+    "priority": [
+      "派派粉",
+      "红茄酱",
+      "玉米粉",
+      "面粉"
+    ],
+    "quantity": 400
+  },
+  "workshop": {
+    "building": "工作室",
+    "priority": [
+      "灵角摆饰"
+    ],
+    "quantity": 400
+  }
+}

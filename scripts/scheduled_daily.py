@@ -23,7 +23,11 @@ PLAN = {
     "azur": "python scripts/azur_workflow.py plan",
 }
 MANUAL_CHECKLIST = {
-    "azur": ("大地图找奇波蛋：手动巡查，独立记录已查区域、未覆盖区域和确认拾取数。",),
+    "endfield": ("登录后执行 endfield_cloud.py regional-tickets，核对四号谷地与武陵余额、上限和溢出。",
+                 "通过 MaaEnd 分别核查两区尾款、五仓转交、两区回收、两处监测；最后执行 regional-audit。"),
+    "azur": ("开场调用 azur_workflow.py daily --stage character-experience：严格 >200，结晶萃取最高档自动战斗，三倍仅领一次，报告基因突变。",
+             "独立收齐生产建筑、奇波牧场、耕作小屋；调用 home-mill/home-workshop 共两条产线，排产不能算已产出。",
+             "大地图找奇波蛋：手动巡查，独立记录已查区域、未覆盖区域和确认拾取数。"),
 }
 CLOSE = {
     "arknights": "Review the configured Arknights guest, pending submissions and workers; use its verified close path (finish-game.ps1 for a complete receipt) and stop only reviewed idle MuMu #0.",
@@ -241,9 +245,36 @@ def facts(root, record, game, day, timestamp, max_attempts):
     if status == "complete" and (activity["status"] != "claimed_all" or stamina_value is None or not actions):
         raise ValueError("Complete requires actions, observed stamina and claimed daily activity rewards")
     progress_proof = proof(record["progress_evidence"]) if actions or status != "blocked" else None
-    return {"status": status, "attempts": attempts, "actions": actions, "progress": progress,
-            "progress_evidence": progress_proof, "activity_rewards": stable_activity,
-            "stamina": stable_stamina, "reviewed_at": reviewed.isoformat()}
+    stable = {"status": status, "attempts": attempts, "actions": actions, "progress": progress,
+              "progress_evidence": progress_proof, "activity_rewards": stable_activity,
+              "stamina": stable_stamina, "reviewed_at": reviewed.isoformat()}
+    if game == "azur":
+        from azur.experience import STAGE, checklist
+        ledger = root / "state" / "azur" / f"daily-{day}.json"
+        azul = read(ledger) if ledger.is_file() else {}
+        row = azul.get(STAGE, {})
+        if row.get("status") == "verified":
+            receipt = Path(row["evidence"]) / "receipt.json"
+            sealed = proof(receipt)
+            if read(local_file(root, sealed["path"])) != {"task": STAGE, **row}:
+                raise ValueError("Azur XP result does not match its original receipt")
+            stable["experience_evidence"] = sealed
+        stable["experience_checklist"] = checklist(row)
+        from azur.home_production import home_checklist, home_complete
+        stable["home_checklist"] = home_checklist(azul)
+        if stable["status"] == "complete" and (row.get("status") not in ("verified", "nothing_available")
+                                               or not home_complete(azul)):
+            stable["status"] = "partial"
+    if game == "endfield":
+        from endfield_cloud_regions import review as review_regions
+        regional = review_regions(root, day)
+        stable["regional_checks"] = regional["checks"]
+        stable["ticket_balances"] = {
+            key: row["display"] for key,row in regional["tickets"].items()
+            if row["status"] == "verified"}
+        if stable["status"] == "complete" and not regional["verified_complete"]:
+            stable["status"] = "partial"
+    return stable
 
 
 def report(label, evidence):
@@ -254,8 +285,16 @@ def report(label, evidence):
     statuses = {"complete": "完成", "partial": "部分完成", "blocked": "阻塞跳过"}
     activity = evidence["activity_rewards"]
     actions = "；".join(evidence["actions"]) or "没有已确认的操作"
+    xp = evidence.get("experience_checklist")
+    experience = f'经验本：{xp["experience"]}\n基因突变：{xp["mutation"]}\n' if xp else ""
+    home = evidence.get("home_checklist")
+    homeline = f'家园：{"；".join(home.values())}\n' if home else ""
+    regional = ""
+    if "regional_checks" in evidence:
+        from endfield_cloud_regions import checklist_lines
+        regional = "\n".join(checklist_lines(evidence["regional_checks"],evidence["ticket_balances"]))+"\n"
     return (f'{label}｜{statuses[evidence["status"]]}（{evidence["attempts"]} 次尝试）\n'
-            f'已做：{actions}\n进度：{evidence["progress"]}\n剩余体力：{value}\n'
+            f'已做：{actions}\n进度：{evidence["progress"]}\n{experience}{homeline}{regional}剩余体力：{value}\n'
             f'每日活跃奖励：{rewards[activity["status"]]}（{activity["detail"]}）\n游戏：已核实退出')
 
 

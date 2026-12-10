@@ -1,6 +1,7 @@
 """Independent Azur Promilia module. All commands except an explicit run/asset download are offline."""
 import argparse
 import json
+from pathlib import Path
 import sys
 
 from azur import DAILY, WORLD, plan
@@ -17,6 +18,8 @@ def run_daily(client, stages, *, startup=None):
     from azur.home_food import cook_bobo, fill_bobo_trough
     from azur.seed_priority import prioritize_seeds
     from azur.travelogue import travelogue
+    from azur.experience import STAGE as XP, commission, leave_commission, run_xp
+    from azur import home_production as production
     from azur.session import Sighting
     from azur_cloud import CloudDisconnected, InputPaused
     journal = Journal("daily-" + game_day())
@@ -35,7 +38,9 @@ def run_daily(client, stages, *, startup=None):
         action = {"harvest":harvest,"home-crop-harvest":crop_harvest,"free-gift":free_gift,"home-shop":buy_seeds,
                   "home-refill-seeds":refill_seeds,"home-cook-bobo":cook_bobo,
                   "home-seed-priority":prioritize_seeds, "home-feed-bobo":fill_bobo_trough,
-                  "travelogue":travelogue}.get(stage)
+                  "travelogue":travelogue, XP:run_xp,
+                  production.MILL:lambda c,j:production.produce(c,j,production.MILL),
+                  production.WORKSHOP:lambda c,j:production.produce(c,j,production.WORKSHOP)}.get(stage)
         if any(r.get("status") in {"pending","unknown"} for r in journal.rows.values()):
             halted = "An earlier daily transaction is unresolved; no new input"
             results[stage] = {"status":"skipped", "reason":halted}
@@ -54,9 +59,18 @@ def run_daily(client, stages, *, startup=None):
                 seen = client.frame()
                 if not daily_field(seen):
                     in_warehouse = stage in ("home-refill-seeds", "home-seed-priority") and warehouse(seen)
-                    if in_warehouse or home_hub_ready(seen):
+                    in_xp_menu = stage == XP and commission(seen)
+                    producer = production.policies()[stage] if stage in (production.MILL,production.WORKSHOP) else None
+                    in_producer = producer and (production.confirmed_building(seen,producer)
+                                                or production.building_management(seen))
+                    on_harvest_panel = stage == "harvest" and production.building_management(seen)
+                    if in_warehouse or in_xp_menu or in_producer or on_harvest_panel or home_hub_ready(seen):
                         try:
-                            if in_warehouse:
+                            if in_producer or on_harvest_panel:
+                                production.close_producer(client,producer or production.policies()[production.MILL])
+                            elif in_xp_menu:
+                                leave_commission(client)
+                            elif in_warehouse:
                                 end_panel(client)
                             else:
                                 exit_to_field(client)
@@ -74,6 +88,11 @@ def main(argv=None):
     sub = parser.add_subparsers(dest="action", required=True)
     sub.add_parser("plan")
     sub.add_parser("status")
+    submit_queue = sub.add_parser("record-home-queue",help="offline: certify a reviewed native 4x100 queued order")
+    submit_queue.add_argument("--stage", choices=("home-mill","home-workshop"), required=True)
+    submit_queue.add_argument("--before",type=Path,required=True)
+    submit_queue.add_argument("--after",type=Path,required=True)
+    submit_queue.add_argument("--execute",action="store_true",help="Write audited queue; no game input")
     sub.add_parser("rare-alerts", help="list unsent marked sightings without opening CloudShell")
     review = sub.add_parser("review-rare-alert", help="record a visual review or a successful chat delivery")
     review.add_argument("--id", required=True)
@@ -83,6 +102,9 @@ def main(argv=None):
     close = sub.add_parser("close-after-share", help="call only after the sighting image was shown to the operator")
     close.add_argument("--id", required=True, help="id from the sighting receipt")
     close.add_argument("--execute", action="store_true")
+    recover_harvest = sub.add_parser("reconcile-building-harvest",help="offline: verify original pending harvest plus return frame")
+    recover_harvest.add_argument("--after",type=Path,required=True)
+    recover_harvest.add_argument("--execute",action="store_true",help="Record audit only; no game input")
     assets = sub.add_parser("prepare", help="verify external assets")
     assets.add_argument("--download", action="store_true")
     daily = sub.add_parser("daily")
@@ -105,6 +127,12 @@ def main(argv=None):
         return plan(), 0
     if args.action == "status":
         return status(runtime_root()), 0
+    if args.action == "record-home-queue":
+        from azur.home_production import record_home_queue
+        return record_home_queue(runtime_root(),args.stage,args.before,args.after,args.execute),0
+    if args.action == "reconcile-building-harvest":
+        from azur.home_production import reconcile_building_harvest
+        return reconcile_building_harvest(runtime_root(),args.after,args.execute),0
     if args.action == "rare-alerts":
         from azur.rare_alerts import alerts
         return {"alerts": alerts(runtime_root())}, 0
@@ -169,12 +197,18 @@ def main(argv=None):
                     client.sightings.stage = "daily"
                 startup = {}
                 results = run_daily(client, stages, startup=startup)
-        ok = all(r["status"] in ("verified", "nothing_available", "scanned", "route_traversed")
+        ok = all(r["status"] in ("verified", "nothing_available", "scanned", "route_traversed", "skipped_busy")
                  for r in results.values())
         ok = ok and (closing is None or closing["status"] == "closed")
         report = {"status": "finished" if ok else "partial", "stages": results}
         if startup is not None:
             report["startup"] = startup
+            from azur.experience import STAGE, checklist
+            if STAGE in results:
+                report["experience_checklist"] = checklist(results[STAGE])
+            from azur.home_production import home_checklist
+            if any(step in results for step in ("harvest","home-crop-harvest","home-mill","home-workshop")):
+                report["home_checklist"] = home_checklist(results)
         if closing is not None:
             report["window_close"] = closing
         return report, 0 if ok else 2

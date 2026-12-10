@@ -1,0 +1,428 @@
+"""Regional CloudWeb evidence and safe MaaEnd page navigation."""
+import json
+import re
+import time
+from pathlib import Path
+
+from project_paths import PROJECT
+
+REGIONAL_PAGES = {
+    "tickets-valley": "SceneEnterMenuRegionalDevelopmentValleyIVStockRedistribution",
+    "tickets-wuling": "SceneEnterMenuRegionalDevelopmentWulingStockRedistribution",
+    "depot-valley": "SceneEnterMenuRegionalDevelopmentValleyIVDepotNode",
+    "depot-wuling": "SceneEnterMenuRegionalDevelopmentWulingDepotNode",
+    "tail-list": "DailyTaskClaimDeliveryJobsMain",
+    "recycle-valley": "ResourceRecycleStationValleyIVStart",
+    "recycle-wuling": "ResourceRecycleStationWulingStart",
+    "monitor-overview": "SceneEnterMenuRegionalDevelopmentWulingEnvironmentMonitoring",
+}
+
+
+def match_regional_navigation(actual, reference):
+    """Full-frame review first; the animated ship is allowed only for non-spending navigation."""
+    from PIL import Image, ImageChops, ImageStat
+    from endfield_mxu_basic import match_review
+    try:
+        match_review(actual, reference)
+        return
+    except RuntimeError:
+        if not 0 <= time.time() - reference.stat().st_mtime <= 300:
+            raise
+    with Image.open(actual) as a, Image.open(reference) as b:
+        if a.size != (1280, 720) or b.size != a.size:
+            raise ValueError("Expected reviewed 1280x720 CloudWeb frame")
+        # Fixed HUD strips; keeping the minimap is important to reject a
+        # different scene while ignoring the billboard and circular animation.
+        areas = ((40, 52, 164, 156), (180, 0, 321, 51), (868, 0, 1275, 53))
+        for box in areas:
+            ac, bc = a.crop(box).convert("RGB"), b.crop(box).convert("RGB")
+            if max(ImageStat.Stat(ImageChops.difference(ac, bc)).mean) > 8:
+                raise RuntimeError("The reviewed regional navigation HUD changed")
+
+
+def groups():
+    return json.loads((PROJECT / "config.example/endfield-regional.json").read_text("utf8"))
+
+
+def plan():
+    """Fixed entry points; every mutation is still separately gated."""
+    commands = {"ticket-balance":{"native":"regional-tickets","verification":"Maa OCR: identity, balance and cap"}}
+    for step in dict.fromkeys(step for steps in groups().values() for step in steps):
+        if step.startswith("transfer-"):
+            commands[step] = {"native":"regional-depot-submit","supervised":"order journal: reserve, pack, quote, reserve transfer, verify",
+                              "verification":"published order and deposit; never pending tail payment"}
+        elif step.startswith("recycle-"):
+            commands[step] = {"native":"regional-recycle", "verify":"regional-recycle-verify"}
+        else:
+            commands[step] = {"native":"run", "verify":"verify",
+                              "terminal_evidence_required":True}
+    return {"groups":groups(),"navigation":REGIONAL_PAGES,"commands":commands,
+            "game_action_performed":False}
+
+
+def review(root, day):
+    """Resolve independent, validated receipts; missing/partial cannot become complete."""
+    from endfield_cloud_audit import checked_step, missing_step_status
+    spec = groups()
+    checks = {}
+    tickets = reviewed_tickets(root, day)
+    for key, steps in spec.items():
+        group = {}
+        for step in steps:
+            try:
+                group[step] = checked_step(root, day, step)
+            except FileNotFoundError:
+                if step.startswith("transfer-"):
+                    group[step] = "missing"
+                else:
+                    try:
+                        group[step] = missing_step_status(root, day, step)
+                    except (OSError, RuntimeError, ValueError, TypeError, KeyError):
+                        group[step] = "invalid_previous_receipt"
+            except (OSError, RuntimeError, ValueError, TypeError, KeyError):
+                group[step] = "invalid"
+        if key in tickets:
+            group['ticket-balance'] = tickets[key]['status']
+        checks[key] = group
+    accepted = {"verified", "verified_on_previous_route"}
+    return {"checks": checks, "tickets": tickets, "verified_complete": bool(checks) and all(
+        value in accepted for group in checks.values() for value in group.values())}
+
+
+
+def inspection_overrides(page):
+    if page == "tail-list":
+        return {"DailyTaskClaimDeliveryJobsMain": {"next": ["ClaimDeliveryJobsInMyTransferredTab",
+                                                           "ClaimDeliveryJobsClickMyTransferredTab"]},
+                "ClaimDeliveryJobsInMyTransferredTab": {"next": []}}
+    recycle = {"recycle-valley": "ValleyIV", "recycle-wuling": "Wuling"}
+    return {"ResourceRecycleClickCollectPrompt" + recycle[page]: {"next": []}} if page in recycle else {}
+
+
+def read_tickets(region, ocr):
+    title = {"valleyiv": "四号谷地物资调度", "wuling": "武陵物资调度"}[region]
+    if not ocr([22, 10, 264, 37], title):
+        raise ValueError("Cannot read the exact regional ticket page")
+    raw = ocr([1077, 12, 124, 32], r"\d[\d,]*万?\s*/\s*\d[\d,]*万?")
+    return parse_ticket_display(region,raw)
+
+
+def parse_ticket_display(region, raw):
+    value = re.fullmatch(r"(\d[\d,]*)(万?)/(\d[\d,]*)(万?)", (raw or "").replace(" ", ""))
+    if not value:
+        raise ValueError("Regional ticket balance/cap not readable")
+    quantum = 10000 if value[2] else 1
+    balance = int(value[1].replace(",", "")) * quantum
+    cap = int(value[3].replace(",", "")) * (10000 if value[4] else 1)
+    if cap <= 0:
+        raise ValueError("Invalid regional ticket cap")
+    # The 万 UI abbreviates the balance. Never spend on that approximation.
+    headroom = cap - balance
+    return {"region":region, "display":raw, "displayed_balance":balance, "cap":cap,
+            "balance_quantum":quantum, "displayed_headroom":headroom,
+            "risk":"over_cap" if headroom < -quantum + 1 else
+                   "not_near_cap" if headroom >= quantum + 10000 else "near_cap_needs_exact_balance"}
+
+
+def ticket_receipt(root, day):
+    return root / "state" / f"endfield-cloud-region-tickets-{day}.json"
+
+
+def reviewed_tickets(root, day):
+    from endfield_extra_audit import png
+    try:
+        record = json.loads(ticket_receipt(root, day).read_text("utf8"))
+    except FileNotFoundError:
+        record = {}
+    except (OSError, ValueError):
+        record = {"invalid":True}
+    if not isinstance(record,dict) or not isinstance(record.get("regions", {}), dict):
+        record = {"invalid":True}
+    results = {}
+    for region in ("valleyiv","wuling"):
+        row = record.get("regions", {}).get(region)
+        if row is None:
+            results[region] = {"status":"invalid" if record.get("invalid") else "missing"}
+        elif not isinstance(row, dict):
+            results[region] = {"status":"invalid"}
+        elif row.get("status") != "verified":
+            results[region] = {"status":"blocked","reason":row.get("reason")}
+        else:
+            try:
+                if record["game_day"] != day or row["region"] != region:
+                    raise ValueError("Wrong ticket scope")
+                png(row["evidence"], root)
+                # Keep the receipt internally consistent after hashing its frame.
+                parsed = parse_ticket_display(region,row["display"])
+                if any(row.get(k) != v for k,v in parsed.items()):
+                    raise ValueError("Ticket fields disagree with the recorded display")
+            except (OSError, ValueError, TypeError, KeyError):
+                row = {"status":"invalid"}
+            results[region] = row
+    if (all(item["status"]=="verified" for item in results.values()) and
+            len({item["evidence"]["sha256"] for item in results.values()}) != 2):
+        return {region:{"status":"invalid"} for region in results}
+    return results
+
+
+def inspect_tickets(root, src, review):
+    from endfield_cloud import inspect_page
+    from endfield_cloud_shopping import native_read
+    from endfield_extra_audit import sha
+    from runner import atomic_json, game_day
+    rows = {}
+    for region,page in (("valleyiv","tickets-valley"),("wuling","tickets-wuling")):
+        try:
+            result = inspect_page(root,src,page,review)
+            review = Path(result["screen"])
+            if result["status"] != "page_reached":
+                raise RuntimeError("MaaEnd did not reach the regional ticket page")
+            _, value = native_read(root,src,lambda _,ocr:read_tickets(region,ocr),saved_screen=review)
+            rows[region] = {"status":"verified", **value, "evidence":{"path":str(review),"sha256":sha(review)}}
+        except (OSError, ValueError, RuntimeError) as err:
+            rows[region] = {"status":"blocked","reason":str(err)}
+    report = {"game_day":game_day(), "status":"verified" if all(
+              row["status"]=="verified" for row in rows.values()) else "partial",
+              "game_action_performed":False, "regions":rows}
+    # A failed repeat probe must not erase today's verified balance.
+    path = ticket_receipt(root, report["game_day"])
+    if report["status"] == "verified" or not path.exists():
+        atomic_json(path,report)
+    return report
+
+
+def read_recycle_reminder(region, frame, ocr):
+    title = {"valleyiv":"四号谷地", "wuling":"武陵"}[region]
+    if (not ocr([25,8,305,37], title) or not ocr([165,49,131,28], "^采集提示$")
+            or frame[55:70,180:278,:3].mean() < 140):
+        raise ValueError("Exact regional map and selected gathering tab required")
+    rows = []
+    for y in (83, 116, 149, 182, 215):
+        name = ocr([53,y,225,24], r"^有.+达到储存上限$")
+        if name:
+            rows.append(name)
+    return rows
+
+
+def reconcile_recycle(root, src, step, result_image):
+    """The original successful pinned run plus a cleared identical reminder list."""
+    from endfield_cloud import active_attempt_file, verify_visual
+    from endfield_cloud_shopping import native_read
+    from endfield_extra_audit import sha
+    from runner import game_day
+    import uuid
+    if step not in {"recycle-valleyiv","recycle-wuling"}:
+        raise ValueError("Choose one exact regional recycle scope")
+    day, region = game_day(), step.removeprefix("recycle-")
+    report = json.loads(active_attempt_file(root,day,step).read_text("utf8"))
+    run = Path(report["run"]).resolve(strict=True)
+    run.relative_to((root / "runs").resolve(strict=True))
+    supplied = result_image.resolve(strict=True)
+    supplied.relative_to(root.resolve(strict=True))
+    after = root/"evidence"/f"endfield-recycle-review-{uuid.uuid4().hex}.png"
+    after.write_bytes(supplied.read_bytes())
+    # Bind to the original task, never a second mutation.
+    before = Path(report["extra"]["review"]["evidence"]["path"])
+    before.resolve(strict=True).relative_to(root.resolve(strict=True))
+    if (sha(before) != report["extra"]["review"]["evidence"]["sha256"]
+            or report["status"] != "awaiting_visual_verification"
+            or report["entry"] != "ResourceRecycleStationStart"
+            or report["extra"]["region"] != region
+            or supplied.stat().st_mtime < (run/"after.png").stat().st_mtime):
+        raise ValueError("No matching earlier recycle submission followed by this view")
+    parser = lambda frame,ocr:read_recycle_reminder(region,frame,ocr)
+    _, initial = native_read(root,src,parser,saved_screen=before)
+    _, final = native_read(root,src,parser,saved_screen=after)
+    marker = RECYCLE_MARKER
+    common = [r for r in initial if r != marker]
+    if marker not in initial or marker in final or not common or common != final:
+        raise ValueError("Cannot prove the specific collection reminder cleared")
+    facts = {"outcome":"collected", "visually_confirmed":True, "region_screen_reviewed":region,
+             "gathering_reminders_reviewed":True, "recycle_available":False,
+             "evidence_sha256":sha(after), "method":"same_region_reminder_cleared",
+             "reward_popup_reviewed":False, "reward_quantity_verified":False,
+             "reminders_before":initial, "reminders_after":final}
+    return verify_visual(root,step,after,"MaaEnd completed the remote pickup and OCR confirmed the same region's full recycling reminder cleared; quantity not verified.",facts,locked=True,recycle_effect_verified=True)
+
+
+def checklist_lines(checks, tickets):
+    names = {"valleyiv":"四号谷地","wuling":"武陵","monitoring":"环境监测"}
+    labels = {"elastic-sell":"卖出","elastic-buy":"购入","tail":"尾款","transfer":"仓储节点",
+              "recycle":"远程回收","environment-monitoring":"郊外与界石","ticket-balance":"调度券"}
+    good = {"verified","verified_on_previous_route"}
+    output = []
+    for region, rows in checks.items():
+        report = []
+        for step,status in rows.items():
+            family = step.split("-",1)[0]
+            if family == "transfer":
+                continue
+            name = labels.get(step,labels.get(family,step))
+            if step == "ticket-balance" and region in tickets:
+                report.append(f"{name} {tickets[region]}")
+            else:
+                state = ("已验收" if status in good else "未核实" if status == "missing"
+                         else "受限" if status == "recorded_limited" else "未通过")
+                report.append(f"{name}{state}")
+        depots = [status for step,status in rows.items() if step.startswith("transfer-")]
+        if depots:
+            report.append(f"仓储已验收 {sum(status in good for status in depots)}/{len(depots)}")
+        output.append(f"{names[region]}："+"，".join(report))
+    return output
+
+RECYCLE_MARKER = "有回收站资源达到储存上限"
+
+
+def recycle_once(root, src, step, reviewed_frame):
+    """Maa OCR preflight -> one regional native submission -> independent reread."""
+    import datetime as dt
+    from endfield_cloud import inspect_page, run_task, observe_extra, active_attempt_file
+    from endfield_cloud_shopping import native_read
+    from endfield_extra_audit import sha
+    from endfield_cloud_audit import checked_step
+    from runner import game_day
+    if step not in {"recycle-valleyiv","recycle-wuling"}:
+        raise ValueError("Choose one exact regional recycle scope")
+    day, region = game_day(), step.removeprefix("recycle-")
+    page = "recycle-valley" if region == "valleyiv" else "recycle-wuling"
+    prior = active_attempt_file(root,day,step)
+    if prior.exists():
+        status = checked_step(root,day,step)
+        if status == "verified":
+            return {"status":"already_verified","step":step}
+        if status != "awaiting_visual_verification":
+            raise ValueError("Unresolved recycle attempt; do not replay")
+        after = inspect_page(root,src,page,reviewed_frame)
+        if after["status"] != "page_reached":
+            raise ValueError("Could not read regional post-collection view")
+        return reconcile_recycle(root,src,step,Path(after["screen"]))
+    view = inspect_page(root,src,page,reviewed_frame)
+    if view["status"] != "page_reached":
+        raise ValueError("Could not open exact regional gathering view")
+    before = Path(view["screen"])
+    def parse(frame,ocr):
+        rows = read_recycle_reminder(region,frame,ocr)
+        empty = bool(ocr([36,76,226,75],r"^暂无.*"))
+        return rows,empty
+    _, (rows,empty) = native_read(root,src,parse,saved_screen=before)
+    available = RECYCLE_MARKER in rows
+    if not available and (not empty or rows):
+        raise ValueError("No positive recycle reminder or explicit empty list; do not submit")
+    review = {"game_day":day,"phase":"recycle","region":region,"unit":None,"cycle":0,
+              "reviewed_at":dt.datetime.now(dt.timezone.utc).isoformat(),"supervised":True,
+              "machine_review":"MaaFramework OCR", "region_screen_reviewed":region,
+              "gathering_reminders_reviewed":True,"recycle_available":available,
+              "evidence":{"path":str(before),"sha256":sha(before)}}
+    if not available:
+        return observe_extra(root,step,dict(review,outcome="nothing_collectible"),locked=True)
+    task = run_task(root,src,step,before,review)
+    if task["status"] != "awaiting_visual_verification":
+        return task
+    after = inspect_page(root,src,page,Path(task["run"])/"after.png")
+    if after["status"] != "page_reached":
+        raise ValueError("Submission finished, but post-collection view unavailable; do not replay")
+    return reconcile_recycle(root,src,step,Path(after["screen"]))
+
+DEPOT_SUBMIT = {
+    "manual_pack_reserved": ("DeliveryJobsFillToMaxNextStep", {
+        "DeliveryJobsFillToMaxNextStep":{"next":["DeliveryJobsInCargoRedistributionBid"],"max_hit":1},
+        "DeliveryJobsInCargoRedistributionBid":{"action":"DoNothing","next":[]}}),
+    "manual_transfer_reserved": ("DeliveryJobsQuickTransfer", {
+        "DeliveryJobsQuickTransfer":{"next":["DeliveryJobsQuickTransferConfirm","InNoticeRewards"],"max_hit":1},
+        "DeliveryJobsQuickTransferConfirm":{"next":["InNoticeRewards"],"max_hit":1},
+        "InNoticeRewards":{"action":"DoNothing","next":[]}}),
+}
+
+
+def submit_depot(root, src, node, frame):
+    """Submit only the reviewed pack or transfer control for one reserved order."""
+    import uuid
+    from contextlib import ExitStack
+    from endfield_cloud import bind_source_tasker, capture, prior_attempts, window
+    from endfield_mxu_basic import match_review
+    from endfield_extra_audit import sha
+    from endfield_valley_transfer import day, now, path, read_record, check_frame, ready
+    from supervised_evidence import verify_record_evidence
+    from maa_source import PINS, catalog
+    from runner import atomic_json
+    moment = now()
+    journal = path(root,node,moment)
+    record = read_record(journal,node,moment)
+    verify_record_evidence(root,record)
+    if record["status"] not in DEPOT_SUBMIT or record.get("transport") != "cloud" or record.get("version") != PINS["endfield"][1]:
+        raise ValueError("Review and reserve the exact CloudWeb order and the intended phase first")
+    review = check_frame(root,record["latest"],node,moment,fresh=True,transport="cloud")
+    ready(review)
+    if sha(frame) != review["evidence"]["sha256"] or frame.resolve() != Path(review["evidence"]["path"]).resolve():
+        raise ValueError("Use the exact reserved image")
+    # Ignore only this phase's already verified reservation, never another open order.
+    if [item for item in prior_attempts(root,day(moment),"transfer-"+node) if item != journal]:
+        raise ValueError("An unrelated game input is not settled")
+    stage = record["status"]
+    entry, override = DEPOT_SUBMIT[stage]
+    attempt = root/"state"/f"endfield-cloud-depot-{day(moment)}-{node}-{stage}.json"
+    if attempt.exists():
+        raise ValueError("Reserved control already attempted; inspect the quote/order, do not replay")
+    run = root/"runs"/f"endfield-depot-{uuid.uuid4().hex}"
+    run.mkdir(parents=True)
+    with ExitStack() as stack:
+        hwnd = window(src)
+        ctl,res,tasker = bind_source_tasker(src,root,run,catalog("endfield")["controller"],stack)
+        if not set(override) <= set(res.node_list):
+            raise ValueError("Pinned MaaEnd depot action unavailable")
+        before = capture(ctl,run/"before.png")
+        match_review(before,frame)
+        if (root/"STOP").exists() or window(src)!=hwnd or day()!=day(moment):
+            raise RuntimeError("CloudWeb window or current game day changed")
+        # Use an explicit start so MaaEnd must positively recognize rather than
+        # directly executing an entry action on the reviewed page.
+        start = "DotReservedDepotStart"
+        p = {**override, start:{"next":[entry],"timeout":3000}}
+        request = {"controller":"CloudWeb","game_day":day(moment),"commit":PINS["endfield"][2],
+                   "node":node,"reservation_sha256":sha(journal),"entry":start,"override":p}
+        atomic_json(run/"request.json",request)
+        receipt = {**request,"status":"submitting","run":str(run),"before_sha256":sha(before)}
+        with attempt.open("x",encoding="utf8") as stream:
+            json.dump(receipt,stream,ensure_ascii=False)
+        job = None
+        try:
+            job = tasker.post_task(start,p)
+            deadline = time.monotonic() + 35
+            while not job.done:
+                if (root/"STOP").exists() or day()!=day(moment) or time.monotonic() >= deadline:
+                    raise RuntimeError("Depot submission outcome unknown; do not replay")
+                time.sleep(.2)
+            after = capture(ctl,run/"after.png")
+            receipt.update(status="awaiting_order_review" if job.succeeded else "unknown",
+                           after_sha256=sha(after))
+        except BaseException:
+            receipt["status"] = "unknown"
+            if job is not None and not job.done:
+                tasker.post_stop().wait()
+            raise
+        finally:
+            atomic_json(attempt,receipt)
+    return receipt
+
+
+def independent_monitor_failure(root, day, candidate, step):
+    """A terminal pinned camera-route failure can't be replayed as a transaction."""
+    from endfield_extra_audit import sha, within
+    from maa_source import PINS
+    if (step not in {"elastic-sell","elastic-buy","recycle-valleyiv","recycle-wuling",
+                     "tail-valleyiv","tail-wuling"}
+            or candidate.name != f"endfield-cloud-{day}-environment-monitoring.attempt.json"):
+        return False
+    try:
+        row = json.loads(candidate.read_text("utf8"))
+        keys = {"game_day":day,"step":"environment-monitoring","controller":"CloudWeb",
+                "commit":PINS["endfield"][2],"entry":"EnvironmentMonitoringMain"}
+        if row.get("status") != "failed" or any(row.get(k)!=v for k,v in keys.items()):
+            return False
+        run = within(row["run"],root/"runs")
+        inputs = json.loads((run/"request.json").read_text("utf8"))
+        return (all(inputs.get(k)==v for k,v in keys.items()) and
+                all(row.get(k)==sha(run/name) for k,name in (
+                    ("before_sha256","before.png"),("after_sha256","after.png"),("request_sha256","request.json"))))
+    except (OSError, ValueError, TypeError, KeyError):
+        return False

@@ -15,6 +15,7 @@ from maa_source import PINS, catalog, checkout, definition, verify
 from project_paths import config_path, require_execution, runtime_root
 from endfield_extras import cloud_extra, cloud_extra_request
 import endfield_cloud_navigation as navigation
+from endfield_cloud_regions import REGIONAL_PAGES, inspection_overrides, match_regional_navigation, independent_monitor_failure
 from runner import atomic_json, exclusive_lock, game_day
 
 # Workflow step -> Project Interface definition. A supported upstream task can still
@@ -157,10 +158,15 @@ def request(step, index, review=None):
         override = daily_policy()["native"][step]["pipeline_override"]
     elif cloud_extra(step):
         _, entry, override = cloud_extra_request(step, review or {})
+        if step.startswith("tail-") and (review or {}).get("screen") == "transferred_orders":
+            override["DotTailStart"] = {"next": ["ClaimDeliveryJobsInMyTransferredTab"]}
+            override["ClaimDeliveryJobsInMyTransferredTab"] = {"next": ["[JumpBack]ClaimDeliveryJobsClaimButton",
+                                                                        "ClaimDeliveryJobsFinished"]}
+            override["ClaimDeliveryJobsClaimButton"] = {"next": ["SceneNoticeRewardsConfirm"], "max_hit": 1}
     return entry, override
 
 
-def verify_visual(root, step, image, note, result=None, *, locked=False, receipt=None):
+def verify_visual(root, step, image, note, result=None, *, locked=False, receipt=None, recycle_effect_verified=False):
     from endfield_mxu_basic import digest
     day = game_day()
     if not note or not note.strip() or image is None:
@@ -214,7 +220,9 @@ def verify_visual(root, step, image, note, result=None, *, locked=False, receipt
                 if outcome != "claimed" or result.get("evidence_sha256") != proof["sha256"] or not result.get("received_orders"):
                     raise ValueError("Review the actual received tail payments and their order references")
             else:
-                verify_mxu_effect(extra, outcome, result, proof)
+                if not (extra["phase"] == "recycle" and recycle_effect_verified
+                        and outcome == "collected" and result.get("evidence_sha256") == proof["sha256"]):
+                    verify_mxu_effect(extra, outcome, result, proof)
             extra.update(outcome=outcome, result_review=result)
         report.update(status="visually_verified", observation=note.strip(), verification_evidence=proof)
         atomic_json(link, report)
@@ -316,7 +324,7 @@ def prior_attempts(root, day, step):
             old.append(coordinated)
     unresolved = []
     for other in state.glob(f"endfield-cloud-{day}-*.attempt.json"):
-        if other in resolved:
+        if other in resolved or independent_monitor_failure(root,day,other,step):
             continue
         if other != own and json.loads(other.read_text("utf8")).get("status") not in ("visually_verified", "observed"):
             unresolved.append(other)
@@ -377,7 +385,10 @@ def attach_task_evidence(tasker, ctl, run, stack, step):
     from maa.event_sink import NotificationType
     from PIL import Image
 
-    filename = "sell-nodes.jsonl" if step == "elastic-sell" else "quick-collect-nodes.jsonl"
+    recycle = step in {"recycle-valleyiv", "recycle-wuling"}
+    tail = step.startswith("tail-")
+    filename = ("tail-nodes.jsonl" if tail else "recycle-nodes.jsonl" if recycle else
+                "sell-nodes.jsonl" if step == "elastic-sell" else "quick-collect-nodes.jsonl")
     trace = stack.enter_context((run / filename).open("x", encoding="utf8"))
     prefix = "AutoSell" if step == "elastic-sell" else "DijiangRewardsFastCollect"
     frames = {"AutoSellScanValleyIVSwitchTabSuccess", "AutoSellScanWulingSwitchTabSuccess",
@@ -385,6 +396,12 @@ def attach_task_evidence(tasker, ctl, run, stack, step):
               "AutoSellLocalPriceUnExpected", "AutoSellSellPageTotalFits", "AutoSellFriendsPricesExpectedBuyClick",
               "AutoSellSlideNoRoom", "SceneNoticeRewardsConfirm"}
 
+    if tail:
+        prefix = "ClaimDeliveryJobs"
+        frames = {"ClaimDeliveryJobsClaimButton", "SceneNoticeRewardsConfirm", "SceneNoticeRewardsConfirmClick"}
+    if recycle:
+        prefix = "ResourceRecycle"
+        frames = {"ResourceRecycleClickCollectBtn", "ResourceRecycleConfirm"}
     if step == "safe-maintenance":
         frames = {"__ScenePrivateCloudWebStartGame", "__ScenePrivateCloudWebEnterGameSuccess", "ControlNexus",
                   "DijiangRewardsFastCollectProduction", "DijiangRewardsFastCollectProductionSuccess",
@@ -606,6 +623,7 @@ def bind_source_tasker(src, root, run, profile, stack, *, use_agents=True):
 
 
 INSPECTION_ENTRIES = {
+    **REGIONAL_PAGES,
     "world": "SceneAnyEnterWorld",
     "friends": "SceneEnterMenuFriendsList",
     "credit": "CreditShoppingMain",
@@ -650,11 +668,15 @@ def inspect_page(root, src, page, review=None):
         ctl, res, tasker = bind_source_tasker(src,root,run,catalog("endfield")["controller"],stack)
         before = capture(ctl, run / "before.png")
         if review is not None:
-            match_review(before, review)
+            if page in REGIONAL_PAGES:
+                match_regional_navigation(before, review)
+            else:
+                match_review(before, review)
         entry = INSPECTION_ENTRIES[page]
         if entry not in res.node_list:
             raise ValueError("Missing source navigation entry: " + entry)
         overrides = free_cloud_start(src)
+        overrides.update(inspection_overrides(page))
         if page == "world":
             # Opening a session may handle the portal/title/loading flow. Do not
             # use the generic exit-battle/skip-story branches on an existing game.
@@ -798,7 +820,7 @@ def run_task(root, src, step, review, transaction=None, *, recover_valley=False,
             unknown = {name for name in unknown if not name.startswith("Dot")}
         if unknown:
             raise ValueError("Pipeline nodes absent in this source: " + ", ".join(sorted(unknown)))
-        if step in {"elastic-sell", "safe-maintenance"}:
+        if step in {"elastic-sell", "safe-maintenance", "recycle-valleyiv", "recycle-wuling"} or step.startswith("tail-"):
             attach_task_evidence(tasker, ctl, run, stack, step)
         before = capture(ctl, run / "before.png")
         match_review(before, review)
@@ -858,7 +880,7 @@ def observe_extra(root, step, review, *, locked=False):
 
 def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument("action", choices=("plan", "describe", "launch", "close", "capture", "inspect", "run", "status", "audit", "verify", "observe", "reconcile-navigation", "reconcile-credit-label", "reconcile-tier-five", "credit-plan", "credit-auto", "currency-check", "currency-auto"))
+    p.add_argument("action", choices=("plan", "describe", "launch", "close", "capture", "inspect", "run", "status", "audit", "verify", "observe", "reconcile-navigation", "reconcile-credit-label", "reconcile-tier-five", "regional-audit", "regional-plan", "regional-tickets", "regional-recycle-verify", "regional-recycle", "regional-depot-submit", "credit-plan", "credit-auto", "currency-check", "currency-auto"))
     p.add_argument("--step", default="recover-activity-rewards")
     p.add_argument("--home-evidence", type=Path)
     p.add_argument("--review", type=Path)
@@ -883,6 +905,12 @@ def main(argv=None):
         if a.action == "audit":
             from endfield_cloud_audit import audit
             report = audit(runtime_root(), game_day())
+        elif a.action == "regional-plan":
+            from endfield_cloud_regions import plan
+            report = plan()
+        elif a.action == "regional-audit":
+            from endfield_cloud_regions import review
+            report = review(runtime_root(), game_day())
         elif a.action == "status":
             report = status(runtime_root(), game_day())
         elif a.action == "observe":
@@ -1018,6 +1046,26 @@ def main(argv=None):
                     report = {"status":"planned", "screen":str(path), "shelf":shelf,
                               "decision":decide(shelf, max(0, policy()["limits"]["credit_daily_spend"]-spent)),
                               "game_action_performed":False}
+                elif a.action == "regional-depot-submit":
+                    if not a.home_evidence or not a.step.startswith("transfer-"):
+                        raise ValueError("Supply the exact reserved order frame and transfer-<node> step")
+                    from endfield_cloud_regions import submit_depot
+                    report = submit_depot(root,src,a.step.removeprefix("transfer-"),a.home_evidence)
+                elif a.action == "regional-recycle":
+                    if not a.home_evidence:
+                        raise ValueError("Supply a current reviewed CloudWeb frame")
+                    from endfield_cloud_regions import recycle_once
+                    report = recycle_once(root, src, a.step, a.home_evidence)
+                elif a.action == "regional-recycle-verify":
+                    if not a.home_evidence:
+                        raise ValueError("Supply the post-collection regional gathering screen")
+                    from endfield_cloud_regions import reconcile_recycle
+                    report = reconcile_recycle(root, src, a.step, a.home_evidence)
+                elif a.action == "regional-tickets":
+                    if not a.home_evidence:
+                        raise ValueError("Supply a current reviewed CloudWeb frame")
+                    from endfield_cloud_regions import inspect_tickets
+                    report = inspect_tickets(root, src, a.home_evidence)
                 elif a.action == "inspect":
                     if not a.page or not a.home_evidence:
                         raise ValueError("Supply the target page and a current reviewed CloudWeb frame")
@@ -1049,7 +1097,7 @@ def main(argv=None):
                     else:
                         report = run_task(root, src, a.step, a.home_evidence, transaction, recover_valley=a.recover_valley_scan, finish_form=a.finish_reviewed_sell)
         output(report)
-        return 2 if (a.action == "audit" and not report["verified_complete"]) or report.get("status") in ("failed", "unknown") else 0
+        return 2 if (a.action in ("audit", "regional-audit") and not report["verified_complete"]) or (a.action == "regional-tickets" and report["status"]!="verified") or report.get("status") in ("failed", "unknown") else 0
     except (OSError, RuntimeError, ValueError, ImportError, KeyError, subprocess.SubprocessError) as exc:
         output({"status": "blocked", "reason": str(exc)})
         return 2

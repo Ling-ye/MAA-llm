@@ -100,9 +100,15 @@ def home_actions(frame):
 
 
 def home_hub_ready(frame):
-    title = any(row["text"].strip()=="家园中枢" for row in words(frame,(10,8,320,105)))
-    return title and (point(frame,"ok-ap","home_kibo_manage") or len(home_actions(frame))>=3)
-
+    title = any(row["text"].strip()=="家园中枢" and row.get("score",0)>=.80
+                for row in words(frame,(0,0,340,240)))
+    actions = home_actions(frame)
+    if title and (len(actions)>=3 or point(frame,"ok-ap","home_kibo_manage")):
+        return True
+    # On cloud compression the four-character title can miss its last glyph.
+    # Require two exact hub-only controls plus the fixed ordered action panel.
+    left = {r["text"].strip() for r in words(frame,(16,680,530,910)) if r.get("score",0)>=.86}
+    return len(actions)>=4 and {"建筑管理","货品出售"}<=left
 
 def open_home_hub(client):
     frame=client.frame()
@@ -149,48 +155,138 @@ def home_yield_targets(frame):
     return targets
 
 
+def harvest_receipt(frame, kind):
+    labels = {row["text"].strip().strip("~～ ") for row in words(frame,(735,315,1200,448))
+              if row.get("score",0)>=.85}
+    if "收获物品" not in labels:
+        return False
+    if kind=="crop" and "耕作小屋" not in labels:
+        # Aggregate building collection can contain a second crop section.
+        return any(row["text"].strip()=="耕作小屋" and row.get("score",0)>=.85
+                   for row in words(frame,(740,500,1200,683)))
+    return bool(labels & {"building":{"生产建筑"}, "ranch":{"牧场","奇波牧场"},
+                          "crop":{"耕作小屋"}}[kind])
+
+
+def building_collect_target(frame):
+    from .home_production import building_management, label
+    if not building_management(frame):
+        return None
+    button = label(frame,(16,680,410,900),"一键收取","一键收获")
+    if button and 55<=button[0]<=160 and 760<=button[1]<=835:
+        # Actual occupancy bag is below the exact label in this panel.
+        return (button[0]-10,button[1]+86)
+    return None
+
+
+def home_hub_empty(frame, kind):
+    labels={row["text"].strip() for row in words(frame,(20,100,1910,960)) if row.get("score",0)>=.85}
+    return bool(labels & {
+        "building":{"暂无生产建筑产出","无可领取生产建筑产出","生产建筑产出已全部收取"},
+        "ranch":{"暂无牧场产出","无可领取牧场产出","牧场产出已全部收取"},
+    }[kind])
+
+
 def harvest(client, journal):
+    from pathlib import Path
+    from .home_production import building_management, open_buildings
+    from .state import frame_file
     key="harvest"
     journal.require_resolved(key)
-    frame=open_home_hub(client)
-    collected=[]
-    for _ in range(10):
-        first=home_yield_targets(frame)
-        time.sleep(.35)
-        frame=client.wait(home_hub_ready,description="stable home production panels")
-        second=home_yield_targets(frame)
-        if not first and not second:
-            empty=any(r["text"] in {"暂无可领取产出","全部产出已收取","今日产出已收取"}
-                      for r in words(frame,(0,100,1920,930)))
-            result=journal.save(key,status=("verified" if collected else "nothing_available" if empty else "partial"),
-                                collected=collected,drained_confirmed=bool(collected or empty),
-                                reason=None if collected or empty else "No positive production pin or empty-state text; not assumed empty")
-            exit_to_field(client)
-            return result
-        common=[kind for kind in first if kind in second
-                and sum(abs(a-b) for a,b in zip(first[kind],second[kind]))<=18]
-        if not common:
-            raise RuntimeError("Home yield pins did not settle on the same location")
-        kind=common[0]; target=second[kind]
-        key_id=f"home-output/{kind}/{round(target[0]/24)}-{round(target[1]/24)}"
-        if journal.rows.get(key_id,{}).get("status")=="verified":
-            raise RuntimeError("Same previously received production pin appeared again, inspect before re-claim")
-        def collect():
-            client.click(target)
-            reward=client.wait(lambda im:point(im,"ok-ap","home_claim_cross") or close_receipt_point(im),
-                               description=f"home {kind} production receipt")
-            close=point(reward,"ok-ap","home_claim_cross") or close_receipt_point(reward)
-            client.click(close)
-            after=client.wait(home_hub_ready,description="return to loaded home hub")
-            check=home_yield_targets(after).get(kind)
-            if check and sum(abs(a-b) for a,b in zip(check,target))<=18:
-                raise RuntimeError("Production pin still present after receipt")
-            return {"status":"verified", "kind":kind},after
-        result=journal.submit(key_id,frame,collect)
-        collected.append(result["kind"])
-        frame=client.wait(home_hub_ready)
-    raise RuntimeError("Bounded home production scan did not converge")
+    scopes = {}
+    for kind in ("building","ranch"):
+        seen = []
+        # The credits/output figures can change while the underlying pin stays
+        # in place. Use independent scopes; seeing one never verifies the other.
+        def target(im):
+            if kind=="building" and building_management(im):
+                return building_collect_target(im)
+            return home_yield_targets(im).get(kind)
+        for cycle in range(4):
+            receipt_key=f"home-output/{kind}/sweep-{cycle}"
+            journal.require_resolved(receipt_key)
+            old=journal.rows.get(receipt_key,{})
+            if old.get("status")=="verified":
+                seen.append(old)
+                continue
+            frame=open_home_hub(client)
+            one=target(frame)
+            time.sleep(.35)
+            frame=client.wait(home_hub_ready,description="stable house hub")
+            two=target(frame)
+            if kind=="building" and not one and not two:
+                # The left hub pin can be misread. Check the production
+                # building panel's aggregate bag directly before declaring empty.
+                try:
+                    frame=open_buildings(client)
+                    one=target(frame)
+                    time.sleep(.35)
+                    frame=client.wait(building_management,description="stable production building pane")
+                    two=target(frame)
+                except (ScreenTimeout, RuntimeError) as exc:
+                    from azur_cloud import CloudDisconnected, InputPaused
+                    from .session import Sighting
+                    if isinstance(exc,(CloudDisconnected,InputPaused,Sighting)):
+                        raise
+                    if not home_hub_ready(client.frame()):
+                        raise
+                    scopes[kind]={"status":"unverified","claims":len(seen),"reason":str(exc)}
+                    break
+            if not one and not two:
+                if home_hub_empty(frame,kind) or seen:
+                    scopes[kind]={"status":"collected" if seen else "nothing_available","claims":len(seen)}
+                else:
+                    scopes[kind]={"status":"unverified","claims":0,"reason":"No positively verified aggregate bag or empty state"}
+                break
+            if not one or not two or sum(abs(a-b) for a,b in zip(one,two))>18:
+                scopes[kind]={"status":"unverified","claims":len(seen),"reason":"Aggregate collection marker did not settle"}
+                break
 
+            def collect():
+                client.click(two)
+                reward=client.wait(lambda im:harvest_receipt(im,kind),timeout=15,
+                                   description="exact "+kind+" harvest receipt")
+                directory=Path(journal.rows[receipt_key]["evidence"])
+                frame_file(reward,directory/"harvest.png")
+                crop_included = kind=="building" and harvest_receipt(reward,"crop")
+                client.click((1856,265))
+                from .home_crops import home_rank_receipt
+                if kind=="building":
+                    ready=lambda im:building_management(im) or home_hub_ready(im)
+                else:
+                    ready=lambda im:home_hub_ready(im) or building_management(im)
+                after=client.wait(lambda im:ready(im) or home_rank_receipt(im),timeout=16,
+                                  description="return from "+kind+" harvest receipt")
+                if home_rank_receipt(after):
+                    client.key("esc")
+                    after=client.wait(ready,description="close home rank-up receipt")
+                # A visible new bag is not assumed mistaken. A later sweep
+                # independently waits for a fresh exact same-scope receipt.
+                return {"status":"verified","kind":kind,"cycle":cycle,"crop_included":crop_included},after
+
+            settled=journal.submit(receipt_key,frame,collect)
+            if settled.get("crop_included") and journal.rows.get("home-crop-harvest",{}).get("status") not in {
+                "verified","pending","unknown"
+            }:
+                journal.save("home-crop-harvest",status="verified",source="combined_building_crop_receipt",
+                             evidence=settled["evidence"],source_key=receipt_key)
+            seen.append(settled)
+            frame=client.frame()
+            if building_management(frame):
+                client.key("esc")
+                client.wait(home_hub_ready,description="return to house hub")
+        else:
+            scopes[kind]={"status":"unverified","claims":len(seen),"reason":"Aggregate bag remained at the sweep bound"}
+        frame=client.frame()
+        if building_management(frame):
+            client.key("esc")
+            client.wait(home_hub_ready,description="return before inspecting the other scope")
+    complete=all(s["status"] in ("collected","nothing_available") for s in scopes.values())
+    collected=[kind for kind,state in scopes.items() if state["claims"]]
+    result=journal.save(key,status=("verified" if collected else "nothing_available") if complete else "partial",
+                        scopes=scopes,collected=collected,drained_confirmed=complete)
+    exit_to_field(client)
+    return result
 
 def free_gift(client, journal):
     key = "free-gift"

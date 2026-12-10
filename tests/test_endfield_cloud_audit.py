@@ -34,7 +34,8 @@ class CloudAuditTests(unittest.TestCase):
         self.assertFalse(out["verified_complete"])
 
     def test_unused_shelves_are_optional_and_actual_failed_refresh_blocks(self):
-        with patch.object(a, "checked_step", return_value="verified"):
+        with (patch.object(a, "checked_step", return_value="verified"),
+              patch("endfield_cloud_regions.review", return_value={"verified_complete": True})):
             complete = a.audit(self.root, self.day)
             self.assertTrue(complete["verified_complete"])
             self.assertNotIn("credit-refresh-0", complete["checks"])

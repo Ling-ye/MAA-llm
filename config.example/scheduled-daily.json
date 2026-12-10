@@ -13,7 +13,10 @@
       "character_experience": {
         "stamina_operator": ">",
         "stamina_threshold": 200,
-        "stage": "character_experience",
+        "stage": "character-experience",
+        "commission": "结晶萃取",
+        "experience_targets": ["角色", "灵子"],
+        "record_mutation_outcome": true,
         "tier": "highest_unlocked",
         "combat": "in_game_auto",
         "reward_multiplier": 3,

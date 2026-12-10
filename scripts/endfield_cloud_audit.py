@@ -162,6 +162,9 @@ def audit(root, day):
         except (OSError, ValueError, RuntimeError, TypeError, KeyError) as exc:
             state = "invalid: " + str(exc)
         checks[step] = state
-    complete = bool(checks) and all(value == "verified" for value in checks.values())
+    from endfield_cloud_regions import review as review_regions
+    regional = review_regions(root, day)
+    complete = (regional["verified_complete"] and bool(checks) and
+                all(value == "verified" for value in checks.values()))
     return {"game_day": day, "transport": "cloud", "verified_complete": complete,
-            "status": "verified_complete" if complete else "partial", "checks": checks}
+            "status": "verified_complete" if complete else "partial", "checks": checks, "regional": regional}

@@ -119,26 +119,41 @@ def crop_return_scene(client):
     return observed
 
 
+def crop_collect_target(frame):
+    if not panel(frame):
+        return None
+    target=one_button(text(frame,(1260,820,1500,940)),{"一键收取","一键收获"})
+    return (target[0],target[1]+91) if target else None
+
+
 def crop_harvest(client,journal):
     key="home-crop-harvest"
     journal.require_resolved(key)
     if journal.rows.get(key,{}).get("status")=="verified":
         return {**journal.rows[key],"already_recorded":True}
     frame=open_crop_panel(client)
-    target=one_button(text(frame,(1280,824,1495,914)),{"一键收取","一键收获"})
+    target=crop_collect_target(frame)
     if target is None:
-        result={"status":"partial","reason":"No recognized crop collect button; not assumed empty"}
+        labels=text(frame,(20,105,1900,1000))
+        empty={"暂无可收取作物","暂无可收获作物","所有作物已收取"} & labels.keys()
+        result=journal.save(key,status="nothing_available" if empty else "partial",
+                            reason=None if empty else "No recognized crop collect button; not assumed empty")
         end_panel(client)
         return result
+    if crop_collect_target(client.frame())!=target:
+        raise RuntimeError("Crop bag changed before collection")
     def collect():
-        client.click((target[0],target[1]+69))
+        client.click(target)
         observed=client.wait(lambda im:crop_reward_close(im),timeout=15,
                              description="exact crop-hut harvest receipt")
         modal=crop_reward_close(observed)
         if modal:
+            from pathlib import Path
+            from .state import frame_file
+            frame_file(observed,Path(journal.rows[key]["evidence"])/"harvest.png")
             client.click(modal)
             observed=crop_return_scene(client)
-        if one_button(text(observed,(1280,824,1495,914)),{"一键收取","一键收获"}):
+        if crop_collect_target(observed):
             raise RuntimeError("Crop collect marker remains after claim")
         return {"status":"verified","crop_collect_control_cleared":True},observed
     result=journal.submit(key,frame,collect)
