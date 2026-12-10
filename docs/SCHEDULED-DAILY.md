@@ -40,7 +40,11 @@ The ordered route and maximum three attempts are in `config.example/scheduled-da
    `python -X utf8 scripts/scheduled_daily.py close-idle --game GAME --receipt REVIEW --reviewed-idle --execute`.
    For MuMu use the sealed `mumu_guest.py` probe from the same focused game and VM.
    For a cloud adapter use its current idle screenshot PNG. Endfield uses the
-   existing CloudWeb close. Blue uses its exact CloudShell window. An active
+   existing CloudWeb close. After egg hunting, Blue's reviewed close returns to
+   the 森彩灵蝶 boss teleport in 新芽山谷, applies the highest unlocked difficulty for
+   that map, verifies the landing and difficulty, then closes the bound CloudShell.
+   The supervised daily CLI can perform the same handoff with
+   `daily --stage return-morphole --execute --close-on-finish`. An active
    battle, user interaction, pending transaction or rare sighting must be
    reconciled under the target adapter's own rules before cleanup.
 5. When the selected client exit is verified, use

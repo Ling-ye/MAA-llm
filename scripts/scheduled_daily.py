@@ -27,13 +27,14 @@ MANUAL_CHECKLIST = {
                  "通过 MaaEnd 分别核查两区尾款、五仓转交、两区回收、两处监测；最后执行 regional-audit。"),
     "azur": ("开场调用 azur_workflow.py daily --stage character-experience：严格 >200，结晶萃取最高档自动战斗，三倍仅领一次，报告基因突变。",
              "独立收齐生产建筑、奇波牧场、耕作小屋；调用 home-mill/home-workshop 共两条产线，排产不能算已产出。",
-             "大地图找奇波蛋：手动巡查，独立记录已查区域、未覆盖区域和确认拾取数。"),
+             "大地图找奇波蛋：手动巡查，独立记录已查区域、未覆盖区域和确认拾取数。",
+             "全部任务结束后执行 azur_workflow.py daily --stage return-morphole --close-on-finish --execute，核对新芽山谷森彩灵蝶首领落点和最高已解锁地图等级后关窗。"),
 }
 CLOSE = {
     "arknights": "Review the configured Arknights guest, pending submissions and workers; use its verified close path (finish-game.ps1 for a complete receipt) and stop only reviewed idle MuMu #0.",
     "gf2": "Review a fresh guest frame; use gf2_locked.py close-guest with valid probe proof and, if incomplete, an authorized partial reason.",
     "endfield": "Use the existing reviewed CloudWeb close step (workflow.py plan --game endfield); never interrupt MaaEnd or a pending submission.",
-    "azur": "Close only the verified idle CloudShell window with its own close path; preserve exploration STOP and pending sightings, never close shared Chrome."
+    "azur": "Finish the return-morphole daily stage, verify the boss landing and highest unlocked map difficulty, then close only the bound idle CloudShell window."
 }
 HOST = {
     "endfield": "endfield", "maaend-cloud": "endfield", "go-service": "endfield",

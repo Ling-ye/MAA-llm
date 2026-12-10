@@ -6,6 +6,7 @@ from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 from azur_navigation import NavigationResult
+from azur import map_difficulty
 from azur import farm, farm_combat as combat, farm_map, minimap_watch as farm_watch, rare_alerts
 from azur.session import Sighting
 from azur.state import read, stops
@@ -54,7 +55,7 @@ class FarmTest(unittest.TestCase):
             return {"text": text, "score": 0.9, "center": (x, y)}
 
         def words(frame, roi):
-            if roi == combat.BADGE:
+            if roi == map_difficulty.BADGE:
                 return [
                     label("L初之星潮" if frame == "done" else "II启之星泉", 145, 170)
                 ]
@@ -71,9 +72,9 @@ class FarmTest(unittest.TestCase):
 
         client.wait.side_effect = wait
         with (
-            patch.object(combat, "select_map", return_value="before"),
-            patch.object(combat, "map_fit", return_value=True),
-            patch.object(combat, "words", side_effect=words),
+            patch.object(map_difficulty, "select_map", return_value="before"),
+            patch.object(map_difficulty, "map_fit", return_value=True),
+            patch.object(map_difficulty, "words", side_effect=words),
             patch.object(combat, "field"),
             patch.object(
                 combat, "stow_companion_for_daily", return_value={"status": "verified"}
@@ -86,8 +87,8 @@ class FarmTest(unittest.TestCase):
 
     def test_no_recall_on_unreadable_level(self):
         with (
-            patch.object(combat, "select_map"),
-            patch.object(combat, "words", return_value=[]),
+            patch.object(map_difficulty, "select_map"),
+            patch.object(map_difficulty, "words", return_value=[]),
             patch.object(combat, "stow_companion_for_daily") as stow,
         ):
             with self.assertRaisesRegex(RuntimeError, "difficulty"):
@@ -342,8 +343,8 @@ class FarmTest(unittest.TestCase):
             row("I", 523, 202),
             row("LV70", 516, 146),
         ]
-        with patch.object(combat, "words", side_effect=[panel, orbit]):
-            self.assertEqual(combat.orbit_one("field"), [orbit[0]])
+        with patch.object(map_difficulty, "words", side_effect=[panel, orbit]):
+            self.assertEqual(map_difficulty.orbit_one("field"), [orbit[0]])
 
     def test_neutral_plate_recognized_without_red_bar(self):
         rows = [

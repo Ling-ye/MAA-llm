@@ -83,6 +83,8 @@ def main(argv=None):
     assets.add_argument("--download", action="store_true")
     daily = sub.add_parser("daily")
     daily.add_argument("--stage", choices=DAILY, action="append", help="select daily stages in order; repeat to compose")
+    daily.add_argument("--close-on-finish", action="store_true",
+                       help="close the bound daily window after the final boss return and verified difficulty")
     daily.add_argument("--while-exploration-paused", action="store_true",
                        help="honor general STOP and run only daily stages alongside an explicit exploration-only pause")
     world = sub.add_parser("world")
@@ -162,7 +164,10 @@ def main(argv=None):
     if is_world:
         stages = [args.stage] if args.stage else list(WORLD[:-1])
     else:
+        from azur.daily_return import STAGE as FINAL_RETURN
         stages = args.stage or list(definitions)
+        if args.close_on_finish and stages[-1] != FINAL_RETURN:
+            parser.error("Daily --close-on-finish requires return-morphole as the final stage")
     maps = [args.map] if is_world and args.map else list(SCENES)
     if is_world:
         if args.close_on_finish and args.stage != "rare":
@@ -181,6 +186,7 @@ def main(argv=None):
                 result["lane_spacing_m"] = SPACING_M
                 result["close_on_finish"] = args.close_on_finish
         else:
+            result["close_on_finish"] = args.close_on_finish
             result["stage_plans"] = {name:definitions[name].describe() for name in stages if definitions[name].describe}
         return result, 0
     from azur.session import connect, Sighting
@@ -207,6 +213,12 @@ def main(argv=None):
                     client.sightings.stage = "daily"
                 startup = {}
                 results = run_daily(client, stages, startup=startup, definitions=definitions)
+                if args.close_on_finish:
+                    if results[FINAL_RETURN]["status"] == "verified":
+                        from azur.handoff import close_bound_window
+                        closing = close_bound_window(runtime_root() / "state/azur/last-daily-idle-close.json", client)
+                    else:
+                        closing = {"status": "kept_open", "reason": "daily_return_unverified"}
         ok = all(r["status"] in ("verified", "nothing_available", "scanned", "route_traversed", "skipped_busy")
                  for r in results.values())
         ok = ok and (closing is None or closing["status"] == "closed")

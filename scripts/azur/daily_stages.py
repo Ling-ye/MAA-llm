@@ -23,7 +23,7 @@ def catalog():
         home_food,
         home_production as production,
     )
-    from . import seed_priority, seeds, travelogue
+    from . import daily_return, seed_priority, seeds, travelogue
 
     station_policies = cache(production.policies)
 
@@ -121,6 +121,7 @@ def catalog():
         reward("daily-activity"),
         reward("weekly-activity"),
         DailyStage("travelogue", travelogue.travelogue, final_reward=True),
+        DailyStage(daily_return.STAGE, daily_return.finish, describe=daily_return.preview),
     )
     return {stage.name: stage for stage in stages}
 

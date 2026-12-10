@@ -45,10 +45,13 @@ def _close(window, receipt, request):
 
 def close_finished_patrol(root, client):
     """Called under the patrol lock on a normal return, including a requested waypoint limit."""
+    return close_bound_window(root / "state/azur/last-patrol-close.json", client)
+
+
+def close_bound_window(receipt, client):
     client.check()
     client.release()
     window = window_identity(client.bound.hwnd, client.bound.pid)
-    receipt = root / "state/azur/last-patrol-close.json"
     result = _close(window, receipt, {"time": timestamp(), "window": window})
     atomic_json(receipt, result)
     return result

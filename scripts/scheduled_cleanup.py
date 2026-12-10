@@ -59,9 +59,13 @@ def close_reviewed(root, game, review, hits):
         with Image.open(io.BytesIO(review.read_bytes())) as saved:
             if saved.size != actual.size or max(ImageStat.Stat(ImageChops.difference(saved.convert("RGB"), actual)).mean) > 7:
                 raise ValueError("Blue CloudShell no longer matches its reviewed idle screen")
+        from azur.daily_return import finish
+        final = finish(cloud, journal)
+        if final["status"] != "verified":
+            raise RuntimeError("Daily boss return and map difficulty not verified")
         cloud.check()
         path = root / "state/scheduled-daily/azur-reviewed-close.json"
-        result = _close(window, path, {"time": timestamp(), "window": window})
+        result = _close(window, path, {"time": timestamp(), "window": window, "daily_return": final})
         from runner import atomic_json
         atomic_json(path, result)
         return result

@@ -126,7 +126,7 @@ def pan_map(client, frame, start, delta):
         raise RuntimeError("MaaFramework map pan failed")
 
 
-def travel_to_node(client, atlas, node):
+def travel_to_node(client, atlas, node, *, named_pin=False, before_submit=None):
     import cv2
     import numpy as np
     from azp.cloud_config import LOGICAL_WIDTH, LOGICAL_HEIGHT
@@ -145,6 +145,11 @@ def travel_to_node(client, atlas, node):
         x, y = map(float, logical)
         client.check()
         if 325 < x < 1530 and 190 < y < 813:
+            # Boss portraits have their own art. Open the registered pin, then verify
+            # its exact drawer title and teleport action before making any transfer.
+            if named_pin:
+                icon = (round(x), round(y))
+                break
             icon = node_icon(im, (x, y), NAV / (node["IconTemplate"] + ".png"))
             if icon is not None:
                 break
@@ -182,10 +187,10 @@ def travel_to_node(client, atlas, node):
         raise RuntimeError("Could not position the map pointer over the teleport")
     time.sleep(.35)
     client.click(icon)
-    return finish_node_selection(client, atlas, node)
+    return finish_node_selection(client, atlas, node, exact_title=named_pin, before_submit=before_submit)
 
 
-def finish_node_selection(client, atlas, node):
+def finish_node_selection(client, atlas, node, *, exact_title=False, before_submit=None):
     """Resolve overlapping map items by the full node label, then verify the landing."""
     name = node["Name"].split("·")[0]
 
@@ -197,6 +202,10 @@ def finish_node_selection(client, atlas, node):
             for v in labels
             if v["text"].strip() == "传送" and v["center"][1] > 810
         ]
+        if exact_title:
+            titles = {name, "回响特异体·" + name, "首领·" + name}
+            title = any("".join(v["text"].split()) in titles and v["center"][1] < 360 for v in labels)
+            return buttons if title else []
         return buttons if name in text else []
 
     def exact_choices(frame):
@@ -211,7 +220,10 @@ def finish_node_selection(client, atlas, node):
         choice, = exact_choices(drawer)
         client.click(choice)
         drawer = client.wait(lambda f: len(destination(f)) == 1)
-    client.click(destination(drawer)[0])
+    button, = destination(drawer)
+    if before_submit:
+        before_submit()
+    client.click(button)
     time.sleep(1)
     from azur_cloud import ScreenTimeout
     try:

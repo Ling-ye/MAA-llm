@@ -6,110 +6,12 @@ import re
 import time
 
 from azur_cloud import ScreenTimeout, field, observed_hud, output, words, world
-from azur_navigation import background_motion, map_fit, select_map
+from azur_navigation import background_motion
 from .daily_tasks import stow_companion_for_daily
+from .map_difficulty import set_level_one
 
 FAMILIES = ("小浮蝶", "浮蝶", "幻蝶", "森彩灵蝶", "小夜蝠", "夜蝠", "影蝠", "怯影之翼")
-BADGE = (40, 125, 365, 215)
 SCENE = (280, 105, 1630, 875)
-
-
-def badges(rows):
-    return [
-        r
-        for r in rows
-        if r["score"] >= 0.7
-        and re.search(r"[\u4e00-\u9fff]之星[\u4e00-\u9fff]", r["text"])
-    ]
-
-
-def first_tier(text):
-    # The animated badge changes OCR of the last character of 初之星溯.
-    return "初之星" in text
-
-
-def orbit_one(im):
-    stats = "".join(r["text"] for r in words(im, (320, 395, 1470, 650)))
-    if "敌人等级" not in stats or "奇波平均资质" not in stats:
-        return []
-    for region in ((55, 115, 365, 345), (0, 85, 770, 379), (0, 85, 1200, 380)):
-        labels = words(im, region)
-        nodes = [
-            r
-            for r in labels
-            if r["text"].strip() in ("I", "Ⅰ", "1")
-            and any(
-                re.fullmatch(r"(?i)L[Vv][.．]?50", v["text"].replace(" ", ""))
-                and abs(v["center"][0] - r["center"][0]) < 45
-                and 20 < r["center"][1] - v["center"][1] < 95
-                for v in labels
-            )
-        ]
-        if len(nodes) == 1:
-            return nodes
-    return []
-
-
-def set_level_one(client, atlas):
-    frame = select_map(client, atlas)
-    badge = badges(words(frame, BADGE))
-    if len(badge) != 1:
-        raise RuntimeError("Valley difficulty badge unreadable")
-    if first_tier(badge[0]["text"]):
-        return "already_level_one"
-    client.click((300, badge[0]["center"][1]))
-
-    def options(im):
-        # Exclude the badge itself. Read the option on the opened selection panel.
-        named = [
-            r
-            for r in badges(words(im, (0, 0, 1920, 1040)))
-            if first_tier(r["text"])
-            and not (
-                r["center"][0] < BADGE[2] and BADGE[1] <= r["center"][1] <= BADGE[3]
-            )
-        ]
-
-        return named or orbit_one(im)
-
-    panel = client.wait(
-        lambda im: len(options(im)) == 1, description="valley level I option"
-    )
-    client.click(options(panel)[0]["center"])
-
-    def applied(im):
-        if map_fit(atlas, im) is None:
-            return False
-        rows = badges(words(im, BADGE))
-        return len(rows) == 1 and first_tier(rows[0]["text"])
-
-    def confirm(im):
-        rows = words(im, (200, 100, 1890, 1030))
-        text = "".join(r["text"] for r in rows)
-        if (
-            not first_tier(text)
-            and not re.search(r"是否.{0,12}(?:切换|调整)(?:当前)?地图难度", text)
-            or "全部地图" in text
-            or "所有地图" in text
-        ):
-            return None
-        buttons = [
-            r["center"]
-            for r in rows
-            if r["text"].strip()
-            in ("确认", "确定", "切换", "调整难度", "确认切换", "启用该难度")
-            and r["score"] >= 0.75
-        ]
-        return buttons[0] if len(buttons) == 1 else None
-
-    panel = client.wait(
-        lambda im: applied(im) or confirm(im),
-        description="level I confirmation or active badge",
-    )
-    if not applied(panel):
-        client.click(confirm(panel))
-    client.wait(applied, description="level I active on the valley map")
-    return "level_one_verified"
 
 
 def prepare_field(client, atlas):
