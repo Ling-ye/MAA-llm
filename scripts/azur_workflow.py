@@ -5,23 +5,19 @@ from pathlib import Path
 import sys
 
 from azur import DAILY, WORLD, plan
+from azur.daily_stages import catalog, recover_field
 from azur.state import Journal, status
 from azur_map import SCENES
 from project_paths import runtime_root
 from runner import game_day
 
 
-def run_daily(client, stages, *, startup=None):
-    from azur.daily_tasks import harvest, activity, free_gift, daily_field, home_hub_ready, exit_to_field, stow_companion_for_daily
-    from azur.seeds import buy_seeds
-    from azur.home_crops import crop_harvest, refill_seeds, warehouse, end_panel
-    from azur.home_food import cook_bobo, fill_bobo_trough
-    from azur.seed_priority import prioritize_seeds
-    from azur.travelogue import travelogue
-    from azur.experience import STAGE as XP, commission, leave_commission, run_xp
-    from azur import home_production as production
+def run_daily(client, stages, *, startup=None, definitions=None):
+    from azur.daily_tasks import stow_companion_for_daily
     from azur.session import Sighting
     from azur_cloud import CloudDisconnected, InputPaused
+    definitions=catalog() if definitions is None else definitions
+    selected=[definitions[name] for name in stages]
     journal = Journal("daily-" + game_day())
     results = {}
     halted = None
@@ -31,22 +27,17 @@ def run_daily(client, stages, *, startup=None):
                                        "input_sent": False}
         else:
             startup["stow_companion"] = stow_companion_for_daily(client)
-    for stage in stages:
+    for capability in selected:
+        stage=capability.name
         if halted:
             results[stage] = {"status":"skipped", "reason":halted}
             continue
-        action = {"harvest":harvest,"home-crop-harvest":crop_harvest,"free-gift":free_gift,"home-shop":buy_seeds,
-                  "home-refill-seeds":refill_seeds,"home-cook-bobo":cook_bobo,
-                  "home-seed-priority":prioritize_seeds, "home-feed-bobo":fill_bobo_trough,
-                  "travelogue":travelogue, XP:run_xp,
-                  production.MILL:lambda c,j:production.produce(c,j,production.MILL),
-                  production.WORKSHOP:lambda c,j:production.produce(c,j,production.WORKSHOP)}.get(stage)
         if any(r.get("status") in {"pending","unknown"} for r in journal.rows.values()):
             halted = "An earlier daily transaction is unresolved; no new input"
             results[stage] = {"status":"skipped", "reason":halted}
             continue
         try:
-            results[stage] = action(client, journal) if action else activity(client, journal, stage)
+            results[stage] = capability.run(client, journal)
         except (InputPaused, Sighting, CloudDisconnected):
             raise
         except (OSError, RuntimeError, ValueError) as exc:
@@ -56,30 +47,13 @@ def run_daily(client, stages, *, startup=None):
             if any(r.get("status") in {"pending","unknown"} for r in journal.rows.values()):
                 halted = "Previous daily submission is unresolved; rewards not attempted"
             else:
-                seen = client.frame()
-                if not daily_field(seen):
-                    in_warehouse = stage in ("home-refill-seeds", "home-seed-priority") and warehouse(seen)
-                    in_xp_menu = stage == XP and commission(seen)
-                    producer = production.policies()[stage] if stage in (production.MILL,production.WORKSHOP) else None
-                    in_producer = producer and (production.confirmed_building(seen,producer)
-                                                or production.building_management(seen))
-                    on_harvest_panel = stage == "harvest" and production.building_management(seen)
-                    if in_warehouse or in_xp_menu or in_producer or on_harvest_panel or home_hub_ready(seen):
-                        try:
-                            if in_producer or on_harvest_panel:
-                                production.close_producer(client,producer or production.policies()[production.MILL])
-                            elif in_xp_menu:
-                                leave_commission(client)
-                            elif in_warehouse:
-                                end_panel(client)
-                            else:
-                                exit_to_field(client)
-                        except (InputPaused, Sighting, CloudDisconnected):
-                            raise
-                        except (OSError, RuntimeError, ValueError):
-                            halted = "Verified home hub could not return to the field"
-                    else:
+                try:
+                    if not recover_field(client, capability):
                         halted = "No verified world or home field after the failed stage"
+                except (InputPaused, Sighting, CloudDisconnected):
+                    raise
+                except (OSError, RuntimeError, ValueError):
+                    halted = "Verified home hub could not return to the field"
     return results
 
 
@@ -108,7 +82,7 @@ def main(argv=None):
     assets = sub.add_parser("prepare", help="verify external assets")
     assets.add_argument("--download", action="store_true")
     daily = sub.add_parser("daily")
-    daily.add_argument("--stage", choices=DAILY)
+    daily.add_argument("--stage", choices=DAILY, action="append", help="select daily stages in order; repeat to compose")
     daily.add_argument("--while-exploration-paused", action="store_true",
                        help="honor general STOP and run only daily stages alongside an explicit exploration-only pause")
     world = sub.add_parser("world")
@@ -184,7 +158,11 @@ def main(argv=None):
         except InputPaused as exc:
             return {"status":"paused", "reason":exc.reason}, 3
     is_world = args.action == "world"
-    stages = [args.stage] if args.stage else list(WORLD[:-1] if is_world else DAILY)
+    definitions = None if is_world else catalog()
+    if is_world:
+        stages = [args.stage] if args.stage else list(WORLD[:-1])
+    else:
+        stages = args.stage or list(definitions)
     maps = [args.map] if is_world and args.map else list(SCENES)
     if is_world:
         if args.close_on_finish and args.stage != "rare":
@@ -202,6 +180,8 @@ def main(argv=None):
                 from azur_flight_scan import SPACING_M
                 result["lane_spacing_m"] = SPACING_M
                 result["close_on_finish"] = args.close_on_finish
+        else:
+            result["stage_plans"] = {name:definitions[name].describe() for name in stages if definitions[name].describe}
         return result, 0
     from azur.session import connect, Sighting
     from azur_cloud import InputPaused
@@ -226,7 +206,7 @@ def main(argv=None):
                 if getattr(client, "sightings", None) is not None:
                     client.sightings.stage = "daily"
                 startup = {}
-                results = run_daily(client, stages, startup=startup)
+                results = run_daily(client, stages, startup=startup, definitions=definitions)
         ok = all(r["status"] in ("verified", "nothing_available", "scanned", "route_traversed", "skipped_busy")
                  for r in results.values())
         ok = ok and (closing is None or closing["status"] == "closed")

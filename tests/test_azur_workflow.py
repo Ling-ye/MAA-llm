@@ -27,7 +27,7 @@ class AzurWorkflowTest(unittest.TestCase):
              patch("azur.experience.run_xp",side_effect=step("character-experience")), \
              patch("azur.daily_tasks.harvest",side_effect=step("harvest")), \
              patch("azur.home_crops.crop_harvest",side_effect=step("home-crop-harvest")), \
-             patch("azur.home_production.produce",side_effect=lambda c,j,k:step(k)()), \
+             patch("azur.home_production.produce_order",side_effect=lambda c,j,p:step(p.key)()), \
              patch("azur.daily_tasks.free_gift",side_effect=step("free-gift")), \
              patch("azur.seeds.buy_seeds",side_effect=step("home-shop")), \
              patch("azur.home_crops.refill_seeds",side_effect=step("home-refill-seeds")), \
@@ -35,7 +35,7 @@ class AzurWorkflowTest(unittest.TestCase):
              patch("azur.travelogue.travelogue",side_effect=step("travelogue")), \
              patch("azur.home_food.cook_bobo",side_effect=step("home-cook-bobo")), \
              patch("azur.home_food.fill_bobo_trough",side_effect=step("home-feed-bobo")), \
-             patch("azur.daily_tasks.activity",side_effect=lambda c,j,k:step(k)()):
+             patch("azur.daily_tasks.activity",side_effect=lambda c,j,k,**kwargs:step(k)()):
             out = azur_workflow.run_daily(Mock(), DAILY)
         self.assertEqual(order,["character-experience","harvest","home-crop-harvest","home-mill","home-workshop","free-gift","home-shop","home-refill-seeds",
                                 "home-seed-priority","home-cook-bobo","home-feed-bobo","daily-activity",

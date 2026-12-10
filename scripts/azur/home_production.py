@@ -551,7 +551,11 @@ def close_producer(client, plan):
 
 
 def produce(client, journal, key):
-    plan=policies()[key]
+    return produce_order(client, journal, policies()[key])
+
+
+def produce_order(client, journal, plan):
+    key=plan.key
     journal.require_resolved(key)
     previous=journal.rows.get(key,{})
     if previous.get("status") in {"verified","queued"}:
