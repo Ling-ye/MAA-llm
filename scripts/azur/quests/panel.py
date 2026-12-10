@@ -7,7 +7,7 @@ from pathlib import Path
 import re
 import time
 
-from azur_cloud import CloudDisconnected, close_receipt_point, field, map_title, world
+from azur_cloud import CloudDisconnected, close_receipt_point, field, map_title, observed_hud, world
 from azur_session_stages import (
     added_quest_ranges,
     combat_subject,
@@ -24,12 +24,27 @@ from azur_session_stages import (
     world_ranges,
 )
 from runner import atomic_json
+from azur_navigation import NavigationResult
+from azur.flight import climb, descend, dismount, flight_mode, land_on_foot
 from .resources import catalog
 from .clock import CLOCK_READER, advance_quest_time
 from .completion import observe_goal
 
 class QuestNavigationBlocked(RuntimeError):
     """Only a field navigation problem; no uncertain interaction to replay."""
+
+
+def ready_for_field_action(client, frame):
+    if getattr(client, "quest_landing_due", False) is not True and not observed_hud(frame)["is_flying"]:
+        return True
+    if flight_mode(frame) == "on_foot":
+        client.quest_landing_due = False
+        return True
+    client.quest_landing_due = True
+    if not land_on_foot(client):
+        raise QuestNavigationBlocked("Quest action requires a verified on-foot landing")
+    client.quest_landing_due = False
+    return False  # Re-read the objective and interaction on a post-landing frame.
 
 
 def note_navigation_progress(state, title, goal, distance=None, *, now=None):
@@ -126,7 +141,11 @@ def quest_panel(client, directory, state):
 
     def rows():
         frame = client.frame()
-        return frame, labels(frame, (0, 0, 1280, 695), ocr)
+        items = labels(frame, (0, 0, 1280, 695), ocr)
+        if any("退出骑乘" in t for t,(x,y) in items if x>990 and 310<y<575):
+            client.quest_landing_due = True
+        return frame, items
+
 
     def label_text(text):
         m = re.fullmatch(r"[iI|!>»›\s]*(AUTO|SKIP)", text.rstrip(".。"), re.I)
@@ -472,6 +491,7 @@ def quest_panel(client, directory, state):
                         recent = read_interact_prompt(fresh)
                         if (
                             not world(fresh)
+                            or observed_hud(fresh)["in_combat"]
                             or not recent.get("has_interact_f")
                             or not evidence["prompt"]["has_interact_f"]
                             or name != evidence["prompt"]["primary"]
@@ -480,6 +500,10 @@ def quest_panel(client, directory, state):
                             raise RuntimeError(
                                 "Native quest interaction is no longer selected"
                             )
+                        if not ready_for_field_action(client, fresh):
+                            result = capture("quest-landed-before-field-review")
+                            atomic_json(ticket, dict(evidence, phase="screen_changed", result=str(result[2])))
+                            return result
                         client.key("f")
                         time.sleep(0.8)
                         result = capture("quest-selection-result")
@@ -571,20 +595,17 @@ def quest_panel(client, directory, state):
                                         "Quest approach input was not delivered"
                                     )
                         elif action == "dismount" and "退出骑乘" in name:
-                            client.key("t")
+                            client.quest_landing_due = True
+                            dismount(client)
                         elif (action, name) in (
                             ("lower", "降低高度"),
                             ("rise", "提升高度"),
                         ):
-                            client.check()
-                            if not client.backend.hold_keys(
-                                ["ctrl" if action == "lower" else "space"],
-                                0.5,
-                                gw=client.window,
-                            ):
-                                raise RuntimeError(
-                                    "Quest height input was not delivered"
-                                )
+                            client.quest_landing_due = True
+                            if action == "lower":
+                                descend(client, 0.5)
+                            elif not climb(client, 0.5):
+                                raise QuestNavigationBlocked("Quest climb interrupted")
                         else:
                             raise RuntimeError(
                                 "No matching field action for this label"
@@ -1460,7 +1481,7 @@ def quest_panel(client, directory, state):
             f, items = rows()
     from azp.vision import check_hud_state
     from .navigation import (
-        QUEST_TELEPORT_DISTANCE_M, climb_for_quest, descend_at_quest, flight_climb_seconds,
+        QUEST_TELEPORT_DISTANCE_M, descend_at_quest, flight_climb_seconds,
     )
 
     def set_tracking(title, enabled):
@@ -1646,7 +1667,6 @@ def quest_panel(client, directory, state):
     sonar_checked = set()
     descent_attempts = {}
     steered = 0
-    landed_for = set()
     combat_start = None
     registered_step = None
     registered = None
@@ -1770,6 +1790,9 @@ def quest_panel(client, directory, state):
             if changed:
                 state["refresh_quest_map"] = True
                 return "progress"
+        hud = check_hud_state(f)
+        if hud.get("is_flying"):
+            client.quest_landing_due = True
         icon_marker = world_quest_marker(f, items, title, world_ranges(items))
         prompt = read_interact_prompt(f)
         payload = str(prompt.get("primary", ""))
@@ -1781,6 +1804,7 @@ def quest_panel(client, directory, state):
         ) or bool(icon_marker and icon_marker[0] <= 4)
         if (
             title
+            and not hud["in_combat"]
             and prompt.get("has_interact_f")
             and payload
             and quest_interaction(
@@ -1794,6 +1818,9 @@ def quest_panel(client, directory, state):
                     "The same objective and interaction remain after the conversation; see "
                     + str(proof)
                 )
+            if not ready_for_field_action(client, f):
+                f, items = rows()
+                continue
             last_interaction = interaction
             client.key("f")
             time.sleep(1)
@@ -1807,7 +1834,6 @@ def quest_panel(client, directory, state):
             if title in state.get("verified_side_quests", {}):
                 return "progress"
             continue
-        hud = check_hud_state(f)
         marker = icon_marker or tracked_distance(items)
         following = bool(
             objective
@@ -1885,16 +1911,7 @@ def quest_panel(client, directory, state):
                         "Quest battle still active after the observed combat interval; see "
                         + str(p)
                     )
-                controls = "".join(
-                    t for t, (xx, yy) in items if xx > 990 and 310 < yy < 575
-                )
-                if "退出骑乘" in controls and "高度" in controls:
-                    if objective in landed_for:
-                        break
-                    landed_for.add(objective)
-                    client.key("t")
-                    time.sleep(1.3)
-                else:
+                if ready_for_field_action(client, f):
                     for _ in range(3):
                         if not world(client.frame()):
                             break
@@ -1957,7 +1974,9 @@ def quest_panel(client, directory, state):
             controls = "".join(
                 t for t, (xx, yy) in items if xx > 990 and 310 < yy < 575
             )
-            flying = "退出骑乘" in controls and "高度" in controls
+            flying = bool(hud.get("is_flying") or ("退出骑乘" in controls and "高度" in controls))
+            if flying:
+                client.quest_landing_due = True
             use_marker = flying and icon_marker and not approach.via and not following
             if use_marker and quest_marker_turn(icon_marker[1]):
                 note_navigation_progress(state, title, objective[1], icon_marker[0])
@@ -1982,25 +2001,35 @@ def quest_panel(client, directory, state):
                 and journal_goal.get("hours")
                 and journal_goal["goal"] == objective[1]
                 and registered_step not in checked_time_at_pin
-                and status in ("moving", "at_pin")
+                and status in (NavigationResult.MOVING, NavigationResult.ARRIVED)
             ):
+                if not ready_for_field_action(client, f):
+                    f, items = rows()
+                    continue
                 checked_time_at_pin.add(registered_step)
                 state.setdefault("arrival_clock_checks", {})[title] = (
                     advance_quest_time(client, ocr, directory, journal_goal["display"])
                 )
                 f, items = rows()
                 continue
-            if status == "moving":
+            if status is NavigationResult.TARGET_LOST and not marker:
+                raise QuestNavigationBlocked("No registered position or quest marker")
+            if status is NavigationResult.MOVING:
                 time.sleep(0.45)
                 f, items = rows()
                 continue
-            if status == "at_pin":
-                if flying:
+            if status is NavigationResult.ENCOUNTER:
+                raise QuestNavigationBlocked("Encounter interrupted the approach before arrival")
+            if status in (NavigationResult.ABOVE_TARGET, NavigationResult.ARRIVED):
+                if status is NavigationResult.ABOVE_TARGET:
                     action = descend_at_quest(client, descent_attempts, registered_step)
                     if action:
                         time.sleep(1.0)
                         f, items, _ = capture("quest-pin-" + action)
                         continue
+                if not ready_for_field_action(client, f):
+                    f, items = rows()
+                    continue
                 state["quest_at_pin"] = str(capture("quest-at-pin", (f, items))[2])
                 if registered_step not in checked_at_pin and objective:
                     from azur_navigation import face_puzzle
@@ -2047,7 +2076,7 @@ def quest_panel(client, directory, state):
                         client.backend.turn_camera(0, -pitch, gw=client.window)
                     f, items = rows()
                 approach = None
-            elif status in ("stalled", "searched"):
+            elif status in (NavigationResult.BLOCKED, NavigationResult.SEARCHED):
                 approach = None
         if not marker:
             from azur_map import Atlas, NAV
@@ -2217,6 +2246,9 @@ def quest_panel(client, directory, state):
                     f, items, path = capture("quest-arrival-" + action)
                     continue
             if title and distance <= 1:
+                if not ready_for_field_action(client, f):
+                    f, items = rows()
+                    continue
                 f, items, path = select_observed(
                     "quest-field-review",
                     "Arrived at the range marker; inspect the current quest action",
@@ -2243,13 +2275,15 @@ def quest_panel(client, directory, state):
             controls = "".join(
                 t for t, (xx, yy) in items if xx > 990 and 310 < yy < 575
             )
-            climb = (
+            climb_seconds = (
                 flight_climb_seconds(stalls)
                 if not following and distance >= 4 and "退出骑乘" in controls and "高度" in controls
                 else None
             )
-            if climb is not None:
-                climb_for_quest(client, climb)
+            if climb_seconds is not None:
+                if not climb(client, climb_seconds):
+                    f, items = rows()
+                    continue
                 time.sleep(0.45)
                 f, items, path = capture("quest-flight-recovery")
                 continue

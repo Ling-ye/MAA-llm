@@ -193,7 +193,7 @@ class Session(Cloud):
 
 @contextmanager
 def connect(world_task, *, start=False, allow_daily_under_exploration_pause=False,
-            verify_patrol_area=False, allow_quest_under_exploration_pause=False, farm=False, farm_under_exploration_pause=False):
+            verify_patrol_area=False, allow_quest_under_exploration_pause=False, farm=False, farm_under_exploration_pause=False, quest=False):
     scoped = allow_daily_under_exploration_pause or allow_quest_under_exploration_pause
     if world_task and scoped:
         raise ValueError("Only the daily and quest workflows can use an explicitly exploration-only pause")
@@ -215,16 +215,22 @@ def connect(world_task, *, start=False, allow_daily_under_exploration_pause=Fals
         from azp import cloud, coop
         from azur_flight_scan import FlightIcons
         session_type, watch_type = Session, Watch
+        if quest:
+            from .minimap_watch import MonitoredSession, MinimapWatch
+            session_type, watch_type = MonitoredSession, MinimapWatch
         if farm:
             from .farm_watch import FarmSession, FarmWatch
             session_type, watch_type = FarmSession, FarmWatch
-        watch = watch_type(root, FlightIcons(minimap_only=farm)) if world_task else None
+        watch = watch_type(root, FlightIcons(minimap_only=farm or quest)) if world_task or quest else None
         if watch:
             watch.verify_patrol_area = verify_patrol_area
         stack.callback(cloud.set_active_cloud_backend, cloud.get_active_cloud_backend())
         monitor = stack.enter_context(coop.PhysicalInputMonitor())
         client = session_type(CloudWindowTakeover(monitor), watch, start=start,
                          allow_daily_under_exploration_pause=scoped)
+        if quest:
+            from .rare_alerts import EncounterAlerts
+            client.passive_alerts = EncounterAlerts(root, "quest")
         if client.sightings is not None:
             client.sightings.stage = "quest" if allow_quest_under_exploration_pause else "cloud"
         client.backend = cloud.CloudBackend(
@@ -233,7 +239,7 @@ def connect(world_task, *, start=False, allow_daily_under_exploration_pause=Fals
             _capture_fn=lambda window: client.frame())
         cloud.set_active_cloud_backend(client.backend)
         stack.callback(client.release)
-        if farm:
+        if farm or quest:
             stack.enter_context(client.monitoring())
         if start:
             entrance(client)

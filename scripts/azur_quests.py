@@ -42,6 +42,14 @@ def resolve_visual_review(directory, state, token, decision):
 
 
 def main(argv=None):
+    from azur.minimap_watch import MinimapSighting
+    try:
+        return _main(argv)
+    except MinimapSighting as exc:
+        return {"status":"paused", "reason":"minimap_sighting", "sighting":exc.event}
+
+
+def _main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--directory", type=Path, help="Existing account quest ledger")
     parser.add_argument("--execute", action="store_true")
@@ -78,6 +86,7 @@ def main(argv=None):
         return {"status": "needs_visual_review", **existing["pending_visual_review"]}
     if args.start and args.review_token:
         parser.error("Review resolution requires the same running cloud window")
+    from azur.minimap_watch import MinimapSighting
     from azur.session import connect
     from azur_cloud import CloudDisconnected, InputPaused, map_title, world
     from azur.quests.panel import (
@@ -94,6 +103,7 @@ def main(argv=None):
         False,
         start=args.start,
         allow_quest_under_exploration_pause=args.under_exploration_pause,
+        quest=True,
     ) as client:
         if client.sightings is not None:
             client.sightings.stage = "quest"
@@ -161,7 +171,7 @@ def main(argv=None):
                     }
                     state["last_interruption"] = report
                     return report
-                except CloudDisconnected:
+                except (CloudDisconnected, MinimapSighting):
                     raise
                 except RuntimeError as exc:
                     title = state.get("selected_side_quest")

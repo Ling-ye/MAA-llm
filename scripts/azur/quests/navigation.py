@@ -12,9 +12,10 @@ import cv2
 import numpy as np
 from PIL import Image
 
+from azur.flight import climb, descend, dismount
 from azur_flight_scan import SCENES
 from azur_map import Atlas, NAV
-from azur_navigation import map_fit, minimap_position
+from azur_navigation import NavigationResult, map_fit, minimap_position
 
 
 QUEST_TELEPORT_DISTANCE_M = 200
@@ -36,36 +37,10 @@ def try_quest_takeoff(client, frame):
 
     if mount_mode(frame) != "grounded_mount":
         return False
+    client.quest_landing_due = True
     client.check()
     if not client.backend.hold_keys(["space"], 0.8, gw=client.window):
         raise RuntimeError("Quest takeoff input was not delivered")
-    return True
-
-
-def climb_for_quest(client, seconds):
-    """Climb in place, and release the key as soon as flight is interrupted."""
-    from azp.vision import check_hud_state
-
-    def can_climb():
-        client.check()
-        hud = check_hud_state(client.frame())
-        return hud["in_world_hud"] and hud["is_flying"] and not any(
-            hud[k] for k in ("loading", "confirm_dialog", "in_combat", "hazard_vignette")
-        )
-
-    if not can_climb():
-        return False
-    backend, window = client.backend, client.window
-    if not backend.key_down("space", gw=window):
-        raise RuntimeError("Quest climb input did not arrive")
-    try:
-        end = time.monotonic() + seconds
-        while time.monotonic() < end:
-            if not can_climb():
-                break
-            time.sleep(min(0.15, max(0, end - time.monotonic())))
-    finally:
-        backend.key_up("space", gw=window)
     return True
 
 
@@ -74,14 +49,11 @@ def descend_at_quest(client, attempts, objective):
     i = attempts.get(objective, 0)
     client.check()
     if i < len(QUEST_ARRIVAL_DESCENTS):
-        if not client.backend.hold_keys(
-            ["ctrl"], QUEST_ARRIVAL_DESCENTS[i], gw=client.window
-        ):
-            raise RuntimeError("Quest descent input was not delivered")
+        descend(client, QUEST_ARRIVAL_DESCENTS[i])
         attempts[objective] = i + 1
         return "descended"
     if i == len(QUEST_ARRIVAL_DESCENTS):
-        client.key("t")
+        dismount(client)
         attempts[objective] = i + 1
         return "dismounted"
     return None
@@ -470,6 +442,9 @@ class QuestApproach:
         from azp.minimap import estimate_player_heading
         from .boss_retreat import avoiding_route, hazards_for
 
+        from azur_cloud import observed_hud
+        if observed_hud(frame)["in_combat"]:
+            return NavigationResult.ENCOUNTER
         fix = minimap_position(self.atlas, frame, self.near)
         if fix is None:
             from azur_navigation import position
@@ -480,8 +455,10 @@ class QuestApproach:
                 loc = np.asarray(point)
             except ScreenTimeout:
                 field(client)
-                return "no_fix"
+                return NavigationResult.TARGET_LOST
             frame = field(client)
+            if observed_hud(frame)["in_combat"]:
+                return NavigationResult.ENCOUNTER
         else:
             loc, inliers = fix[0], fix[1]
         hazards = hazards_for(self.trace.parent, self.atlas.map["Id"])
@@ -594,7 +571,7 @@ class QuestApproach:
                             + "\n"
                         )
                     field(client)
-                return "moving"
+                return NavigationResult.MOVING
         from azur_navigation import passed_waypoint
 
         if self.searching:
@@ -605,9 +582,9 @@ class QuestApproach:
                 self.raised = False
                 if not self.via:
                     self.searching = False
-                    return "searched"
+                    return NavigationResult.SEARCHED
                 self.target = np.asarray(self.via[0])
-                return "moving"
+                return NavigationResult.MOVING
         elif self.via and (
             distance <= 3
             or (not self.boss_detour and passed_waypoint(
@@ -620,22 +597,22 @@ class QuestApproach:
                 self.boss_detour = False
             self.stalls = 0
             self.raised = False
-            return "moving"
+            return NavigationResult.MOVING
         if not self.via and (
             distance <= 1.25
             or (distance <= 2.8 and flying)
             or (distance <= 5 and self.stalls >= 1)
         ):
-            return "at_pin"
-        climb = flight_climb_seconds(self.stalls) if flying and not self.searching else None
-        if climb is not None and self.last_climb_stall != self.stalls:
+            return NavigationResult.ABOVE_TARGET if flying else NavigationResult.ARRIVED
+        climb_seconds = flight_climb_seconds(self.stalls) if flying and not self.searching else None
+        if climb_seconds is not None and self.last_climb_stall != self.stalls:
             self.last_climb_stall = self.stalls
-            if not climb_for_quest(client, climb):
-                return "moving"
+            if not climb(client, climb_seconds):
+                return NavigationResult.MOVING
             with self.trace.open("a", encoding="utf8") as out:
-                out.write(json.dumps({"flight_climb_s": climb, "stalls": self.stalls}) + "\n")
+                out.write(json.dumps({"flight_climb_s": climb_seconds, "stalls": self.stalls}) + "\n")
             # The next registered frame steers toward the target before testing forward again.
-            return "moving"
+            return NavigationResult.MOVING
         if (
             not self.searching
             and self.stalls >= (5 if flying else 3)
@@ -682,7 +659,7 @@ class QuestApproach:
                         json.dumps({"at": time.time(), "azp_terrain_waypoints": route})
                         + "\n"
                     )
-                return "moving"
+                return NavigationResult.MOVING
         if not flying and not self.mount_attempted and (
             distance > 25 or (distance > 8 and self.stalls >= 2)
         ):
@@ -692,9 +669,10 @@ class QuestApproach:
             if mode == "grounded_mount":
                 self.mount_attempted = True
                 try_quest_takeoff(client, frame)
-                return "moving"
+                return NavigationResult.MOVING
             if mode == "on_foot":
                 self.mount_attempted = True
+                client.quest_landing_due = True
                 client.key("t")
                 time.sleep(0.75)
                 mounted = client.frame()
@@ -719,16 +697,16 @@ class QuestApproach:
                             time.sleep(0.75)
                             mounted = client.frame()
                 try_quest_takeoff(client, mounted)
-                return "moving"
+                return NavigationResult.MOVING
         if self.stalls >= 5:
-            return "moving" if self.another_entry(client, loc) else "stalled"
+            return NavigationResult.MOVING if self.another_entry(client, loc) else NavigationResult.BLOCKED
         if self.stalls == 2 and not flying and not self.raised:
             self.raised = True
             client.check()
             if not client.backend.hold_keys(["w", "space"], 0.65, gw=client.window):
                 raise RuntimeError("Quest ground obstacle jump was not delivered")
             self.before_forward = loc.copy()
-            return "moving"
+            return NavigationResult.MOVING
         angle = math.degrees(
             math.atan2(self.target[0] - loc[0], loc[1] - self.target[1])
         )
@@ -802,4 +780,4 @@ class QuestApproach:
         elif not client.backend.hold_keys(keys, duration, gw=client.window):
             raise RuntimeError("Quest approach movement was not delivered")
         self.before_forward = loc.copy()
-        return "moving"
+        return NavigationResult.MOVING

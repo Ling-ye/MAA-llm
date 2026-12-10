@@ -11,9 +11,10 @@ from azur_cloud import (
     words,
 )
 from azur_map import MARKERS
-from azur_navigation import map_fit
+from azur_navigation import NavigationResult, map_fit
 from prepare_azur_assets import asset
 from .farm_map import PETS
+from .flight import climb, land_on_foot
 
 PIXELS = {
     500043: "672503eeb829213d8edeb64663475fd9ee94607b4fe1cae3c9c1aff0a6bd4f08",
@@ -478,51 +479,10 @@ def guide_tile(path):
 
 
 def land_for_farm(client, name=None, *, above_confirmed=False):
-    from .takeoff import mount_mode
-    from azur_flight_height import stationary_terrain_patches
-
-    mode = mount_mode(client.frame())
-    if mode == "on_foot":
-        return True
-    if mode == "flying":
-        for attempt in range(6):
-            before = client.frame()
-            if mount_mode(before) != "flying":
-                break
-            if not client.backend.hold_keys(["ctrl"], 1.0, gw=client.window):
-                raise RuntimeError("Farm flight descent not delivered")
-            time.sleep(0.25)
-            after = client.frame()
-            before_mark = hud_range(before, name) if name else None
-            after_mark = hud_range(after, name) if name else None
-            at_floor = (
-                before_mark
-                and after_mark
-                and max(before_mark[1], after_mark[1]) <= 9
-                and abs(before_mark[1] - after_mark[1]) <= 1
-            )
-            if attempt >= 1 and (at_floor or stationary_terrain_patches(before, after)):
-                break
-        else:
-            # Grass and foliage animate at the landing. After the horizontal arrival
-            # fix and six verified descent pulses, use the game's dismount feedback.
-            final = client.frame()
-            guide = hud_range(final, name) if name else None
-            if not (
-                above_confirmed
-                and guide
-                and guide[1] <= 15
-                and mount_mode(final) == "flying"
-            ):
-                return False
-    mode = mount_mode(client.frame())
-    if mode in ("grounded_mount", "flying"):
-        client.key("t")
-        client.wait(
-            lambda f: mount_mode(f) == "on_foot",
-            description="landed on foot at Kibo habitat",
-        )
-    return mount_mode(client.frame()) == "on_foot"
+    def distance(frame):
+        guide = hud_range(frame, name)
+        return guide[1] if guide else None
+    return land_on_foot(client, distance=distance if name else None, above_confirmed=above_confirmed)
 
 
 def farm_takeoff(client, frame):
@@ -552,7 +512,6 @@ def fly_to_marker(client, atlas, site):
     from azur_cloud import output, world
     from .farm_combat import fighting, turn
     from .takeoff import mount_mode
-    from azur.quests.navigation import climb_for_quest
 
     goal = [site["x"], site["y"]]
     near = client.watch.last_fix["atlas_xy"] if client.watch.last_fix else goal
@@ -562,8 +521,10 @@ def fly_to_marker(client, atlas, site):
     previous = None
     for _ in range(100):
         frame = client.frame()
-        if not world(frame) or fighting(frame) or mount_mode(frame) != "flying":
-            return False
+        if fighting(frame):
+            return NavigationResult.ENCOUNTER
+        if not world(frame) or mount_mode(frame) != "flying":
+            return NavigationResult.BLOCKED
         mini = minimap_position(atlas, frame, near)
         if mini is None:
             mini = minimap_position(atlas, frame, None)
@@ -583,13 +544,13 @@ def fly_to_marker(client, atlas, site):
                         "position": current,
                     }
                 )
-                return True
+                return NavigationResult.ABOVE_TARGET
         elif guide:
             distance = guide[1]
             if distance <= 8:
-                return True
+                return NavigationResult.ABOVE_TARGET
         else:
-            return False
+            return NavigationResult.TARGET_LOST
         if guide:
             delta = (guide[0] - 960) * 0.33
         else:
@@ -612,8 +573,8 @@ def fly_to_marker(client, atlas, site):
         else:
             stagnant += 1
         if stagnant >= 4:
-            if recovery >= 2 or not climb_for_quest(client, 1.4 + recovery):
-                return False
+            if recovery >= 2 or not climb(client, 1.4 + recovery):
+                return NavigationResult.BLOCKED
             recovery += 1
             stagnant = 0
         previous = current
@@ -623,45 +584,47 @@ def fly_to_marker(client, atlas, site):
         ):
             raise RuntimeError("Tracked forward flight failed")
         time.sleep(0.22)
-    return False
+    return NavigationResult.BLOCKED
 
 
-def fly_over_blockage(client, atlas, waypoint, locate):
+def fly_over_blockage(client, atlas, waypoint):
     from azur_cloud import ScreenTimeout, output, world
-    from azur.quests.navigation import climb_for_quest
     from .farm_combat import fighting
     from .takeoff import mount_mode
 
     frame = client.frame()
-    if not world(frame) or fighting(frame) or not farm_takeoff(client, frame):
-        return False
+    if fighting(frame):
+        return NavigationResult.ENCOUNTER
+    if not world(frame) or not farm_takeoff(client, frame):
+        return NavigationResult.BLOCKED
     trace = {
         "site": waypoint["id"],
         "target": [waypoint["x"], waypoint["y"]],
         "phase": "ascent",
     }
     output({"farm_detour": trace.copy()})
-    reached = False
+    outcome = NavigationResult.BLOCKED
     try:
-        if mount_mode(client.frame()) == "flying" and climb_for_quest(client, 2.4):
+        if mount_mode(client.frame()) == "flying" and climb(client, 2.4):
             trace["phase"] = "airborne_approach"
             output({"farm_detour": trace.copy()})
-            reached = fly_to_marker(client, atlas, waypoint)
+            outcome = fly_to_marker(client, atlas, waypoint)
     except ScreenTimeout as exc:
         trace["interruption"] = str(exc)
+    reached = outcome is NavigationResult.ABOVE_TARGET
     landed = land_for_farm(
         client, waypoint.get("native_tracking"), above_confirmed=reached
     )
     trace.update(phase="landed" if landed else "landing_unconfirmed", reached=reached)
     output({"farm_detour": trace})
     if not landed:
-        raise RuntimeError(
-            "Farm flight landing unconfirmed; movement and attacks stopped"
-        )
-    return reached
+        return NavigationResult.LANDING_UNCONFIRMED
+    if fighting(client.frame()):
+        return NavigationResult.ENCOUNTER
+    return NavigationResult.ARRIVED if reached else outcome
 
 
-def approach_tracked(client, site, on_target, blocked_flight=None):
+def approach_tracked(client, site, encounter_visible):
     from azur_cloud import observed_hud, output, world
     from .farm_combat import BossEncounter, fighting, is_boss, turn
 
@@ -671,25 +634,19 @@ def approach_tracked(client, site, on_target, blocked_flight=None):
     misses = 0
     previous_x = None
     static_bearing = 0
-    flight_tried = False
     while True:
         frame = client.frame()
         if not world(frame):
-            return False
+            return NavigationResult.BLOCKED
         if is_boss(frame, []):
             raise BossEncounter()
-        if not observed_hud(frame)["is_flying"] and on_target(frame):
-            if last_range is not None and last_range <= 12:
-                return True
-            continue
-        if fighting(frame):
-            # A combat bar hands control to on-foot combat, before any mount or navigation action.
-            return True
+        if fighting(frame) or (not observed_hud(frame)["is_flying"] and encounter_visible(frame)):
+            return NavigationResult.ENCOUNTER
         guide = hud_range(frame, name)
         if not guide:
             misses += 1
             if misses >= 2:
-                return False
+                return NavigationResult.TARGET_LOST
             time.sleep(0.2)
             continue
         misses = 0
@@ -697,10 +654,7 @@ def approach_tracked(client, site, on_target, blocked_flight=None):
         client.farm_hud_fix = (name, meters, time.monotonic())
         flying = observed_hud(frame)["is_flying"]
         if meters <= (11 if flying else 6):
-            return land_for_farm(client, name) if flying else True
-        if not flight_tried and aligned_attempts >= 2 and blocked_flight is not None:
-            flight_tried = True
-            return blocked_flight(site)
+            return NavigationResult.ABOVE_TARGET if flying else NavigationResult.ARRIVED
         if previous_x is not None and abs(previous_x - x) < 7 and abs(x - 960) > 110:
             static_bearing += 1
         else:
@@ -708,7 +662,7 @@ def approach_tracked(client, site, on_target, blocked_flight=None):
         previous_x = x
         if abs(x - 960) > 110:
             if static_bearing >= 5:
-                return False
+                return NavigationResult.BLOCKED
             turn(
                 client,
                 max(-380, min(380, (x - 960) * (0.45 if static_bearing else 0.32))),
@@ -717,7 +671,7 @@ def approach_tracked(client, site, on_target, blocked_flight=None):
         if last_range is not None and meters >= last_range:
             aligned_attempts += 1
             if aligned_attempts >= 3:
-                return False
+                return NavigationResult.BLOCKED
         else:
             aligned_attempts = 0
         last_range = meters

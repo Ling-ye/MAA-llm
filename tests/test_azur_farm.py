@@ -5,7 +5,8 @@ import unittest
 from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
-from azur import farm, farm_combat as combat, farm_map, farm_watch, rare_alerts
+from azur_navigation import NavigationResult
+from azur import farm, farm_combat as combat, farm_map, minimap_watch as farm_watch, rare_alerts
 from azur.session import Sighting
 from azur.state import read, stops
 import azur_workflow
@@ -491,10 +492,10 @@ class FarmTest(unittest.TestCase):
             patch.object(combat, "fighting", return_value=True),
             patch("azur.farm_tracking.farm_takeoff", side_effect=AssertionError),
         ):
-            self.assertTrue(
+            self.assertIs(
                 approach_tracked(
                     client, {"native_tracking": "浮蝶", "cave": False}, lambda f: False
-                )
+                ), NavigationResult.ENCOUNTER
             )
         client.backend.hold_keys.assert_not_called()
 
@@ -557,13 +558,13 @@ class FarmTest(unittest.TestCase):
                 side_effect=lambda *a: stages.append("mount") or True,
             ),
             patch(
-                "azur.quests.navigation.climb_for_quest",
+                "azur.farm_tracking.climb",
                 side_effect=lambda *a: stages.append("climb") or True,
             ),
             patch.object(
                 navigation,
                 "fly_to_marker",
-                side_effect=lambda *a: stages.append("fly") or True,
+                side_effect=lambda *a: stages.append("fly") or NavigationResult.ABOVE_TARGET,
             ),
             patch.object(
                 navigation,
@@ -572,12 +573,11 @@ class FarmTest(unittest.TestCase):
             ),
             patch("azur_cloud.output"),
         ):
-            self.assertTrue(
+            self.assertIs(
                 navigation.fly_over_blockage(
                     client,
                     atlas,
                     {"id": "p", "x": 21, "y": 11},
-                    lambda *_: ([21, 11], 15),
-                )
+                ), NavigationResult.ARRIVED
             )
         self.assertEqual(stages, ["mount", "climb", "fly", "land"])

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from enum import StrEnum
 import math
 import json
 import time
@@ -25,6 +26,17 @@ from azur_map import (
 )
 from project_paths import PROJECT, runtime_root
 from runner import atomic_json
+
+
+class NavigationResult(StrEnum):
+    MOVING = "moving"
+    ABOVE_TARGET = "above_target"
+    ARRIVED = "arrived"
+    ENCOUNTER = "encounter"
+    BLOCKED = "approach_stalled"
+    TARGET_LOST = "target_lost"
+    LANDING_UNCONFIRMED = "landing_unconfirmed"
+    SEARCHED = "searched"
 
 
 class WaypointUnavailable(RuntimeError):
@@ -573,7 +585,8 @@ def village_walk(start, goal):
 
 def approach(client, atlas, marker, on_arrival=None, hint=kibo_hint, survey_pass=False,
              follow_symbol=True, on_navigation_frame=None, position_radius_px=None,
-             plan_guarded_route=None, segment_guard=None, ground_only=False, field_observer=None, ground_fix=None):
+             plan_guarded_route=None, segment_guard=None, ground_only=False, field_observer=None, ground_fix=None,
+             encounter_visible=None):
     from azp import minimap
     import numpy as np
 
@@ -599,6 +612,13 @@ def approach(client, atlas, marker, on_arrival=None, hint=kibo_hint, survey_pass
     drift_recoveries = 0
     detours = []
     loc, inliers = (ground_fix or position)(client, atlas)
+    encounter = False
+
+    def stop_at_encounter(image):
+        nonlocal encounter
+        encounter = encounter_visible(image, loc)
+        return encounter
+
     village = atlas.map["Id"] == "200000"
     via = []
     deferred_walk = False
@@ -672,7 +692,12 @@ def approach(client, atlas, marker, on_arrival=None, hint=kibo_hint, survey_pass
             on_arrival()
             on_arrival = None
             im = field(client)
-        im = stable_field(client, im, observe=field_observer) if field_observer else stable_field(client, im)
+        if encounter_visible:
+            im = stable_field(client, im, observe=field_observer, stop_when=stop_at_encounter)
+            if encounter:
+                return NavigationResult.ENCOUNTER
+        else:
+            im = stable_field(client, im, observe=field_observer) if field_observer else stable_field(client, im)
         if on_navigation_frame is not None:
             im = on_navigation_frame(im, atlas, loc)
         hud = observed_hud(im)
@@ -687,7 +712,7 @@ def approach(client, atlas, marker, on_arrival=None, hint=kibo_hint, survey_pass
         )
         if position_radius_px is not None:
             if not via and distance <= position_radius_px:
-                return "arrived"
+                return NavigationResult.ARRIVED
         elif not via and distance <= 25 and hint(im):
             return "hint"
         if position_radius_px is None and not via and distance < 10:
@@ -752,7 +777,7 @@ def approach(client, atlas, marker, on_arrival=None, hint=kibo_hint, survey_pass
                         })
                         via = detour_after_stall(client, atlas, loc, target, anchor, detours)
                         if not via:
-                            return "approach_stalled"
+                            return NavigationResult.BLOCKED
                         detours.append(loc)
                         previous = None
                         stall_climbs = stalls = 0

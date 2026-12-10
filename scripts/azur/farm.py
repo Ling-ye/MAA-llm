@@ -15,16 +15,18 @@ from azur_cloud import (
     world,
 )
 from azur_map import Atlas, NAV
-from azur_navigation import WaypointUnavailable, approach, map_fit, position, travel
+from azur_navigation import NavigationResult, WaypointUnavailable, approach, map_fit, position, travel
 from runner import atomic_json
 from .farm_combat import (
     BossEncounter,
+    fighting,
     engage,
     inspect_scene,
     ordinary,
     prepare_field,
     scan_site,
 )
+from .flight import flight_mode, land_on_foot
 from .state import read, timestamp
 from .farm_map import ground_detour
 from .farm_vision import save_learned
@@ -214,48 +216,51 @@ def visit(client, atlas, site, progress, retry):
     transit_kills = []
     try:
 
-        def guard(frame):
-            from .farm_combat import fighting
+        from .farm_tracking import land_for_farm
 
-            if not fighting(frame):
-                return
-            boss, targets, _, _ = inspect_scene(frame)
+        def eligible_on_route(frame, *, coordinate=False):
+            boss, targets, _, _ = inspect_scene(frame, quick=True)
             if boss:
                 raise BossEncounter()
+            for target in targets:
+                if not ordinary(target, site):
+                    return None
+                if coordinate:
+                    bounds = site["boss_levels"].get(target.name)
+                    if bounds and (target.level is None or bounds[0] <= target.level <= bounds[1]):
+                        return None
+            return targets
 
-            def ordinary_in_transit(t):
-                boss_level = site["boss_levels"].get(t.name)
-                if boss_level and (
-                    t.level is None or boss_level[0] <= t.level <= boss_level[1]
-                ):
-                    return False
-                return ordinary(t, site)
+        def coordinate_encounter(frame, loc):
+            client.watch.fix(atlas, loc)
+            return fighting(frame) or (
+                math.dist(loc, xy(site)) <= 100
+                and not observed_hud(frame)["is_flying"]
+                and bool(eligible_on_route(frame, coordinate=True))
+            )
 
-            eligible = [t for t in targets if ordinary_in_transit(t)]
-            if eligible:
-                target = min(eligible, key=lambda t: abs(t.x - 960))
-                defeated = engage(client, target, site, frame)
-                if not defeated:
-                    raise ScreenTimeout("Incidental farm target lost during approach")
-                transit_kills.append(defeated)
-                progress(transit_kills.copy())
-
-        def update_fix(frame, current_atlas, loc):
-            client.watch.fix(current_atlas, loc)
-            # A roaming colony can be in reach before the registered map pin.
-            if math.dist(loc, xy(site)) <= 100 and not observed_hud(frame)["is_flying"]:
-                boss, seen, _, _ = inspect_scene(frame, quick=True)
-                if boss:
-                    raise BossEncounter()
-                eligible = [t for t in seen if ordinary(t, site)]
-                if eligible and all(ordinary(t, site) for t in seen):
-                    target = min(eligible, key=lambda t: abs(t.x - 960))
-                    result = engage(client, target, site, frame)
-                    if result:
-                        transit_kills.append(result)
-                        progress(transit_kills.copy())
-                    return client.frame()
-            return frame
+        def handle_encounter(*, coordinate=False):
+            frame = client.frame()
+            if flight_mode(frame) != "on_foot":
+                if not land_for_farm(client, site.get("native_tracking")):
+                    return "landing_unconfirmed"
+                frame = client.frame()
+            targets = eligible_on_route(frame, coordinate=coordinate)
+            if targets is None:
+                return "encounter_unconfirmed"
+            if targets:
+                target = min(targets, key=lambda t: abs(t.x - 960))
+            else:
+                prior = getattr(client, "farm_enemy", None)
+                if not fighting(frame) or not prior or prior[0] != site["id"] or time.monotonic() - prior[2] >= 45:
+                    return "encounter_unconfirmed"
+                target = prior[1]
+            kill = engage(client, target, site, frame)
+            if not kill:
+                return "defeat_unconfirmed"
+            transit_kills.append(kill)
+            progress(transit_kills.copy())
+            return None
 
         flight_attempts = set()
 
@@ -264,32 +269,33 @@ def visit(client, atlas, site, progress, retry):
 
             goal = (waypoint["x"], waypoint["y"])
             if goal in flight_attempts:
-                return False
+                return NavigationResult.BLOCKED
             flight_attempts.add(goal)
-            return fly_over_blockage(client, atlas, waypoint, farm_position)
+            return fly_over_blockage(client, atlas, waypoint)
 
         hud_arrival = False
         if site.get("native_tracking") and not destination:
-            from .farm_tracking import approach_tracked
-
-            def fight_along_guide(frame):
-                boss, seen, _, _ = inspect_scene(frame, quick=True)
-                if boss:
-                    raise BossEncounter()
-                eligible = [t for t in seen if ordinary(t, site)]
-                if eligible and all(ordinary(t, site) for t in seen):
-                    target = min(eligible, key=lambda t: abs(t.x - 960))
-                    result = engage(client, target, site, frame)
-                    if result:
-                        transit_kills.append(result)
-                        progress(transit_kills.copy())
-                        return True
-                return False
-
-            from .farm_tracking import leave_tracking
+            from .farm_tracking import approach_tracked, leave_tracking
 
             leave_tracking(client)
-            hud_arrival = approach_tracked(client, site, fight_along_guide, fly_blocked)
+            while True:
+                result = approach_tracked(client, site, eligible_on_route)
+                if result is NavigationResult.BLOCKED:
+                    result = fly_blocked(site)
+                if result is NavigationResult.LANDING_UNCONFIRMED:
+                    return {"status": "unresolved", "reason": result.value}
+                if result is NavigationResult.ENCOUNTER:
+                    reason = handle_encounter()
+                    if reason:
+                        return {"status": "unresolved", "reason": reason}
+                    continue
+                if result is NavigationResult.ABOVE_TARGET:
+                    if not land_for_farm(client, site["native_tracking"]):
+                        return {"status":"unresolved", "reason":"landing_unconfirmed"}
+                    hud_arrival = True
+                else:
+                    hud_arrival = result is NavigationResult.ARRIVED
+                break
         if not hud_arrival and loc is None:
             try:
                 loc, _ = farm_position(client, atlas)
@@ -320,25 +326,21 @@ def visit(client, atlas, site, progress, retry):
                     destination = ground_detour(landing["position"], site)
 
         for waypoint in [] if hud_arrival else [*destination, site]:
-            outcome = approach(
-                client,
-                atlas,
-                waypoint,
-                follow_symbol=False,
-                ground_only=True,
-                field_observer=guard,
-                on_navigation_frame=update_fix,
-                position_radius_px=12 if site["cave"] or waypoint is not site else 22,
-                ground_fix=farm_position,
-            )
-            if outcome == "approach_stalled" and fly_blocked(waypoint):
-                outcome = "arrived"
-            if outcome != "arrived":
-                return {
-                    "status": "unresolved",
-                    "reason": outcome,
-                    "waypoint": waypoint["id"],
-                }
+            while True:
+                outcome = approach(
+                    client, atlas, waypoint, follow_symbol=False, ground_only=True,
+                    encounter_visible=coordinate_encounter, ground_fix=farm_position,
+                    position_radius_px=12 if site["cave"] or waypoint is not site else 22,
+                )
+                if outcome == NavigationResult.BLOCKED:
+                    outcome = fly_blocked(waypoint)
+                if outcome != NavigationResult.ENCOUNTER:
+                    break
+                reason = handle_encounter(coordinate=True)
+                if reason:
+                    return {"status": "unresolved", "reason": reason, "waypoint": waypoint["id"]}
+            if outcome != NavigationResult.ARRIVED:
+                return {"status": "unresolved", "reason": outcome, "waypoint": waypoint["id"]}
             loc, _ = farm_position(client, atlas)
             if math.dist(loc, xy(waypoint)) > (
                 16 if site["cave"] or waypoint is not site else 26
@@ -346,10 +348,8 @@ def visit(client, atlas, site, progress, retry):
                 return {"status": "unresolved", "reason": "arrival_unverified"}
             client.watch.fix(atlas, loc)
         frame = field(client)
-        if observed_hud(frame)["is_flying"]:
-            from .farm_tracking import land_for_farm
-
-            if not land_for_farm(client):
+        if flight_mode(frame) != "on_foot":
+            if not land_on_foot(client):
                 return {"status": "unresolved", "reason": "ground_layer_unverified"}
         ref = client.watch.root / "state/azur/farm-layers" / (site["id"] + ".npz")
         result = scan_site(

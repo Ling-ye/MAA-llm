@@ -267,10 +267,12 @@ def world(image):
     return hud["in_world_hud"] and not hud["loading"] and not hud["confirm_dialog"]
 
 
-def stable_field(client, frame, *, observe=None):
+def stable_field(client, frame, *, observe=None, stop_when=None):
     def clear(image):
         if observe is not None:
             observe(image)
+        if stop_when and stop_when(image):
+            return True
         hud = observed_hud(image)
         return (
             hud["in_world_hud"]
