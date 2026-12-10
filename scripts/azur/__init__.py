@@ -17,6 +17,7 @@ def plan():
             "home_production": {"mill_priority":["派派粉","红茄酱","玉米粉","面粉"], "mill_total":400,
                                 "workshop_goods":"灵角摆饰", "workshop_total":400,
                                 "collection_scopes":["building","ranch","crop"]},
+            "farm": "explicit Sprout Valley butterfly/bat loop; close on the first special Kibo icon inside the minimap",
             "home_shop": "栗栗花小铺的所有可购种子，以可用家园硬币为限",
             "home_refill": "补入已有种子，将一星云棉、月麻、普通金麦排到播种队首",
             "home_food": {"recipe":"波波饼", "maximum_portions_per_game_day":200,

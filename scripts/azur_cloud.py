@@ -430,7 +430,17 @@ def field(client):
     frame = client.frame()
     if world(frame):
         return frame
-    open_map(client)
+    current = open_map(client)
+    if getattr(client, "farm_map_controls", False) is True:
+        from azur.farm_tracking import drawer
+        if drawer(current):
+            client.key("esc")
+            current=client.wait(lambda f:world(f) or (map_title(f) and drawer(f) is None),description="base adventure map")
+            if world(current):
+                return current
+        if any("世界地图" in r["text"] for r in words(current,(1650,940,1918,1067))):
+            client.click((1868,45))
+            return client.wait(world,description="world after verified map close button")
     client.key("m")
     return client.wait(world)
 

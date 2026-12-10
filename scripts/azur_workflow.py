@@ -119,7 +119,10 @@ def main(argv=None):
     world.add_argument("--limit", type=int, help="max new sites or rare waypoints for a single task and map")
     world.add_argument("--close-on-finish", action="store_true",
                        help="rare patrol: close on a normal finish; a sighting waits for screenshot delivery")
-    for command in (daily, world):
+    farm = sub.add_parser("farm", help="Sprout Valley ordinary butterflies and bats")
+    farm.add_argument("--under-exploration-pause", action="store_true", help="run only this farm while retaining the earlier exploration-only STOP")
+    farm.add_argument("--download-map", action="store_true", help="prepare public spawn data for offline use")
+    for command in (daily, world, farm):
         command.add_argument("--start", action="store_true", help="start or reuse CloudShell and enter the world")
         command.add_argument("--execute", action="store_true", help="allow the selected cloud stage to send input")
     args = parser.parse_args(argv)
@@ -153,6 +156,33 @@ def main(argv=None):
         guide_file(args.download)
         map_icon_file(args.download)
         return {**report, **prepare(args.download)}, 0
+    if args.action == "farm":
+        from azur.farm import MAP, RESPAWN_SECONDS, ordered, run
+        from azur.farm_map import load_sites
+        from azur.farm_combat import FAMILIES
+        if args.download_map and args.execute:
+            parser.error("Prepare the farm map separately from --execute")
+        root = runtime_root()
+        sites = load_sites(download=args.download_map)
+        if args.download_map:
+            from azur.farm_tracking import pet_file
+            for species in FAMILIES:
+                pet_file(species,True)
+        if not args.execute:
+            route = ordered(sites, (sites[0]["x"], sites[0]["y"]))
+            return {"mode":"preview", "map":MAP, "species":FAMILIES, "sites":len(route),
+                    "route":route, "tracking":"探索度 → 星结奇波 → 追踪", "wait_seconds":RESPAWN_SECONDS, "input_sent":False}, 0
+        from azur.session import connect
+        from azur.farm_watch import FarmSighting
+        from azur_cloud import InputPaused
+        try:
+            with connect(True, start=args.start, farm=True, farm_under_exploration_pause=args.under_exploration_pause) as client:
+                report = run(client, root, sites)
+                return report, 2
+        except FarmSighting as exc:
+            return {"status":"paused", "sighting":exc.event}, 3
+        except InputPaused as exc:
+            return {"status":"paused", "reason":exc.reason}, 3
     is_world = args.action == "world"
     stages = [args.stage] if args.stage else list(WORLD[:-1] if is_world else DAILY)
     maps = [args.map] if is_world and args.map else list(SCENES)

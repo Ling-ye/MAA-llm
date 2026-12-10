@@ -285,11 +285,11 @@ class SpecialIcon:
 class FlightIcons:
     """Use the field prompt anywhere, and the community special marker inside the minimap."""
 
-    def __init__(self):
+    def __init__(self, *, minimap_only=False):
         import numpy as np
         from PIL import Image
 
-        self.field = SpecialIcon(guide_file())
+        self.field = None if minimap_only else SpecialIcon(guide_file())
         self.map_templates = []
         with Image.open(map_icon_file()) as image:
             sprite = image.convert("RGBA")
@@ -302,7 +302,7 @@ class FlightIcons:
         import cv2
         import numpy as np
 
-        hit = self.field.find(rgb)
+        hit = self.field.find(rgb) if self.field is not None else None
         if hit is not None:
             return hit
         # Same HUD geometry as azur_navigation.minimap_position (1920 x 1080 reference).

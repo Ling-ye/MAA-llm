@@ -209,7 +209,16 @@ def finish_node_selection(client, atlas, node):
         # outlast the usual wait. Extend observation once, without another click.
         output({"teleport": node["Name"], "status": "waiting_for_landing"})
         client.wait(world, timeout=55, description=f"world after submitted teleport to {node['Name']}")
-    loc, _ = position(client, atlas)
+    loc=None
+    if getattr(client,"farm_map_controls",False) is True:
+        expected=(node["LandingX"],node["LandingY"])
+        first=minimap_position(atlas,client.frame(),near=expected)
+        if first is not None and math.dist(first[0],expected)<=node["ArrivalRadius"]:
+            second=minimap_position(atlas,client.frame(),near=expected)
+            if second is not None and math.dist(first[0],second[0])<12:
+                loc=second[0].tolist()
+    if loc is None:
+        loc, _ = position(client, atlas)
     if math.dist(loc, (node["LandingX"], node["LandingY"])) > node["ArrivalRadius"]:
         raise RuntimeError("Actual landing does not match the selected waypoint")
     return {"node": node["Name"], "position": loc}
@@ -246,6 +255,18 @@ def position(client, atlas):
             raise RuntimeError("Village player arrow and minimap location unreadable")
         point, inliers, _ = mini
         return point.tolist(), inliers
+    if marker is None and not centered(im) and getattr(client,"farm_map_controls",False) is True:
+        # Species tracking can keep the large map focused on the selected monster.
+        # The HUD minimap remains centered on the player at every zoom level.
+        if map_fit(atlas,im) is not None:
+            first=minimap_position(atlas,field(client),near=None)
+            if first is not None:
+                second=minimap_position(atlas,client.frame(),near=first[0])
+                if second is not None and math.dist(first[0],second[0])<12:
+                    open_map(client)
+                    return second[0].tolist(),second[1]
+            im=open_map(client)
+            marker=player_marker(im,NAV/"map-player-arrow.png")
     if marker is None and not centered(im):
         im = client.wait(centered, timeout=3, description="centered player arrow")
     px, py = marker if marker is not None else (cx, cy)
@@ -552,7 +573,7 @@ def village_walk(start, goal):
 
 def approach(client, atlas, marker, on_arrival=None, hint=kibo_hint, survey_pass=False,
              follow_symbol=True, on_navigation_frame=None, position_radius_px=None,
-             plan_guarded_route=None, segment_guard=None):
+             plan_guarded_route=None, segment_guard=None, ground_only=False, field_observer=None, ground_fix=None):
     from azp import minimap
     import numpy as np
 
@@ -577,7 +598,7 @@ def approach(client, atlas, marker, on_arrival=None, hint=kibo_hint, survey_pass
     best_distance = math.inf
     drift_recoveries = 0
     detours = []
-    loc, inliers = position(client, atlas)
+    loc, inliers = (ground_fix or position)(client, atlas)
     village = atlas.map["Id"] == "200000"
     via = []
     deferred_walk = False
@@ -600,7 +621,7 @@ def approach(client, atlas, marker, on_arrival=None, hint=kibo_hint, survey_pass
         via = terrain_waypoints(atlas, open_map(client), loc, anchor)
     im = field(client)
     if (
-        not village and plan_guarded_route is None
+        not ground_only and not village and plan_guarded_route is None
         and math.dist(target, loc) > 150
         and not observed_hud(im)["is_flying"]
     ):
@@ -651,7 +672,7 @@ def approach(client, atlas, marker, on_arrival=None, hint=kibo_hint, survey_pass
             on_arrival()
             on_arrival = None
             im = field(client)
-        im = stable_field(client, im)
+        im = stable_field(client, im, observe=field_observer) if field_observer else stable_field(client, im)
         if on_navigation_frame is not None:
             im = on_navigation_frame(im, atlas, loc)
         hud = observed_hud(im)
@@ -696,7 +717,7 @@ def approach(client, atlas, marker, on_arrival=None, hint=kibo_hint, survey_pass
                 # same approach cannot resolve a mount drifting during descent.
                 return "unstable_at_site"
             drift_recoveries += 1
-            loc, inliers = position(client, atlas)
+            loc, inliers = (ground_fix or position)(client, atlas)
             im = field(client)
             previous = mini = offset = None
             stalls = 0
@@ -723,7 +744,7 @@ def approach(client, atlas, marker, on_arrival=None, hint=kibo_hint, survey_pass
                             stalls = 0
                             im = client.frame()
                             continue
-                    if village or stall_climbs or not rise(client, im):
+                    if ground_only or village or stall_climbs or not rise(client, im):
                         output({
                             "candidate": marker["id"],
                             "blocked_at": [round(float(x), 1) for x in loc],
@@ -776,17 +797,17 @@ def approach(client, atlas, marker, on_arrival=None, hint=kibo_hint, survey_pass
         if not client.backend.hold_keys(keys, duration, gw=client.window):
             raise RuntimeError("Cloud movement not delivered")
         previous = loc
-        time.sleep(0.65)
+        time.sleep(0.28 if ground_fix is not None else 0.65)
         im = client.frame()
         mini = (
             minimap_position(atlas, im, loc)
-            if not precision and offset is not None and world(im)
+            if (not precision or ground_fix is not None) and offset is not None and world(im)
             else None
         )
         if mini is not None and math.dist(previous, mini[0] + offset) < 135:
             loc, inliers = (mini[0] + offset).tolist(), mini[1]
         else:
-            loc, inliers = position(client, atlas)
+            loc, inliers = (ground_fix or position)(client, atlas)
             im = field(client)
             mini = minimap_position(atlas, im, loc)
             offset = (

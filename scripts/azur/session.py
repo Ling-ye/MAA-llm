@@ -172,6 +172,8 @@ class Session(Cloud):
             self.check()
             if self.watch and msg in (WM_KEYDOWN, WM_LBUTTONDOWN, WM_RBUTTONDOWN):
                 im = self.frame()
+                if getattr(self, "verify_attack_frame", None):
+                    self.verify_attack_frame(im)
                 if (self.challenge_screen and msg == WM_KEYDOWN and value in (ord("E"), ord("R"), ord("F"))
                         and not self.challenge_screen(im)):
                     raise ChallengeScreenLost("Challenge bindings are no longer visible")
@@ -191,10 +193,13 @@ class Session(Cloud):
 
 @contextmanager
 def connect(world_task, *, start=False, allow_daily_under_exploration_pause=False,
-            verify_patrol_area=False, allow_quest_under_exploration_pause=False):
+            verify_patrol_area=False, allow_quest_under_exploration_pause=False, farm=False, farm_under_exploration_pause=False):
     scoped = allow_daily_under_exploration_pause or allow_quest_under_exploration_pause
     if world_task and scoped:
         raise ValueError("Only the daily and quest workflows can use an explicitly exploration-only pause")
+    if farm_under_exploration_pause and not (farm and world_task):
+        raise ValueError("Exploration-pause farm scope requires the farm workflow")
+    scoped = scoped or farm_under_exploration_pause
     root = runtime_root()
     if not os.environ.get("MAA_RUNTIME_ROOT"):
         raise ValueError("Set MAA_RUNTIME_ROOT to the shared game runtime before execution")
@@ -209,12 +214,16 @@ def connect(world_task, *, start=False, allow_daily_under_exploration_pause=Fals
         stack.callback(sys.path.remove, str(fork))
         from azp import cloud, coop
         from azur_flight_scan import FlightIcons
-        watch = Watch(root, FlightIcons()) if world_task else None
+        session_type, watch_type = Session, Watch
+        if farm:
+            from .farm_watch import FarmSession, FarmWatch
+            session_type, watch_type = FarmSession, FarmWatch
+        watch = watch_type(root, FlightIcons(minimap_only=farm)) if world_task else None
         if watch:
             watch.verify_patrol_area = verify_patrol_area
         stack.callback(cloud.set_active_cloud_backend, cloud.get_active_cloud_backend())
         monitor = stack.enter_context(coop.PhysicalInputMonitor())
-        client = Session(CloudWindowTakeover(monitor), watch, start=start,
+        client = session_type(CloudWindowTakeover(monitor), watch, start=start,
                          allow_daily_under_exploration_pause=scoped)
         if client.sightings is not None:
             client.sightings.stage = "quest" if allow_quest_under_exploration_pause else "cloud"
@@ -224,6 +233,8 @@ def connect(world_task, *, start=False, allow_daily_under_exploration_pause=Fals
             _capture_fn=lambda window: client.frame())
         cloud.set_active_cloud_backend(client.backend)
         stack.callback(client.release)
+        if farm:
+            stack.enter_context(client.monitoring())
         if start:
             entrance(client)
         yield client

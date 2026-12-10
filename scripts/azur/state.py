@@ -64,7 +64,7 @@ def status(root, now=None):
         "stopped": any(p.exists() for p in stops(root)),
         "game_stop": stops(root)[1].exists(), "daily": read(directory / f"daily-{day}.json", {}),
         "latest_sighting": read(directory / "latest-sighting.json", None),
-        "rare_routes": patrol_status(root),
+        "rare_routes": patrol_status(root), "farm": read(directory / "farm.json", None),
         "world_sites": {s: sum(r["status"] == s for r in sites.values())
                         for s in sorted({r["status"] for r in sites.values()})},
         "unresolved_sites": [k for k, r in sites.items() if r["status"] in ("pending", "unknown")],

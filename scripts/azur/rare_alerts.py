@@ -69,15 +69,17 @@ def _ready(root, row):
             and sha256(path.read_bytes()).hexdigest() == row.get("image_sha256"))
 
 
-def record(root, frame, hit, *, stage, now=None):
+def record(root, frame, hit, *, stage, now=None, event_id=None):
     """Queue one privacy-masked image per new highlight; candidates are never automatic facts."""
+    if event_id is not None and not re.fullmatch(r"[0-9a-f]{32}", event_id):
+        raise ValueError("Expected a sighting receipt ID")
     bbox = _box(hit, frame.size)
     if bbox is None:
         return None
     now = now or _time()
     digest = sha256(frame.convert("RGB").tobytes()).hexdigest()
     with exclusive_lock(root / ALERTS / "write.lock"):
-        for prev in _rows(root):
+        for prev in (() if event_id else _rows(root)):
             if prev.get("source") != hit["source"] or prev.get("frame_size") != list(frame.size):
                 continue
             age = now - datetime.fromisoformat(prev["time"])
@@ -88,7 +90,7 @@ def record(root, frame, hit, *, stage, now=None):
                 # If the artifact was lost, preserve the previous receipt and let fresh evidence through.
                 if _ready(root, prev):
                     return None
-        event = {"id": uuid4().hex, "status": "candidate", "time": now.isoformat(),
+        event = {"id": event_id or uuid4().hex, "status": "candidate", "time": now.isoformat(),
                  "stage": stage, "source": hit["source"], "bbox": list(bbox),
                  "frame_size": list(frame.size), "frame_sha256": digest, "score": hit.get("score")}
         path = _image(root, event)
@@ -161,7 +163,8 @@ def review(root, event_id, decision, label=None, message_id=None):
     with exclusive_lock(root / ALERTS / "write.lock"):
         row = read(path, {})
         expected = "confirmed" if decision == "delivered" else "candidate"
-        if row.get("id") != event_id or row.get("status") != expected or not _ready(root, row):
+        farm_delivery = decision == "delivered" and row.get("stage") == "farm" and row.get("status") == "candidate"
+        if row.get("id") != event_id or (row.get("status") != expected and not farm_delivery) or not _ready(root, row):
             raise ValueError("Wrong alert state or missing/changed marked image")
         if decision == "confirmed" and not (label and label.strip()):
             raise ValueError("Label the visually confirmed evidence")

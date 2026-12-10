@@ -1,0 +1,547 @@
+"""Explicit Sprout Valley farm. One journal entry per site of the current spawn cycle."""
+
+import math
+from io import BytesIO
+import time
+from datetime import datetime, timedelta
+from uuid import uuid4
+
+from azur_cloud import (
+    ScreenTimeout,
+    field,
+    observed_hud,
+    open_map,
+    open_map_from_combat,
+    world,
+)
+from azur_map import Atlas, NAV
+from azur_navigation import WaypointUnavailable, approach, map_fit, position, travel
+from runner import atomic_json
+from .farm_combat import (
+    BossEncounter,
+    engage,
+    inspect_scene,
+    ordinary,
+    prepare_field,
+    scan_site,
+)
+from .state import read, timestamp
+from .farm_map import ground_detour
+from .farm_vision import save_learned
+
+MAP = "100000"
+RESPAWN_SECONDS = 600
+COMPLETE = {"cleared", "observed_empty", "boss_skipped"}
+
+
+def xy(site):
+    return site["x"], site["y"]
+
+
+def ordered(sites, start):
+    remaining = list(sites)
+    route = []
+    while remaining:
+        site = min(remaining, key=lambda s: (math.dist(start, xy(s)), s["id"]))
+        route.append(site)
+        remaining.remove(site)
+        start = xy(site)
+    return route
+
+
+def retreat(client, atlas):
+    client.release()
+    if observed_hud(client.frame())["in_combat"]:
+        if not open_map_from_combat(client):
+            raise RuntimeError("Could not open the map to leave the farm encounter")
+    location, _ = position(client, atlas)
+    destination = travel(
+        client,
+        atlas,
+        location,
+        allowed_node=lambda n: (
+            "星脉节点" in n["Name"]
+            and math.dist(location, (n["LandingX"], n["LandingY"])) > 135
+        ),
+    )
+    client.watch.fix(atlas, destination["position"])
+    frame = field(client)
+    if observed_hud(frame)["in_combat"]:
+        raise RuntimeError("Farm retreat landing still in combat")
+    return {"status": "unresolved", "reason": "boss_encounter", "landing": destination}
+
+
+def layer_features(frame):
+    import cv2
+    import numpy as np
+
+    # Avoid the HUD and the player model. Store only background feature descriptors.
+    gray = np.asarray(frame.convert("L").resize((960, 540)))
+    mask = np.zeros_like(gray)
+    mask[115:360, 115:400] = 255
+    mask[115:360, 560:845] = 255
+    points, desc = cv2.ORB_create(nfeatures=450).detectAndCompute(gray, mask)
+    xy = np.asarray([p.pt for p in points], dtype=np.float32).reshape((-1, 2))
+    return xy, desc
+
+
+def same_layer(path, frame):
+    import cv2
+    import numpy as np
+
+    if not path.is_file():
+        return False
+    xy, desc = layer_features(frame)
+    if desc is None or len(desc) < 16:
+        return False
+    with np.load(path, allow_pickle=False) as ref:
+        pairs = cv2.BFMatcher(cv2.NORM_HAMMING).knnMatch(ref["desc"], desc, k=2)
+        good = [a for a, b in pairs if a.distance < 0.72 * b.distance]
+        if len(good) < 16:
+            return False
+        before = ref["xy"][[m.queryIdx for m in good]]
+        after = xy[[m.trainIdx for m in good]]
+    transform, inliers = cv2.estimateAffinePartial2D(
+        before, after, ransacReprojThreshold=4
+    )
+    if transform is None or inliers.sum() < 14:
+        return False
+    span = np.ptp(after[inliers.ravel().astype(bool)], axis=0)
+    return bool(span[0] > 140 and span[1] > 55)
+
+
+def remember_layer(path, frame):
+    import numpy as np
+
+    if path.is_file():
+        return
+    xy, desc = layer_features(frame)
+    if desc is not None and len(desc) >= 16:
+        buf = BytesIO()
+        np.savez_compressed(buf, xy=xy, desc=desc)
+        save_learned(path, buf.getvalue())
+
+
+def farm_position(client, atlas):
+    from azur_navigation import minimap_position
+
+    im = client.frame()
+    calibration = getattr(client, "farm_calibration", None)
+    if calibration and calibration["atlas"] is atlas and world(im):
+        near = (
+            client.watch.last_fix["atlas_xy"]
+            if client.watch.last_fix
+            else calibration["position"]
+        )
+        mini = minimap_position(atlas, im, near)
+        if mini is not None and mini[1] >= 12:
+            point = [float(x + y) for x, y in zip(mini[0], calibration["offset"])]
+            if math.dist(point, near) < 135:
+                return point, mini[1]
+    if world(im):
+        # A tracked map opens centered on the creature. Localize the player using
+        # two independently captured, registered minimaps before opening the large map.
+        first = minimap_position(atlas, im, None)
+        if first is not None and first[1] >= 12:
+            again = client.frame()
+            second = minimap_position(atlas, again, first[0]) if world(again) else None
+            if (
+                second is not None
+                and second[1] >= 12
+                and math.dist(first[0], second[0]) < 12
+            ):
+                point = list(map(float, second[0]))
+                client.farm_calibration = {
+                    "atlas": atlas,
+                    "position": point,
+                    "offset": [0.0, 0.0],
+                }
+                client.watch.fix(atlas, point)
+                return point, second[1]
+    point, quality = position(client, atlas)
+    im = field(client)
+    mini = minimap_position(atlas, im, point)
+    if mini is not None and mini[1] >= 12 and math.dist(mini[0], point) < 18:
+        client.farm_calibration = {
+            "atlas": atlas,
+            "position": point,
+            "offset": [float(x - y) for x, y in zip(point, mini[0])],
+        }
+    else:
+        client.farm_calibration = None
+    client.watch.fix(atlas, point)
+    return point, quality
+
+
+def shared_scan(site, loc, previous, now):
+    if (
+        not previous
+        or site["cave"]
+        or site["height"] is None
+        or now - previous["time"] >= 60
+    ):
+        return False
+    return (
+        abs(previous["height"] - site["height"]) <= 2
+        and math.dist(loc, previous["position"]) <= 12
+        and math.dist(xy(site), previous["position"]) <= 24
+    )
+
+
+def visit(client, atlas, site, progress, retry):
+    native = bool(site.get("native_tracking"))
+    loc = None
+    if not native:
+        loc, _ = farm_position(client, atlas)
+        client.watch.fix(atlas, loc)
+    previous = getattr(client, "farm_previous_scan", None)
+    if not native and shared_scan(site, loc, previous, time.monotonic()):
+        frame = client.frame()
+        boss, seen, uncertain, _ = inspect_scene(frame, quick=True)
+        if (
+            not boss
+            and not seen
+            and not uncertain
+            and not observed_hud(frame)["in_combat"]
+        ):
+            return {
+                "status": "observed_empty",
+                "kills": [],
+                "shared_scan": previous["id"],
+            }
+    client.farm_previous_scan = None
+    destination = site.get("via") or []
+    transit_kills = []
+    try:
+
+        def guard(frame):
+            from .farm_combat import fighting
+
+            if not fighting(frame):
+                return
+            boss, targets, _, _ = inspect_scene(frame)
+            if boss:
+                raise BossEncounter()
+
+            def ordinary_in_transit(t):
+                boss_level = site["boss_levels"].get(t.name)
+                if boss_level and (
+                    t.level is None or boss_level[0] <= t.level <= boss_level[1]
+                ):
+                    return False
+                return ordinary(t, site)
+
+            eligible = [t for t in targets if ordinary_in_transit(t)]
+            if eligible:
+                target = min(eligible, key=lambda t: abs(t.x - 960))
+                defeated = engage(client, target, site, frame)
+                if not defeated:
+                    raise ScreenTimeout("Incidental farm target lost during approach")
+                transit_kills.append(defeated)
+                progress(transit_kills.copy())
+
+        def update_fix(frame, current_atlas, loc):
+            client.watch.fix(current_atlas, loc)
+            # A roaming colony can be in reach before the registered map pin.
+            if math.dist(loc, xy(site)) <= 100 and not observed_hud(frame)["is_flying"]:
+                boss, seen, _, _ = inspect_scene(frame, quick=True)
+                if boss:
+                    raise BossEncounter()
+                eligible = [t for t in seen if ordinary(t, site)]
+                if eligible and all(ordinary(t, site) for t in seen):
+                    target = min(eligible, key=lambda t: abs(t.x - 960))
+                    result = engage(client, target, site, frame)
+                    if result:
+                        transit_kills.append(result)
+                        progress(transit_kills.copy())
+                    return client.frame()
+            return frame
+
+        flight_attempts = set()
+
+        def fly_blocked(waypoint):
+            from .farm_tracking import fly_over_blockage
+
+            goal = (waypoint["x"], waypoint["y"])
+            if goal in flight_attempts:
+                return False
+            flight_attempts.add(goal)
+            return fly_over_blockage(client, atlas, waypoint, farm_position)
+
+        hud_arrival = False
+        if site.get("native_tracking") and not destination:
+            from .farm_tracking import approach_tracked
+
+            def fight_along_guide(frame):
+                boss, seen, _, _ = inspect_scene(frame, quick=True)
+                if boss:
+                    raise BossEncounter()
+                eligible = [t for t in seen if ordinary(t, site)]
+                if eligible and all(ordinary(t, site) for t in seen):
+                    target = min(eligible, key=lambda t: abs(t.x - 960))
+                    result = engage(client, target, site, frame)
+                    if result:
+                        transit_kills.append(result)
+                        progress(transit_kills.copy())
+                        return True
+                return False
+
+            from .farm_tracking import leave_tracking
+
+            leave_tracking(client)
+            hud_arrival = approach_tracked(client, site, fight_along_guide, fly_blocked)
+        if not hud_arrival and loc is None:
+            try:
+                loc, _ = farm_position(client, atlas)
+            except ScreenTimeout as exc:
+                if "centered player arrow" not in str(exc):
+                    raise
+                # A verified teleport establishes an absolute starting point when
+                # the tracked marker holds the map camera away from the player.
+                landing=travel(client,atlas,xy(site))
+                loc=landing["position"]
+                if site["cave"] and not destination and site["height"] is not None:
+                    destination=ground_detour(loc,site)
+            client.watch.fix(atlas, loc)
+        if not hud_arrival:
+            distance = math.dist(loc, xy(site))
+            landings = [
+                (n["LandingX"], n["LandingY"])
+                for n in atlas.map["Teleports"]
+                if n["ArrivalMapId"] == atlas.map["Id"]
+            ]
+            closer = min((math.dist(p, xy(site)) for p in landings), default=distance)
+            if (closer + 120 < distance) or (retry and site["cave"]):
+                landing = travel(
+                    client, atlas, xy(destination[0]) if destination else xy(site)
+                )
+                client.watch.fix(atlas, landing["position"])
+                if site["cave"] and not destination and site["height"] is not None:
+                    destination = ground_detour(landing["position"], site)
+
+        for waypoint in [] if hud_arrival else [*destination, site]:
+            outcome = approach(
+                client,
+                atlas,
+                waypoint,
+                follow_symbol=False,
+                ground_only=True,
+                field_observer=guard,
+                on_navigation_frame=update_fix,
+                position_radius_px=12 if site["cave"] or waypoint is not site else 22,
+                ground_fix=farm_position,
+            )
+            if outcome == "approach_stalled" and fly_blocked(waypoint):
+                outcome = "arrived"
+            if outcome != "arrived":
+                return {
+                    "status": "unresolved",
+                    "reason": outcome,
+                    "waypoint": waypoint["id"],
+                }
+            loc, _ = farm_position(client, atlas)
+            if math.dist(loc, xy(waypoint)) > (
+                16 if site["cave"] or waypoint is not site else 26
+            ):
+                return {"status": "unresolved", "reason": "arrival_unverified"}
+            client.watch.fix(atlas, loc)
+        frame = field(client)
+        if observed_hud(frame)["is_flying"]:
+            from .farm_tracking import land_for_farm
+
+            if not land_for_farm(client):
+                return {"status": "unresolved", "reason": "ground_layer_unverified"}
+        ref = client.watch.root / "state/azur/farm-layers" / (site["id"] + ".npz")
+        result = scan_site(
+            client,
+            site,
+            progress=lambda kills: progress(transit_kills + kills),
+            known_view=(lambda im: same_layer(ref, im)) if site["cave"] else None,
+            remember_view=(lambda im: remember_layer(ref, im))
+            if site["cave"]
+            else None,
+        )
+        if (
+            result["status"] in ("observed_empty", "cleared")
+            and not site["cave"]
+            and site["height"] is not None
+        ):
+            end, _ = farm_position(client, atlas)
+            client.farm_previous_scan = {
+                "position": end,
+                "height": site["height"],
+                "id": site["id"],
+                "time": time.monotonic(),
+            }
+        result["kills"] = transit_kills + result["kills"]
+        return result
+    except BossEncounter:
+        return retreat(client, atlas)
+    except (ScreenTimeout, WaypointUnavailable) as exc:
+        return {"status": "unresolved", "reason": str(exc)}
+
+
+def new_round():
+    return {"id": uuid4().hex, "started": timestamp(), "phase": "sweep", "sites": {}}
+
+
+def sweep(state, route, inspect, save):
+    """Revisit missed sites after the sweep, never credit an interrupted attack."""
+    rows = state["sites"]
+    for pass_index in range(2):
+        for site in route:
+            key = site["id"]
+            old = rows.get(key, {})
+            if old.get("status") in COMPLETE:
+                continue
+            if pass_index and old.get("reason") in (
+                "defeat_unconfirmed",
+                "boss_encounter",
+            ):
+                continue
+            previous_kills = old.get("kills", [])
+            rows[key] = {"status": "visiting", "kills": previous_kills}
+            save()
+
+            def progress(kills):
+                rows[key]["kills"] = previous_kills + kills
+                save()
+
+            result = inspect(site, progress, bool(old))
+            if result.get("kills") is not None:
+                result["kills"] = previous_kills + result["kills"]
+            else:
+                result["kills"] = rows[key]["kills"]
+            if (
+                old.get("status") == "visiting"
+                or old.get("reason") == "defeat_unconfirmed"
+            ) and result["status"] == "observed_empty":
+                result.update(status="unresolved", reason="defeat_unconfirmed")
+            rows[key] = result
+            save()
+    return all(rows[s["id"]]["status"] in COMPLETE for s in route)
+
+
+def idle(client, seconds, *, clock=time.monotonic, sleep=time.sleep):
+    until = clock() + seconds
+    while True:
+        frame=client.frame()
+        if not world(frame):
+            from azur_cloud import CloudDisconnected, entrance, output
+            try:
+                client.wait(world,timeout=8,description="field HUD during respawn wait")
+            except CloudDisconnected:
+                output({"farm_idle":"official_1020","action":"reenter_same_session"})
+                entrance(client)
+                field(client)
+        remaining = until - clock()
+        if remaining <= 0:
+            return
+        sleep(min(0.75, remaining))
+
+
+def follow_native_sites(client, atlas, sites, state, save):
+    from .farm_tracking import activate, leave_tracking, tracked_site
+    from .farm_combat import FAMILIES
+    from azur_cloud import output
+
+    tracking = state.setdefault("tracking", {})
+    visited = state.setdefault("native_pass_sites", [])
+    new_sites = 0
+    rotation = [n for pair in zip(FAMILIES[4:], FAMILIES[:4]) for n in pair]
+    for name in rotation:
+        output({"farm_map_select": name})
+        result = activate(client, atlas, name)
+        tracking[name] = result
+        save()
+        site = tracked_site(result, sites)
+        if not site:
+            output({"farm_tracking": result})
+            continue
+        key = site["id"]
+        output({"farm_tracking": name, "site": key, "position": result["atlas_xy"]})
+        if key in visited:
+            tracking[name] = {
+                **result,
+                "status": "already_checked_this_round",
+                "site": key,
+            }
+            save()
+            continue
+        old = state["sites"].get(key, {})
+        prior = old.get("kills", [])
+        state["sites"][key] = {"status": "visiting", "kills": prior, "tracking": name}
+        save()
+
+        def record(kills):
+            state["sites"][key]["kills"] = prior + kills
+            save()
+
+        leave_tracking(client)
+        observed = visit(
+            client, atlas, site, record, old.get("reason") == "approach_stalled"
+        )
+        observed["kills"] = (
+            prior + observed["kills"]
+            if "kills" in observed
+            else state["sites"][key]["kills"]
+        )
+        if (
+            old.get("status") == "visiting" or old.get("reason") == "defeat_unconfirmed"
+        ) and observed["status"] == "observed_empty":
+            observed.update(status="unresolved", reason="defeat_unconfirmed")
+        state["sites"][key] = {**observed, "tracking": name}
+        visited.append(key)
+        new_sites += 1
+        tracking[name] = {
+            **result,
+            "site": key,
+            "status": "covered" if observed["status"] in COMPLETE else "needs_recheck",
+        }
+        save()
+
+    return new_sites
+
+
+def run(client, root, sites):
+    path = root / "state/azur/farm.json"
+    atlas = Atlas(NAV, MAP)
+    initial_map = open_map(client)
+    initial_track = None
+    from .farm_tracking import drawer, activate
+
+    if not map_fit(atlas, initial_map):
+        landing = travel(client, atlas, xy(next(s for s in sites if s["species"])))
+        client.watch.fix(atlas, landing["position"])
+    elif hasattr(initial_map, "size") and isinstance(initial_map.size, tuple):
+        selected = drawer(initial_map)
+        if selected and selected[1] in ("取消追踪", "取消跟踪"):
+            initial_track = activate(client, atlas, selected[0])
+    startup = prepare_field(client, atlas)
+    state = read(path, None) or new_round()
+    if initial_track and initial_track.get("status") == "tracking":
+        state.setdefault("tracking", {})[initial_track["name"]] = initial_track
+    state["startup"] = startup
+
+    def save():
+        atomic_json(path, state)
+
+    while True:
+        if state["phase"] != "waiting":
+            if follow_native_sites(client, atlas, sites, state, save):
+                continue
+            state["wait_reason"] = "no_new_native_tracking_destination_in_pass"
+            state["phase"] = "waiting"
+            state["next_round_at"] = (
+                datetime.fromisoformat(timestamp()) + timedelta(seconds=RESPAWN_SECONDS)
+            ).isoformat()
+            save()
+        field(client)
+        remaining = (
+            datetime.fromisoformat(state["next_round_at"])
+            - datetime.fromisoformat(timestamp())
+        ).total_seconds()
+        idle(client, max(0, min(RESPAWN_SECONDS, remaining)))
+        atomic_json(root / "runs/azur/farm" / (state["id"] + ".json"), state)
+        state = new_round()
+        save()
