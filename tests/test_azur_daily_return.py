@@ -308,6 +308,8 @@ class DailyReturnTests(unittest.TestCase):
                 proof = root / "idle.png"
                 frame = Image.new("RGB", (16, 16))
                 frame.save(proof)
+                # This test needs an already-reviewed frame of known age on Windows.
+                stack.enter_context(patch("scheduled_cleanup.time.time", return_value=proof.stat().st_mtime + 1))
                 client = Mock()
                 client.window.pid = 45
                 client.frame.return_value = frame

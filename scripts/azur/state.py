@@ -92,12 +92,13 @@ class Journal:
         if self.rows.get(key, {}).get("status") in ("pending", "unknown"):
             raise RuntimeError(f"Unresolved submission: {key}; inspect {self.path.name}")
 
-    def submit(self, key, before, operation):
+    def submit(self, key, before, operation, *, intent=None):
         self.require_resolved(key)
         evidence = self.root / "evidence/azur" / uuid4().hex
         evidence.mkdir(parents=True)
         frame_file(before, evidence / "before.png")
-        pending = self.save(key, status="pending", evidence=str(evidence), time=timestamp())
+        pending = self.save(key, status="pending", evidence=str(evidence), time=timestamp(),
+                            **({"intent":intent} if intent is not None else {}))
         receipt = evidence / "receipt.json"
         atomic_json(receipt, {"task": key, **pending})
         # An exception or process exit leaves this receipt pending for review.

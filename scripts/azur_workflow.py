@@ -47,7 +47,8 @@ def run_daily(client, stages, *, startup=None, definitions=None, activity_only=F
         stage = capability.name
         pending = unresolved_daily(journal)
         recover_activity = stage in ACTIVITY_REWARDS and (activity_only or bool(pending))
-        if halted or (pending and not (
+        shop_after_refill = stage == "home-shop" and pending == {"home-refill-seeds"}
+        if halted or (pending and not (shop_after_refill or
                 recover_activity and pending <= SEPARATE_ACTIVITY_PENDING)):
             results[stage] = {
                 "status": "skipped",
@@ -55,6 +56,15 @@ def run_daily(client, stages, *, startup=None, definitions=None, activity_only=F
             }
             continue
         try:
+            if shop_after_refill:
+                from azur.daily_tasks import activity_recovery_surface
+                from azur.seeds import shop_open
+                def shop_surface(frame):
+                    return "shop" if shop_open(frame) else activity_recovery_surface(frame)
+                surface = shop_surface(client.frame())
+                if surface not in ("field", "shop") or shop_surface(client.frame()) != surface:
+                    results[stage] = {"status":"blocked","reason":"Seed purchase needs a stable field or seed shop outside the pending warehouse"}
+                    continue
             if recover_activity and not activity_recovery_ready(client):
                 halted = "Activity recovery needs a stable safe field or a verified activity tab; no input sent"
                 results[stage] = {"status": "blocked", "reason": halted}
@@ -106,6 +116,8 @@ def main(argv=None):
     recover_harvest = sub.add_parser("reconcile-building-harvest",help="offline: verify original pending harvest plus return frame")
     recover_harvest.add_argument("--after",type=Path,required=True)
     recover_harvest.add_argument("--execute",action="store_true",help="Record audit only; no game input")
+    recover_shop = sub.add_parser("reconcile-seed-shelf",help="offline: recheck the original full shelf scan")
+    recover_shop.add_argument("--execute",action="store_true",help="Store audited coverage only; no game input")
     assets = sub.add_parser("prepare", help="verify external assets")
     assets.add_argument("--download", action="store_true")
     daily = sub.add_parser("daily")
@@ -138,6 +150,17 @@ def main(argv=None):
     if args.action == "record-home-queue":
         from azur.home_production import record_home_queue
         return record_home_queue(runtime_root(),args.stage,args.before,args.after,args.execute),0
+    if args.action == "reconcile-seed-shelf":
+        import os
+        from runner import exclusive_lock
+        from azur.seeds import reconcile_shelf
+        fork=Path(os.environ.get("AZP_ROOT",""))
+        if not fork.is_absolute() or not (fork/"azp/ocr_engine.py").is_file():
+            raise ValueError("Set AZP_ROOT to the installed OCR provider")
+        sys.path.insert(0,str(fork))
+        root=runtime_root()
+        with exclusive_lock(root/"state/azur-kibo.lock"):
+            return reconcile_shelf(Journal("daily-"+game_day(),root),execute=args.execute),0
     if args.action == "reconcile-building-harvest":
         from azur.home_production import reconcile_building_harvest
         return reconcile_building_harvest(runtime_root(),args.after,args.execute),0
