@@ -48,7 +48,8 @@ def run_daily(client, stages, *, startup=None, definitions=None, activity_only=F
         pending = unresolved_daily(journal)
         recover_activity = stage in ACTIVITY_REWARDS and (activity_only or bool(pending))
         shop_after_refill = stage == "home-shop" and pending == {"home-refill-seeds"}
-        if halted or (pending and not (shop_after_refill or
+        workshop_after_refill = stage == "home-workshop" and pending == {"home-refill-seeds"}
+        if halted or (pending and not (shop_after_refill or workshop_after_refill or
                 recover_activity and pending <= SEPARATE_ACTIVITY_PENDING)):
             results[stage] = {
                 "status": "skipped",
@@ -56,6 +57,11 @@ def run_daily(client, stages, *, startup=None, definitions=None, activity_only=F
             }
             continue
         try:
+            if workshop_after_refill:
+                from azur.daily_tasks import activity_recovery_surface
+                if not all(activity_recovery_surface(client.frame()) == "field" for _ in range(2)):
+                    results[stage] = {"status":"blocked","reason":"Workshop needs a stable field outside the seed warehouse"}
+                    continue
             if shop_after_refill:
                 from azur.daily_tasks import activity_recovery_surface
                 from azur.seeds import shop_open
@@ -122,6 +128,8 @@ def main(argv=None):
     assets.add_argument("--download", action="store_true")
     daily = sub.add_parser("daily")
     daily.add_argument("--stage", choices=DAILY, action="append", help="select daily stages in order; repeat to compose")
+    daily.add_argument("--finish-activity", action="store_true",
+                       help="recheck daily and weekly rewards after selected home stages")
     daily.add_argument("--activity-only-recovery", action="store_true",
                        help="only check and claim daily/weekly activity in an existing safe game view")
     daily.add_argument("--close-on-finish", action="store_true",
@@ -146,7 +154,10 @@ def main(argv=None):
     if args.action == "plan":
         return plan(), 0
     if args.action == "status":
-        return status(runtime_root()), 0
+        from azur.activity_status import activity_checks
+        result = status(runtime_root())
+        result["activity_checks"] = activity_checks(result["daily"])
+        return result, 0
     if args.action == "record-home-queue":
         from azur.home_production import record_home_queue
         return record_home_queue(runtime_root(),args.stage,args.before,args.after,args.execute),0
@@ -217,9 +228,17 @@ def main(argv=None):
         stages = [args.stage] if args.stage else list(WORLD[:-1])
     else:
         from azur.daily_return import STAGE as FINAL_RETURN
-        if args.activity_only_recovery and (args.stage or args.start or args.close_on_finish):
+        if args.activity_only_recovery and (args.stage or args.start or args.close_on_finish or args.finish_activity):
             parser.error("Activity recovery uses the existing window only; no --stage, --start or --close-on-finish")
         stages = list(ACTIVITY_REWARDS) if args.activity_only_recovery else (args.stage or list(definitions))
+        if args.finish_activity:
+            if not args.stage or not any(name.startswith("home-") or name == "harvest" for name in stages):
+                parser.error("--finish-activity needs an explicit home stage")
+            if FINAL_RETURN in stages and stages[-1] != FINAL_RETURN:
+                parser.error("Return and close must follow the reward checks")
+            stages = [s for s in stages if s not in ACTIVITY_REWARDS and s != FINAL_RETURN] + list(ACTIVITY_REWARDS)
+            if FINAL_RETURN in args.stage:
+                stages.append(FINAL_RETURN)
         if args.close_on_finish and stages[-1] != FINAL_RETURN:
             parser.error("Daily --close-on-finish requires return-morphole as the final stage")
     maps = [args.map] if is_world and args.map else list(SCENES)
@@ -275,7 +294,7 @@ def main(argv=None):
                         closing = close_bound_window(runtime_root() / "state/azur/last-daily-idle-close.json", client)
                     else:
                         closing = {"status": "kept_open", "reason": "daily_return_unverified"}
-        ok = all(r["status"] in ("verified", "nothing_available", "scanned", "route_traversed", "skipped_busy")
+        ok = all(r["status"] in ("verified", "queued", "nothing_available", "scanned", "route_traversed", "skipped_busy")
                  for r in results.values())
         ok = ok and (closing is None or closing["status"] == "closed")
         report = {"status": "finished" if ok else "partial", "stages": results}

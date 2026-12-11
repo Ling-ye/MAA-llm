@@ -112,7 +112,7 @@ class ActivityLateReceiptTest(unittest.TestCase):
         client = Mock()
         journal = Mock()
         journal.submit.side_effect = lambda key, frame, operation: operation()[0]
-        frames = iter(["before", "transient", "popup", "settled"])
+        frames = iter(["before", "transient", "popup", "settled", "settled"])
 
         def wait(predicate, **_):
             for frame in frames:

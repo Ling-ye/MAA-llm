@@ -121,5 +121,17 @@ def point(frame, group, key, roi=None):
         x, y, w, h = (search[k] for k in ("X", "Y", "Width", "Height"))
         box = (x, y, x+w, y+h)
         threshold = row["Threshold"]
-    hits = match_template(frame, str(path), roi=roi or box, threshold=threshold, max_results=2)
+    template = str(path)
+    if group != "ok-ap" and row.get("Channel") == "RedMinusBlue":
+        from PIL import Image, ImageChops
+        import numpy as np
+        # The weekly open-chest artwork separates from the tinted panel in
+        # this channel. Keep the threshold from the same template manifest.
+        def channel(image):
+            rgb = image.convert("RGB")
+            return ImageChops.subtract(rgb.getchannel("R"), rgb.getchannel("B")).convert("RGB")
+        with Image.open(path) as source:
+            template = np.asarray(channel(source))
+        frame = channel(frame)
+    hits = match_template(frame, template, roi=roi or box, threshold=threshold, max_results=2)
     return (hits[0]["x"], hits[0]["y"]) if len(hits) == 1 else None

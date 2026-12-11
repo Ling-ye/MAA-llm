@@ -27,7 +27,7 @@ MANUAL_CHECKLIST = {
                  "通过 MaaEnd 分别核查两区尾款、五仓转交、两区回收、两处监测；最后执行 regional-audit。"),
     "azur": ("开场调用 azur_workflow.py daily --stage character-experience：严格 >200，结晶萃取最高档自动战斗，三倍仅领一次，报告基因突变。",
              "每天执行 home-shop，从栗栗花小铺首行扫到末页，按现有家园币买尽所有可购种子；逐项报告包数、到账粒数、总价及未购原因。",
-             "独立收齐生产建筑、奇波牧场、耕作小屋；调用 home-mill/home-workshop 共两条产线，排产不能算已产出。",
+             "独立核对三处家园收获和两条产线。补跑用 daily --stage home-workshop --stage home-shop --finish-activity；报告灵角摆饰当日排产数量、缺口及日周活跃五档。",
              "大地图找奇波蛋：手动巡查，独立记录已查区域、未覆盖区域和确认拾取数。",
              "按该批次的授权收尾。只关窗用 close-idle --game azur --window-only；含落点与难度的日常用 return-morphole 并验收后关窗。"),
 }
@@ -293,6 +293,19 @@ def facts(root, record, game, day, timestamp, max_attempts):
             stable["experience_evidence"] = sealed
         stable["experience_checklist"] = checklist(row)
         from azur.home_production import home_checklist, home_complete
+        from azur.activity_status import activity_checks
+        tracks = activity_checks(azul)
+        stable["activity_checks"] = tracks
+        day_track = tracks["daily-activity"]
+        if day_track["status"] == "needs_recheck":
+            stable["activity_rewards"] = {"status":"unknown","detail":"家园操作后尚未复核日活"}
+        elif day_track["status"] in {"partial","unresolved"} and stable_activity["status"] == "claimed_all":
+            stable["activity_rewards"] = {"status":"unknown","detail":"日活领取结果尚未逐档核清"}
+        elif day_track["status"] == "checked" and "locked" in day_track["tiers"].values():
+            stable["activity_rewards"] = {**stable_activity,"status":"not_claimed_all","detail":"当前可领已领，仍有锁定档位"}
+        if stable["status"] == "complete" and (any(t["status"]!="checked" for t in tracks.values())
+                                               or stable["activity_rewards"]["status"]!="claimed_all"):
+            stable["status"] = "partial"
         stable["home_checklist"] = home_checklist(azul)
         if stable["status"] == "complete" and (row.get("status") not in ("verified", "nothing_available")
                                                or not home_complete(azul)):
@@ -321,6 +334,10 @@ def report(label, evidence):
     experience = f'经验本：{xp["experience"]}\n基因突变：{xp["mutation"]}\n' if xp else ""
     home = evidence.get("home_checklist")
     homeline = f'家园：{"；".join(home.values())}\n' if home else ""
+    if "activity_checks" in evidence:
+        from azur.activity_status import track_line
+        tracks = evidence["activity_checks"]
+        homeline += track_line("日活", tracks["daily-activity"])+"\n"+track_line("周活", tracks["weekly-activity"])+"\n"
     regional = ""
     if "regional_checks" in evidence:
         from endfield_cloud_regions import checklist_lines

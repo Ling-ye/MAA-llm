@@ -92,6 +92,15 @@ class Journal:
         if self.rows.get(key, {}).get("status") in ("pending", "unknown"):
             raise RuntimeError(f"Unresolved submission: {key}; inspect {self.path.name}")
 
+    def observe(self, key, frame, **fields):
+        """A no-input page review cannot leave a pending game submission."""
+        self.require_resolved(key)
+        evidence = self.root / "evidence/azur" / uuid4().hex
+        frame_file(frame, evidence / "after.png")
+        result = {**fields, "time":timestamp(), "evidence":str(evidence)}
+        atomic_json(evidence/"receipt.json", {"task":key, **result})
+        return self.save(key, **result)
+
     def submit(self, key, before, operation, *, intent=None):
         self.require_resolved(key)
         evidence = self.root / "evidence/azur" / uuid4().hex

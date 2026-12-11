@@ -448,7 +448,7 @@ def activity_recovery_surface(frame):
     """Read-only positive evidence before independent reward navigation."""
     hud = observed_hud(frame)
     if (any(hud.get(key) for key in ("loading", "confirm_dialog", "in_combat",
-                                      "hazard_vignette", "is_flying"))
+                                      "hazard_vignette"))
             or close_receipt_point(frame)):
         return None
     if point(frame, "activity", "close"):
@@ -460,6 +460,12 @@ def activity_recovery_surface(frame):
     # Do not use that background as navigation proof after a pending refill.
     from .home_crops import panel, warehouse
     if not (warehouse(frame) or panel(frame)) and daily_field(frame):
+        if hud.get("is_flying"):
+            controls = {row["text"].strip() for row in words(frame,(1570,580,1905,855))
+                        if row.get("score",0) >= .8}
+            if hud.get("in_world_hud") and {"提升高度","降低高度","退出骑乘"} <= controls:
+                return "mounted_field"  # F5 is available here; this does not authorize movement.
+            return None
         return "field"
     return None
 
@@ -490,18 +496,53 @@ def activity(client, journal, key):
     # is not a ready page and must never become the terminal journal frame.
     frame = client.wait(settled_view, timeout=15, description=f"{period} activity content")
 
+    def outcome(im, unknown, claimed):
+        chests, chest_ready = activity_chest_review(im, period, layout)
+        cleared = len(chests)==5 and not chest_ready and "unknown" not in chests.values()
+        return {"status": "partial" if unknown or not cleared else "verified" if claimed else "nothing_available",
+                "claimed":claimed, "unread_slots":unknown, "activity_chests":chests,
+                "claimable_activity_chests_cleared":cleared,
+                "visible_claim_actions_remaining":None if unknown else 0}
+
+    def confirmed_end(im, claimed):
+        # Animations can briefly remove a red badge. Accept a terminal observation
+        # only on consecutive frames with the same five chest states and row readout.
+        previous = None
+        def stable(current):
+            nonlocal previous
+            surface = settled_view(current)
+            if not surface:
+                previous = None
+                return False
+            ready, unknown = surface
+            if ready:
+                return True
+            state = outcome(current, unknown, claimed)
+            same = state == previous
+            previous = state
+            return same
+        if stable(im):
+            return im
+        return client.wait(stable, timeout=12, description=f"stable {period} activity readout")
+
+    if not view(frame)[0]:
+        frame = confirmed_end(frame, [])
+        ready, unknown = view(frame)
+        if not ready:
+            result = journal.observe(key, frame, **outcome(frame, unknown, []))
+            exit_to_field(client)
+            return result
+
     def claim():
         nonlocal frame
         claimed = []
         while True:
             ready, unknown = view(frame)
             if not ready:
-                chests, chest_ready = activity_chest_review(frame, period, layout)
-                cleared = len(chests)==5 and not chest_ready and "unknown" not in chests.values()
-                return {"status": "partial" if unknown or not cleared else "verified" if claimed else "nothing_available",
-                        "claimed": claimed, "unread_slots": unknown,
-                        "activity_chests": chests, "claimable_activity_chests_cleared": cleared,
-                        "visible_claim_actions_remaining": None if unknown else 0}, frame
+                frame = confirmed_end(frame, claimed)
+                ready, unknown = view(frame)
+                if not ready:
+                    return outcome(frame, unknown, claimed), frame
             # A claimed row can be re-sorted. Resolve the last visible claim
             # first so a different claim cannot slide into the same row index.
             rows = [slot for slot in ready if slot.startswith("row-")]

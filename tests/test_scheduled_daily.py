@@ -129,7 +129,9 @@ class ScheduledDailyTests(unittest.TestCase):
         os.utime(original,(NOW.timestamp(),NOW.timestamp()))
         state = self.root / "state/azur" / f"daily-{DAY}.json"
         state.parent.mkdir(parents=True)
-        state.write_text(json.dumps({"character-experience":row,
+        track = {"status":"nothing_available","time":NOW.isoformat(),"claimable_activity_chests_cleared":True,
+                 "visible_claim_actions_remaining":0,"activity_chests":{f"chest-{i}":"claimed" for i in range(5)}}
+        state.write_text(json.dumps({"character-experience":row,"daily-activity":track,"weekly-activity":track,
             "harvest":{"scopes":{"building":{"status":"collected"},"ranch":{"status":"collected"}}},
             "home-crop-harvest":{"status":"nothing_available"},
             "home-mill":{"status":"verified","recipe":"派派粉","quantity":400},
