@@ -14,7 +14,7 @@ import azur_workflow
 class WorkshopResumeTests(unittest.TestCase):
     def test_stock_and_two_free_slots_start_partial_then_resume_exact_remainder(self):
         plan = hp.Production(hp.WORKSHOP, "工作室", (hp.PRODUCT,), 400)
-        slots = {0:(5,80),1:None,2:(0,60),3:None}
+        slots = {0:(500,500),1:None,2:(0,60),3:None}
         stock, amount = 875, 1
         submitted = []
 
@@ -58,7 +58,7 @@ class WorkshopResumeTests(unittest.TestCase):
             first = run()
             self.assertEqual((first["status"],first["quantity"],first["remaining"]),("partial",175,225))
             self.assertEqual(submitted,[100,75])
-            self.assertEqual((slots[0], slots[2]),((5,80),(0,60)))
+            self.assertEqual((slots[0], slots[2]),((500,500),(0,60)))
             self.assertEqual(run()["quantity"],175)
             slots.update(dict.fromkeys(range(4)))
             self.assertEqual(run()["reason"],"material_limit")

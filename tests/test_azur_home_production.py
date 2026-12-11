@@ -39,13 +39,46 @@ class HomeProductionTests(unittest.TestCase):
         self.assertEqual(result["status"],"skipped_busy")
         self.assertEqual(result["quantity"],0)
 
-    def test_hidden_workshop_uses_two_neighbours_only(self):
+    def test_hidden_workshop_from_two_numbered_neighbours(self):
         anchors=[("NO.27",(954,835)),("NO.28",(1301,836))]
         with patch.object(hp,"rows",return_value=anchors):
             self.assertEqual(hp.occupied_workshop_tile("f",self.workshop),(320,893))
             self.assertIsNone(hp.occupied_workshop_tile("f",self.mill))
         with patch.object(hp,"rows",return_value=anchors[:1]):
             self.assertIsNone(hp.occupied_workshop_tile("f",self.workshop))
+
+    def test_hidden_workshop_from_textile_shop_and_four_aligned_badges(self):
+        caption = [("NO.27", (954.5, 433.5)), ("纺织铺", (937.5, 460))]
+        badges = [("待收取", (332, 611.5)), ("工作中", (680.5, 611.5)),
+                  ("空闲中", (1007, 611)), ("待收取", (1374, 611))]
+        with patch.object(hp, "rows", return_value=caption + badges):
+            self.assertEqual(hp.occupied_workshop_tile("page", self.workshop), (332, 498))
+        for unread in (caption + badges[1:], caption[:1] + badges, caption + badges + [badges[0]],
+                       caption + badges[:3] + [("空闲中", (1374, 640))],
+                       caption + badges[:3] + [("待收取", (1468, 611))]):
+            with self.subTest(unread=unread), patch.object(hp, "rows", return_value=unread):
+                self.assertIsNone(hp.occupied_workshop_tile("page", self.workshop))
+
+    def test_hidden_workshop_must_still_be_in_place_before_click(self):
+        client = Mock()
+        with (patch.object(hp, "confirmed_building", return_value=False),
+              patch.object(hp, "open_buildings", return_value="page"),
+              patch.object(hp, "visible_cards", return_value=[]),
+              patch.object(hp, "building_management", return_value=True),
+              patch.object(hp, "occupied_workshop_tile", side_effect=[(332, 498), (332, 530)])):
+            with self.assertRaisesRegex(RuntimeError, "position changed"):
+                hp.open_producer(client, self.workshop)
+        client.click.assert_not_called()
+
+    def test_mixed_finished_workshop_queue_preserves_large_foreign_order(self):
+        rows = [("94/94", (350, 595)), ("93/93", (350, 694)), ("500/500", (350, 793)),
+                ("空闲中", (350, 892))]
+        with patch.object(hp, "rows", return_value=rows):
+            self.assertEqual(hp.queue_layout("page"), {0:(94,94), 1:(93,93), 2:(500,500), 3:None})
+            self.assertIsNone(hp.observed_busy_slots("page"))
+        for bad in ("501/500", "0/0"):
+            with self.subTest(bad=bad), patch.object(hp, "rows", return_value=rows[:2]+[(bad,(350,793))]+rows[3:]):
+                self.assertIsNone(hp.queue_layout("page"))
 
     def test_policy_and_preview(self):
         self.assertEqual(self.mill.priority,("派派粉","红茄酱","玉米粉","面粉"))

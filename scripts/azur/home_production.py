@@ -99,25 +99,41 @@ def visible_cards(frame, names):
     return [xy for value,xy in rows(frame,BUILDINGS) if value in names]
 
 
-def occupied_workshop_tile(frame,plan):
-    """Find the hidden No.25 caption via two visible same-row neighbours."""
-    if plan.key!=WORKSHOP:
+def occupied_workshop_tile(frame, plan):
+    """Locate No.25 when the production overlay hides its caption."""
+    if plan.key != WORKSHOP:
         return None
-    slots={}
-    for name,xy in rows(frame,BUILDINGS):
-        m=re.fullmatch(r"NO[.]?(27|28)",name,re.I)
-        if m:
-            slots.setdefault(int(m[1]),[]).append(xy)
-    if any(len(slots.get(i,()))!=1 for i in (27,28)):
+    labels = rows(frame, BUILDINGS)
+    anchors = {}
+    for text, xy in labels:
+        match = re.fullmatch(r"NO[.]?(27|28)", text, re.I)
+        if match:
+            anchors.setdefault(int(match[1]), []).append(xy)
+    if len(anchors.get(27, [])) != 1:
         return None
-    (x,y),(right,other_y)=slots[27][0],slots[28][0]
-    spacing=right-x
-    if abs(y-other_y)>15 or not 325<=spacing<=375:
-        return None
-    point=(round(x-2*spacing+60),round(y+58))
-    if not (230<=point[0]<=435 and 195<=point[1]<=915):
-        return None
-    return point
+    x, y = anchors[27][0]
+    if 28 in anchors:
+        if len(anchors[28]) != 1:
+            return None
+        right, other_y = anchors[28][0]
+        spacing = right - x
+        if abs(y - other_y) > 15 or not 325 <= spacing <= 375:
+            return None
+        point = (round(x - 2 * spacing + 60), round(y + 58))
+    else:
+        # No.27 is the textile shop in column three. Its caption and the four
+        # status badges locate column one even when No.28 is also obscured.
+        if not any(text == "纺织铺" and abs(tx - x) < 55 and 0 < ty - y < 50
+                   for text, (tx, ty) in labels):
+            return None
+        badges = sorted((bx, by) for text, (bx, by) in labels
+                        if text in {"待收取", "工作中", "空闲中"} and 145 < by - y < 215)
+        if (len(badges) != 4 or abs(badges[2][0] - x) >= 90
+                or max(by for _, by in badges) - min(by for _, by in badges) > 15
+                or any(not 315 < right[0] - left[0] < 390 for left, right in zip(badges, badges[1:]))):
+            return None
+        point = (round(badges[0][0]), round(y + 65))
+    return point if 230 <= point[0] <= 435 and 195 <= point[1] <= 915 else None
 
 
 def open_producer(client, plan):
@@ -136,7 +152,11 @@ def open_producer(client, plan):
         if len(found)>1:
             raise RuntimeError("Several production buildings match; cannot choose one confidently")
         if (tile:=occupied_workshop_tile(frame,plan)):
-            client.click(tile)
+            fresh = client.frame()
+            current = occupied_workshop_tile(fresh, plan) if building_management(fresh) else None
+            if current is None or max(abs(a-b) for a,b in zip(tile, current)) > 8:
+                raise RuntimeError("Workshop card position changed before opening")
+            client.click(current)
             return client.wait(lambda im:confirmed_building(im,plan),timeout=12,
                                description="exact workshop title after opening its hidden-caption card")
 
@@ -392,8 +412,12 @@ def queue_layout(frame):
         count = re.fullmatch(r"(\d{1,3})/(\d{1,3})", text)
         if text == "空闲中":
             state = None
-        elif count and 0 <= int(count[1]) <= int(count[2]) <= MAX_NATIVE_BATCH and int(count[2]) > 0:
-            state = tuple(map(int,count.groups()))
+        elif count:
+            # Existing goods can exceed the batch limit for a new order.
+            done, total = map(int, count.groups())
+            if not 0 <= done <= total or total == 0:
+                return None
+            state = (done, total)
         else:
             continue
         if index in slots and slots[index] != state:
