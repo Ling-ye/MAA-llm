@@ -256,6 +256,19 @@ def cloud_windows_sessions():
     return active[0][0], caller, shell_pid
 
 
+def gf2_guest_windows_sessions():
+    """Only for the dedicated MuMu ADB route, never for PC input."""
+    from gf2_locked import guest_host_session, process_session
+    console, caller, shell = windows_sessions()
+    if caller == console:
+        return console, caller, shell
+    state = guest_host_session()
+    if (state == {"id": caller, "connection_state": 4, "state": "disconnected"}
+            and shell and process_session(shell) == caller and not active_wts_desktops()):
+        return caller, caller, shell
+    return console, caller, shell
+
+
 def windows_game_processes(session, shell_pid, *, cloud=False):
     ps = Path(os.environ["SystemRoot"])/"System32"/"WindowsPowerShell"/"v1.0"/"powershell.exe"
     owner_check = (
@@ -294,11 +307,11 @@ def observe_handoff(game, sessions=None, enumerate_processes=None,
                     probe_maaend=maaend_idle):
     """A wrong-session, changed-session, or failed observation cannot clear a launch."""
     if sessions is None:
-        sessions = cloud_windows_sessions if game == "endfield" else windows_sessions
+        sessions = cloud_windows_sessions if game == "endfield" else gf2_guest_windows_sessions
     if enumerate_processes is None:
         from functools import partial
-        enumerate_processes = partial(windows_game_processes, cloud=(game == "endfield"))
-    result = {"status":"unverified","scope":"verified-cloud-desktop" if game == "endfield" else "active-windows-console","enumeration_succeeded":False,
+        enumerate_processes = partial(windows_game_processes, cloud=True)
+    result = {"status":"unverified","scope":"verified-cloud-desktop" if game == "endfield" else "verified-mumu-desktop","enumeration_succeeded":False,
               "desktop_shell_visible":False}
     try:
         target, caller, shell_pid = sessions()

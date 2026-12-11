@@ -20,6 +20,8 @@ ark_operations_v2.py --status 只读。--resume <summary> 只接受当天绑定�
 python scripts/ark_operations_v2.py --resume scripts/runs/<本次运行>/summary.json --execute --home-reviewed --home-evidence scripts/evidence/<新鲜主页>.png
 ~~~
 
+独立阶段恢复须加原来的 `--stage`。新版 `--stage infrast` 以 [当前基建总览 probe](MAA-NATIVE-DAILY.md#明日方舟的实际入口) 替代上面的主页参数；旧首页版的未执行基建不由新版接续。若旧阶段在首页识别失败，保留失败账本，只能独立核对当前贸易站订单和资源，不伪装成一次新的全基建运行。
+
 submitting/running/unknown、完整流程已完成、计划目录已有执行产物、其他 accelerated attempt 都会阻止恢复。不能重跑旧 operations/accelerated，也不能再刷 TL-9 来弥补公招或基建未完成。
 
 成功恢复会将恢复前完整 summary 按哈希归档到 recovery_history，再记录当前尝试结果，保留旧错误而不让它冒充本次结果。

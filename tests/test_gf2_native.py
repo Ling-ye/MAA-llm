@@ -1,4 +1,5 @@
 import sys
+import json
 import tempfile
 import unittest
 from datetime import datetime, timezone
@@ -21,6 +22,22 @@ class GF2NativeRecognition(unittest.TestCase):
         self.assertEqual(self.classify("dispatch",d)["state"],"unknown")
         d.update({gf.DISPATCH_TIMER:[], "^派遣完成$":["派遣完成"]*5})
         self.assertEqual(self.classify("dispatch",d),{"state":"ready","completed":5})
+
+    def test_dispatch_no_click_requires_complete_chain_and_no_real_action(self):
+        def trace(message, **fields):
+            return f"[msg={message}] [details={json.dumps(dict(task_id=41, **fields))}]"
+        claim = gf.ROOT_NODES["dispatch"][1][0]
+        rows = [
+            trace("Tasker.Task.Starting"),
+            trace("Node.Action.Starting", name="DotGF2Scope0"),
+            trace("Node.Action.Succeeded", name="DotGF2Scope0", action_details={"action":"DoNothing"}),
+            trace("Node.Recognition.Failed", name=claim),
+            trace("Tasker.Task.Failed"),
+        ]
+        self.assertTrue(gf.dispatch_no_input_trace("\n".join(rows),41))
+        self.assertFalse(gf.dispatch_no_input_trace("\n".join(rows[:-1]),41))
+        rows.insert(-1,trace("Node.Action.Starting", name=claim))
+        self.assertFalse(gf.dispatch_no_input_trace("\n".join(rows),41))
 
     def test_daily_activity_score_does_not_prove_claim(self):
         d={k[1]:[value] for k,value in [(gf.ORDERS,"每日订单"),(gf.ORDERS_TITLE,"日活跃度报酬"),(gf.POINTS,"90/80")]}

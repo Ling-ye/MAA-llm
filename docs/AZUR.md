@@ -92,6 +92,10 @@ python scripts/azur_workflow.py world --map 101000 --stage rare --start --close-
 
 ## 暂停与恢复
 
+若唯一未决动作是种子仓库的「一键补种」(`home-refill-seeds`)，普通日常仍跳过其他执行项，但到最后可在连续两帧识别为安全野外／家园 HUD 或同一个活跃页时，单独检查并领取日、周活跃。不会重按补种、改写其回执或打开盲目的退出／确认操作。其他未决事务（包括领奖本身）、未识别弹窗、战斗、断线和 STOP 均不能跳过；家园仍停在种子仓库时，必须先由监督者核对画面并退到安全 HUD。
+
+单独补领用 `python scripts/azur_workflow.py daily --activity-only-recovery` 预览，加 `--execute` 后仅操作现有已登录的云窗口，固定按日活→周活，不执行其他日常、传送或关闭窗口。明确仅暂停探索的标记可沿用 `--while-exploration-paused`，不删除标记；全局或其他暂停仍停手。分两页复核各任务行与五档宝箱，不以活跃数值或命令退出码代替领取结果。
+
 `--start` 将启动或复用 CloudShell、进入大世界、检查编队及运行选定阶段串在同一把游戏锁下，需要安装带 `azp/cloud_session.py` 的云登录扩展。省略 `--execute` 仍只预览。启动和附加都尊重现有暂停；退出码 3 的回执会区分全局 `shared_STOP`、游戏专用 `azur_STOP`、人工接管 `operator_takeover` 与带独立回执的稀有命中。
 
 普通巡查帧只在内存中识别。带 `--close-on-finish` 的稀有巡查在正常跑完或达到指定航点数后关闭本次云窗口。仅当野外画面出现稀有提示时，模块保存当时的 `hit.png`，暂停并返回命中回执。界面无法确认时停手并记文字原因。操作者要求先发图再关闭时，先把回执 `screenshot` 指向的图片展示到当前会话，之后调用 `python scripts/azur_workflow.py close-after-share --id <本次命中ID> --execute`。此入口只请求关闭命中时绑定的云窗口，并保留暂停文件。图片未发送时保留现场。

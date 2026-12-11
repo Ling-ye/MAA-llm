@@ -14,6 +14,27 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 import mumu_guest as g
 
 
+
+class AnniversaryTitleTests(unittest.TestCase):
+    def test_foreground_survives_animation_but_not_translation_or_wrong_text(self):
+        w, h = 130, 51
+        mask = g.TITLE_ANNIVERSARY_MASK
+        pixels = {i for i in range(w*h) if mask >> i & 1}
+
+        def make(points, bg=65, fg=252):
+            return g.title_text(w, h, [fg if i in points else bg for i in range(w*h)])
+
+        original = make(pixels)
+        noise = {i for i in sorted(pixels)[10:25]}
+        varying = make(pixels - noise, bg=128)
+        self.assertTrue(g.same_control(g.TITLE_TEXT, original, varying))
+        self.assertFalse(g.reviewed_start_text(make({i + 1 for i in pixels})))
+        wrong = {i//w*w + (w-1-i%w) for i in pixels}
+        self.assertFalse(g.reviewed_start_text(make(wrong)))
+        with self.assertRaisesRegex(g.Blocked, "distinct bright"):
+            make(pixels, fg=180)
+
+
 def png(color):
     def chunk(tag, data):
         return struct.pack(">I", len(data)) + tag + data + struct.pack(">I", zlib.crc32(tag + data))

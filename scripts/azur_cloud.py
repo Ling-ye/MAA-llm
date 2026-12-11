@@ -343,19 +343,26 @@ def close_receipt_point(image):
     return close[0] if len(close) == 1 else None
 
 
-def entrance(client):
+def entrance(client, *, allow_home=False):
     from azp.cloud_session import _resume_screen
 
     sent = []
     last = None
     stable = 0
+    stable_scene = None
     deadline = time.monotonic() + 150
     while time.monotonic() < deadline:
         im = client.frame()
-        if world(im):
-            stable += 1
+        scene = "world" if world(im) else None
+        if scene is None and allow_home:
+            from azur.daily_tasks import activity_recovery_surface
+            if activity_recovery_surface(im) == "field":
+                scene = "home"
+        if scene is not None:
+            stable = stable + 1 if scene == stable_scene else 1
+            stable_scene = scene
             if stable >= 3:
-                return {"screen": "world", "actions": sent}
+                return {"screen": scene, "actions": sent}
             time.sleep(0.4)
             continue
         stable = 0

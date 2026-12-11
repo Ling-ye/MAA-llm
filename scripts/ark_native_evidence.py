@@ -111,6 +111,8 @@ def summarize(kind, path, proof, task):
                 if d.get("what")=="InfrastConfirmButton":state["staff_confirmation_callback"]=True
         return summary|{"facilities":[{"group":g,"index":i,**status} for (g,i),status in sorted(facilities.items())],
                         "drone_confirm_callbacks":counts["DroneConfirm"],"deliver_order_callbacks":counts["DeliverableOrder"],
+                        "drone_progress":"confirmation_callback_only" if counts["DroneConfirm"] else "no_confirmation_observed",
+                        "drone_spent_verified":False,
                         "remaining_drones":"not_exposed_by_maa","remaining_base_todos":"not_exposed_by_maa"}
     if kind=="Mall":
         states=[e["msg"] for e in rows if e["details"].get("subtask")=="CreditShoppingTask"]

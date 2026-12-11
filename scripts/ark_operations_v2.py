@@ -16,6 +16,7 @@ ROOT = runtime_root()
 REWARD_REVIEW_POLICY = 'daily-weekly-mail-v1'
 STAGES = {'recruit': 'Recruit', 'infrast': 'Infrast', 'mall': 'Mall', 'final-awards': 'Award'}
 FINAL_REWARD_SCREENS = ('daily', 'weekly', 'mail')
+INFRAST_ENTRY_POLICY = 'verified-mumu-overview-v1'
 
 
 def make_plan(c):
@@ -30,6 +31,9 @@ def make_plan(c):
  if type(clue_exchange) is not bool:raise ValueError('infrast.clue_exchange must be a boolean')
  tasks[1]['params'].update(drones='Money',replenish=False,
                            reception_clue_exchange=clue_exchange,reception_send_clue=False)
+ if c.get('infrast_entry_policy')==INFRAST_ENTRY_POLICY:
+  # v6.22's full clue inventory path can quick-send even with send_clue=false.
+  tasks[1]['params']['reception_clue_exchange']=False
 
  stage=c.get('operations_stage')
  if stage is not None and stage not in STAGES:raise ValueError('Unknown operations stage')
@@ -219,22 +223,84 @@ def execute_child(argv,log,timeout,on_pid):
 
 
 
-def run(config,execute=False,home_reviewed=False,resume=None,home_evidence=None,stage_name=None,*,native_home=False):
+def overview_markers(png):
+    """Two fixed UI foregrounds, independent of room-map pan and animation."""
+    from io import BytesIO
+    from PIL import Image
+    with Image.open(BytesIO(png)) as image:
+        frame = image.convert('RGB').resize((960,540),Image.Resampling.BOX)
+    label = list(frame.crop((23,78,106,104)).getdata())
+    switch = list(frame.crop((132,146,160,166)).getdata())
+    white = lambda crop: {i for i,c in enumerate(crop) if min(c)>=205 and max(c)-min(c)<=40}
+    title, off = white(label), white(switch)
+    blue = sum(r+35<g<=b and 55<=g<=190 for r,g,b in label)
+    dark = sum(max(c)<=115 for c in switch)
+    if not (120<=len(title)<=230 and blue>=1450 and 12<=len(off)<=48 and dark>=355):
+        raise RuntimeError('Expected base overview labels not visible (overview control and build mode OFF)')
+    return title, off
+
+
+def verify_infrast_overview(config, probe):
+    """Bind an operator-reviewed base overview to the currently focused MuMu guest."""
+    from mumu_guest import Guest, proof, utcnow
+    from supervised_evidence import contained
+
+    reviewed = proof(ROOT, probe, 'arknights', config, utcnow())
+    reviewed_raw = contained(ROOT, reviewed['frame']['path']).read_bytes()
+    if hashlib.sha256(reviewed_raw).hexdigest() != reviewed['frame']['sha256']:
+        raise RuntimeError('Reviewed base overview frame changed')
+    identity, fresh, observed, size = Guest(ROOT, 'arknights', config).capture()
+    if identity != reviewed['identity'] or list(size) != list(reviewed['frame']['raw_size']):
+        raise RuntimeError('Guest identity or resolution changed after base overview review')
+    old, new = overview_markers(reviewed_raw), overview_markers(fresh)
+    if any(len(a & b)*100 < threshold*len(a | b)
+           for a,b,threshold in zip(old,new,(82,90))):
+        raise RuntimeError('Base overview control changed; re-open and review the base overview')
+    return {'source':'reviewed_mumu_base_overview','guest_probe':str(probe),
+            'reviewed_sha256':reviewed['frame']['sha256'],'live_sha256':hashlib.sha256(fresh).hexdigest(),
+            'control_sha256':hashlib.sha256(repr([sorted(s) for s in new]).encode('ascii')).hexdigest(),
+            'observed_epoch':observed.timestamp()}, fresh
+
+
+def require_scoped_execution(stage_name, resume):
+    if stage_name is None and not resume:
+        raise RuntimeError('Execute standalone stages; Infrast now requires a verified base overview')
+
+
+def verify_infrast_dispatch(c, plan, start, probe):
+    if not any(t['type']=='Infrast' for t in plan[start:]):
+        return None
+    if not probe or c.get('infrast_entry_policy')!=INFRAST_ENTRY_POLICY:
+        raise RuntimeError('Legacy planned Infrast cannot resume through the misrecognized homepage path')
+    base.preflight(c,False)
+    return verify_infrast_overview(c,probe)
+
+
+def run(config,execute=False,home_reviewed=False,resume=None,home_evidence=None,stage_name=None,*,native_home=False,infrast_overview_probe=None):
 
  c=base.load_config(config)
  from ark_recruit_refill import read_policy
  c.update(reward_review_policy=REWARD_REVIEW_POLICY,operations_stage=stage_name,
           recruitment_policy=read_policy())
+ if stage_name=='infrast':
+  c['infrast_entry_policy']=INFRAST_ENTRY_POLICY
  plan=make_plan(c)
 
  if not execute:return {'mode':'plan_only','tasks':plan},0
 
- if native_home and (home_reviewed or home_evidence):raise RuntimeError('Choose native Home or manual evidence, not both')
- if not native_home and not home_reviewed:raise RuntimeError('Verify current Arknights home before --home-reviewed')
+ if (stage_name=='infrast') != bool(infrast_overview_probe):
+  raise RuntimeError('Infrast requires --infrast-overview-probe from its current reviewed base overview')
+ if infrast_overview_probe and (native_home or home_reviewed or home_evidence):
+  raise RuntimeError('Use the base overview proof alone for Infrast, not homepage proof')
+ if not infrast_overview_probe:
+  if native_home and (home_reviewed or home_evidence):raise RuntimeError('Choose native Home or manual evidence, not both')
+  if not native_home and not home_reviewed:raise RuntimeError('Verify current Arknights home before --home-reviewed')
+ require_scoped_execution(stage_name,resume)
 
  if c.get('ready') is not True:raise RuntimeError('Config not ready')
 
- proof=None if native_home else home_proof(home_evidence)
+ proof=None if native_home or infrast_overview_probe else home_proof(home_evidence)
+ overview_frame=None
 
  with base.exclusive_lock(ROOT/'state'/'pipeline.lock'):
 
@@ -243,15 +309,19 @@ def run(config,execute=False,home_reviewed=False,resume=None,home_evidence=None,
    if not resume:guard(stage_name)
    base.preflight(c,False)
    proof=check_native_home(c)
-  else:proof=home_proof(home_evidence)
+  elif not infrast_overview_probe:proof=home_proof(home_evidence)
 
   if resume:
 
    record,c,plan,start=resume_check(resume,stage=stage_name);folder=Path(resume).resolve().parent;cfg=folder/'config.json';ledger=ledger_path(stage_name)
 
   else:
-
    ledger=guard(stage_name);start=0
+
+  overview=verify_infrast_dispatch(c,plan,start,infrast_overview_probe)
+  if overview is not None:proof,overview_frame=overview
+
+  if not resume:
 
    folder=ROOT/'runs'/('ark-operations-v2-'+base.dt.datetime.now(base.TZ).strftime('%Y%m%d-%H%M%S')+'-'+uuid.uuid4().hex[:6]);folder.mkdir(parents=True)
 
@@ -277,19 +347,23 @@ def run(config,execute=False,home_reviewed=False,resume=None,home_evidence=None,
 
    base.atomic_json(folder/'summary.json',record);base.atomic_json(ledger,{'run_dir':str(folder),'status':record['status']})
 
-  record["home_review"]=proof;save();active=None
+  record["infrast_overview_review" if overview_frame is not None else "home_review"]=proof;save();active=None
 
   try:
 
-   if not native_home:base.preflight(c,False)
-   base.screenshot(c,folder/('resume-before.png' if resume else 'before.png'))
+   before=folder/('resume-before.png' if resume else 'before.png')
+   if overview_frame is not None:
+    before.write_bytes(overview_frame)
+   else:
+    if not native_home:base.preflight(c,False)
+    base.screenshot(c,before)
 
    for i in range(start,len(plan)):
 
     if i==start:
-     if native_home:
+     if native_home or overview_frame is not None:
       if not 0<=time.time()-proof["observed_epoch"]<=45:
-       raise RuntimeError("Native home verification expired before submission")
+       raise RuntimeError("Live entry verification expired before submission")
      else:home_proof(home_evidence)
 
     stop_check();task=plan[i];stage=folder/(str(i)+'-'+task['type']);active=record['tasks'][i]
@@ -488,6 +562,7 @@ def main():
  p=argparse.ArgumentParser();p.add_argument('--config',default=str(config_path('ark-operations-v2.json')));p.add_argument('--execute',action='store_true');p.add_argument('--home-reviewed',action='store_true');p.add_argument('--worker',action='store_true');p.add_argument('--taskfile');p.add_argument('--directory');p.add_argument('--verify-complete',action='store_true');p.add_argument('--status',action='store_true');p.add_argument('--summary');p.add_argument('--home-evidence');p.add_argument('--resume')
  p.add_argument('--stage',choices=STAGES)
  p.add_argument('--native-home',action='store_true',help='Verify a current logged-in homepage using native Maa Home template, no navigation')
+ p.add_argument('--infrast-overview-probe',help='Fresh MuMu probe of the operator-reviewed base overview (build mode OFF)')
  p.add_argument('--native-home-worker',action='store_true',help=argparse.SUPPRESS)
  p.add_argument('--native-report',action='store_true',help='Read verified native callbacks; no game input or recognition run')
  p.add_argument('--record-final-review',action='store_true',help='Operator attests daily, weekly and mail screens show no claimable rewards')
@@ -522,7 +597,7 @@ def main():
 
   if a.status:print(json.dumps(status(a.summary,a.stage),ensure_ascii=False));return 0
 
-  out,code=run(a.config,a.execute,a.home_reviewed,a.resume,a.home_evidence,a.stage,native_home=a.native_home);print(json.dumps(out,ensure_ascii=False));return code
+  out,code=run(a.config,a.execute,a.home_reviewed,a.resume,a.home_evidence,a.stage,native_home=a.native_home,infrast_overview_probe=a.infrast_overview_probe);print(json.dumps(out,ensure_ascii=False));return code
 
  except Exception as e:print(json.dumps({'status':'blocked','error':str(e)},ensure_ascii=False));return 2
 

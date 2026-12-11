@@ -151,7 +151,36 @@ def check_cloud_launch():
         raise RuntimeError("The active desktop shell is outside this process's window view")
 
 
-def route_ready(game, host, *, guests=None, launch=check_cloud_launch, window=None):
+def check_endfield_cloud_launch():
+    """An authorized, retained same-user desktop may try CloudWeb without foreground input."""
+    from gf2_locked import guest_host_session, process_session
+    from project_paths import settings
+    from workflow import active_wts_desktops, windows_game_processes, windows_sessions
+
+    if settings().get("cloud_desktop") != "verified-rdp":
+        check_cloud_launch()
+        return
+
+    def retained():
+        _, caller, shell = windows_sessions()
+        state = guest_host_session()
+        return ((caller, shell) if caller not in (0, 0xffffffff) and shell
+                and state == {"id": caller, "connection_state": 4, "state": "disconnected"}
+                and not active_wts_desktops() and process_session(shell) == caller else None)
+
+    desktop = retained()
+    if desktop is None:
+        check_cloud_launch()
+        return
+    caller, shell = desktop
+    # The inventory also verifies the desktop shell belongs to the current user.
+    view = windows_game_processes(caller, shell, cloud=True)
+    if (view["SessionId"] != caller or view["ShellVisible"] is not True
+            or retained() != desktop):
+        raise RuntimeError("The retained CloudWeb desktop is not stable or its shell cannot be verified")
+
+
+def route_ready(game, host, *, guests=None, launch=None, window=None):
     if game == "azur":
         from azur_cloud import check_input_pause
         from azur.state import stops
@@ -168,7 +197,8 @@ def route_ready(game, host, *, guests=None, launch=check_cloud_launch, window=No
         if game == "endfield" and (conflicts := endfield_conflicts(host)):
             raise RuntimeError("Endfield already has a conflicting client or worker: " + ", ".join(conflicts))
         if not hits:
-            launch()
+            check_launch = launch or (check_endfield_cloud_launch if game == "endfield" else check_cloud_launch)
+            check_launch()
         elif len(hits) != 1 or not window(game, hits[0]["pid"]):
             raise RuntimeError("The dedicated cloud window has no verifiable current frame")
     return hits

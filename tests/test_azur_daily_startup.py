@@ -86,3 +86,55 @@ class DailyCompanionTest(unittest.TestCase):
         self.assertEqual(result["harvest"]["status"], "skipped")
         client.frame.assert_not_called()
         client.key.assert_not_called()
+
+
+class DailyEntryFromHomeTest(unittest.TestCase):
+    def test_home_requires_three_frames_and_never_sends_input(self):
+        import types
+        from azur_cloud import entrance
+        client = Mock()
+        cloud = types.ModuleType("azp.cloud_session")
+        cloud._resume_screen = Mock(return_value=("waiting", None))
+        with patch.dict("sys.modules", {"azp.cloud_session": cloud}), patch(
+            "azur_cloud.world", return_value=False
+        ), patch("azur.daily_tasks.activity_recovery_surface", return_value="field"), patch(
+            "azur_cloud.time.sleep"
+        ):
+            self.assertEqual(entrance(client, allow_home=True), {"screen":"home", "actions":[]})
+        self.assertEqual(client.frame.call_count, 3)
+        client.click.assert_not_called()
+        client.key.assert_not_called()
+
+
+class ActivityLateReceiptTest(unittest.TestCase):
+    def test_late_reward_is_dismissed_without_repeating_claim(self):
+        from azur.daily_tasks import activity
+        client = Mock()
+        journal = Mock()
+        journal.submit.side_effect = lambda key, frame, operation: operation()[0]
+        frames = iter(["before", "transient", "popup", "settled"])
+
+        def wait(predicate, **_):
+            for frame in frames:
+                if predicate(frame):
+                    return frame
+            raise AssertionError("expected a recognized follow-up surface")
+
+        def view(frame, period, layout):
+            return None if frame == "popup" else (
+                {"row-0": (100, 50)} if frame == "before" else {}, []
+            )
+
+        client.wait.side_effect = wait
+        with patch("azur.daily_tasks.enter", return_value="before"), patch(
+            "azur.daily_tasks.aa_dir"
+        ), patch("azur.daily_tasks.json.loads", return_value={"RowCenters": [1], "ChestCenters": list(range(5))}), patch(
+            "azur.daily_tasks.point", return_value=(9, 9)
+        ), patch("azur.daily_tasks.activity_view", side_effect=view), patch(
+            "azur.daily_tasks.close_receipt_point", side_effect=lambda frame: (10, 20) if frame == "popup" else None
+        ), patch("azur.daily_tasks.activity_chest_review", return_value=({str(i): "claimed" for i in range(5)}, {})), patch(
+            "azur.daily_tasks.exit_to_field"
+        ), patch("azur.daily_tasks.time.sleep"):
+            result = activity(client, journal, "daily-activity")
+        self.assertEqual(result["claimed"], ["row-0"])
+        self.assertEqual([args.args for args in client.click.call_args_list], [((100, 50),), ((10, 20),)])

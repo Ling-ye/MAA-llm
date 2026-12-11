@@ -444,6 +444,31 @@ def red_badge(frame, center):
                for r, g, b in im.crop((x-5, y-6, x+5, y+6)).getdata()) >= 20
 
 
+def activity_recovery_surface(frame):
+    """Read-only positive evidence before independent reward navigation."""
+    hud = observed_hud(frame)
+    if (any(hud.get(key) for key in ("loading", "confirm_dialog", "in_combat",
+                                      "hazard_vignette", "is_flying"))
+            or close_receipt_point(frame)):
+        return None
+    if point(frame, "activity", "close"):
+        daily = bool(point(frame, "activity", "day-tab"))
+        weekly = bool(point(frame, "activity", "week-tab"))
+        if daily != weekly:
+            return "day" if daily else "week"
+    # The home HUD can remain visible beneath the seed warehouse overlay.
+    # Do not use that background as navigation proof after a pending refill.
+    from .home_crops import panel, warehouse
+    if not (warehouse(frame) or panel(frame)) and daily_field(frame):
+        return "field"
+    return None
+
+
+def activity_recovery_ready(client):
+    first = activity_recovery_surface(client.frame())
+    return first is not None and activity_recovery_surface(client.frame()) == first
+
+
 def activity(client, journal, key):
     journal.require_resolved(key)
     layout = json.loads((aa_dir() / "activity/layout.json").read_text("utf-8-sig"))
@@ -487,16 +512,32 @@ def activity(client, journal, key):
                 current = view(im)
                 return current and slot not in current[0] and slot not in current[1]
 
-            frame = client.wait(lambda im: progressed(im) or close_receipt_point(im),
+            # The server can update the row before the reward overlay fades in.
+            # Observe both surfaces after the initial change; dismiss at most one
+            # positively identified reward overlay, and never repeat the claim.
+            frame = client.wait(lambda im: close_receipt_point(im) or progressed(im),
                                 description=f"{period} {slot} reward")
-            if not progressed(frame):
-                client.click(close_receipt_point(frame))
-                frame = client.wait(progressed)
+            dismissed = False
+            for _ in range(2):
+                close = close_receipt_point(frame)
+                if close:
+                    if dismissed:
+                        raise RuntimeError(f"{period} reward overlay did not close")
+                    client.click(close)
+                    dismissed = True
+                time.sleep(.55)
+                frame = client.wait(
+                    lambda im: close_receipt_point(im) or (progressed(im) and settled_view(im)),
+                    timeout=12, description=f"{period} activity after claim",
+                )
+            close = close_receipt_point(frame)
+            if close:
+                if dismissed:
+                    raise RuntimeError(f"{period} reward overlay did not close")
+                client.click(close)
+                frame = client.wait(lambda im: progressed(im) and settled_view(im), timeout=12,
+                                    description=f"{period} activity after late receipt")
             claimed.append(slot)
-            # A live re-sort can hide a different completed row briefly.
-            # Read the fully rendered tab again before choosing the next item.
-            time.sleep(.45)
-            frame = client.wait(settled_view,timeout=10,description=f"{period} activity after claim")
 
     result = journal.submit(key, frame, claim)
     exit_to_field(client)

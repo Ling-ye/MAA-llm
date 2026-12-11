@@ -1,5 +1,6 @@
 """Allowlisted MuMu guest screen/input. Never talks to the Windows desktop."""
 import argparse
+import base64
 import datetime as dt
 import hashlib
 import json
@@ -143,19 +144,30 @@ def same_glyph(a,b):
         all(abs(x-y) <= 0.40 for x,y in zip(a["center"],b["center"]))
     )
 
+# Only the binary foreground of the fixed anniversary start label, not
+# the screenshot or the animation behind it.
+TITLE_ANNIVERSARY_MASK = int.from_bytes(zlib.decompress(base64.b64decode(
+    "eJzlkUFqwzAQRf9ERvVCJF7OIhD3BlpmUYjpSRR6gRygkCnusoeaQOkpuvARssyiRB3JLbQ3KFQgrG+P3v8zBv7pEvohgm1fT7E+D7YZkvNG0dpZ8woJuOYjXCxleQd1gGME7UyvazFCwlZOFQPcAZ3QZeWtUE0bYIDXXWATN3MCYryxffgwYHFuEng/OZxzLgkKIL2aud13BaDw0i1SUeFijuLWuJ87iJrzsbwLVANoBTxOLpaOvgET/MDXjXVgVEsgluDhcpwTkG/hE97T13AC92ChaaRmHk4SY3isfFe1Ci3UXLY8AM+nHs4HuIRpDwI3IwW2eQrpC3nErg3xrJbUy+2SodqXyG5rAGcJhMYns10eisX06/f81fUJOIBYFg=="
+)), "little")
+
 def reviewed_start_text(glyph):
-    # Spatial signature of the fixed 130x51 “点击开始” label. Antialiasing of a
-    # few edge pixels shifts its centroid on animated backgrounds.
-    width = TITLE_RECT[2] - TITLE_RECT[0]
-    height = TITLE_RECT[3] - TITLE_RECT[1]
-    cols = (width+3)//4
-    tiles = [0]*(cols*((height+3)//4))
-    for i in glyph["pixels"]:
-        tiles[(i//width//4)*cols + (i%width)//4] += 1
-    return hashlib.sha256(bytes(n>=2 for n in tiles)).hexdigest() == "60fe3529cbc730aeaa72138ce32a5f3f473048c4c82a1456974ac9d950c26a7a"
+    pixels = glyph["pixels"]
+    if occupied_tiles_digest(pixels, 130, 51, 4) == (
+            "60fe3529cbc730aeaa72138ce32a5f3f473048c4c82a1456974ac9d950c26a7a"):
+        return True  # pre-anniversary control
+    # The button does not move. Permit antialiasing changes in individual
+    # bright pixels, not translation, dim modal overlays or other text.
+    b = glyph["box"]
+    if b[:3] != (7, 15, 122) or not 39 <= b[3] <= 42:
+        return False
+    current = sum(1 << i for i in pixels)
+    return (current & TITLE_ANNIVERSARY_MASK).bit_count() * 100 >= (
+        current | TITLE_ANNIVERSARY_MASK).bit_count() * 91
 
 def same_control(profile, a, b):
-    return same_glyph(a,b) or (profile == TITLE_TEXT and reviewed_start_text(a) and reviewed_start_text(b))
+    if profile == TITLE_TEXT:
+        return reviewed_start_text(a) and reviewed_start_text(b)
+    return same_glyph(a, b)
 
 
 def checked_png(data, anchor=None, profile="exact"):

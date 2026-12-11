@@ -38,7 +38,9 @@ EVENT_HEADER = ([497, 103, 165, 37], r"^逸趣值提升事件$")
 EVENT_PROGRESS = ([120, 123, 137, 36], r"^逸趣导算进度$")
 EVENT_TOTAL = ([361, 123, 94, 36], r"^\d{1,3}\s*/\s*400$")
 EVENT_TODAY = ([1093, 137, 96, 35], r"^\d{1,3}\s*/\s*100$")
-DORM_CLAIM = ([75, 100, 390, 581], r"^一键领取$")
+# The pinned Maa OCR replaces 键领取 with 一键领取, so a correct raw
+# 一键领取 can reach the guarded action as 一一键领取.
+DORM_CLAIM = ([75, 100, 390, 581], r"^一{1,2}键领取$")
 DORM_REWARD = ([445, 60, 390, 140], r"^获得(?:道具|奖励)$")
 DORM_DISMISS = ([495, 557, 290, 145], r"^点击空白(?:处)?关闭$")
 DENY = ([285, 160, 710, 440], r".*(?:购买|补充体力|补充情报|消耗坍塌晶条|未使用饮品|未使用菜品|确认排序).*")
@@ -92,7 +94,7 @@ def classify(phase, scan):
         if yes(DORM_REWARD):
             return {"state":"reward"}
         if all(map(yes, WRITE_ANCHORS["dorm"])) and not scan(*DENY):
-            return {"state":"ready"}
+            return {"state":"ready","total":scan(*EVENT_TOTAL),"today":scan(*EVENT_TODAY)}
         if all(map(yes, (EVENT_TAB,EVENT_HEADER,EVENT_PROGRESS))) and not scan(*DORM_CLAIM):
             return {"state":"claim_not_visible","total":scan(*EVENT_TOTAL),"today":scan(*EVENT_TODAY)}
         return {"state":"unknown"}
@@ -160,13 +162,34 @@ def click_once(tasker, root, name, anchors, check, *, target=None, recognition=N
 
 
 def cycle_signature(path):
-    from PIL import Image
-    with Image.open(path) as frame:
-        # Exclude the cursor, edges and running banner. Tiny HUD/clock changes
-        # are not meaningful evidence that the actual game is moving.
-        w,h=frame.size
-        sample=frame.crop((w//8,h//6,w*7//8,h*5//6))
-        return sample.convert("L").resize((32,18),Image.Resampling.BOX).tobytes()
+    """Native evidence encodes RGB PNG with unfiltered scanlines; no Pillow needed."""
+    import struct
+    import zlib
+    raw=path.read_bytes()
+    if raw[:8] != b"\x89PNG\r\n\x1a\n":
+        raise ValueError("Expected a native PNG")
+    w,h,bits,colour,_,_,interlaced=struct.unpack_from(">IIBBBBB",raw,16)
+    if (w,h,bits,colour,interlaced) != (1280,720,8,2,0):
+        raise ValueError("Expected the native 1280×720 RGB frame")
+    pos=8
+    data=[]
+    while pos+12<=len(raw):
+        length=struct.unpack_from(">I",raw,pos)[0]
+        end=pos+12+length
+        if end>len(raw):
+            raise ValueError("Truncated native cycle evidence")
+        if raw[pos+4:pos+8]==b"IDAT":
+            data.append(raw[pos+8:end-4])
+        pos=end
+    pixels=zlib.decompress(b"".join(data))
+    stride=3*w+1
+    if len(pixels)!=stride*h or any(pixels[::stride]):
+        raise ValueError("Unexpected native cycle scanline")
+    # Sparse grid of the interior only; avoid edge clocks and the running banner.
+    return bytes((77*pixels[i]+150*pixels[i+1]+29*pixels[i+2]) >> 8
+                 for y in range(18) for x in range(32)
+                 for i in [(h//6+int((y+.5)*h*2/54))*stride+
+                           (w//8+int((x+.5)*w*3/128))*3+1])
 
 
 def cycle_moved(previous, current):
@@ -302,6 +325,18 @@ def run_scope(root, phase, ident, check, tasker, observe, utcnow, day, save):
         from gf2_native import verified_prestart_cancellation
         if verified_prestart_cancellation(root, path, json.loads(path.read_text("utf8"))):
             path = path.with_name("cycle-guarded-retry.json")
+    original_no_submit = None
+    if phase == "dorm" and path.exists():
+        from gf2_dorm_recovery import same_dorm_guest, verified_dorm_no_submission
+        original = json.loads(path.read_text("utf8"))
+        if verified_dorm_no_submission(root, path, original):
+            from supervised_evidence import need, sha
+            need(same_dorm_guest(original["guest"], ident),
+                 "Dorm retry must use the original configured official guest")
+            sidecar = path.with_name("dorm-no-submit.json")
+            original_no_submit = {"path": sidecar.relative_to(root).as_posix(),
+                                  "sha256": sha(sidecar.read_bytes())}
+            path = path.with_name("dorm-confirmed-no-input-retry.json")
     if path.exists():
         prior = json.loads(path.read_text("utf-8"))
         return {"status":"already_reserved_no_replay","prior_status":prior["status"],
@@ -332,6 +367,8 @@ def run_scope(root, phase, ident, check, tasker, observe, utcnow, day, save):
     row = {"status":"reserved_no_replay","phase":phase,"game_day":current_day,
            "guest":ident,"source_commit":PINS["gf2"][2],"before":before,
            "before_image":frame,"daily_gate_updated":False,"game_action_performed":None}
+    if original_no_submit is not None:
+        row["original_no_submission"] = original_no_submit
     save(path,row,exclusive=True)
     try:
         def check_current():
@@ -368,9 +405,47 @@ def run_scope(root, phase, ident, check, tasker, observe, utcnow, day, save):
     return row
 
 
+
+def resume_monitor(root, ident, check, observe, utcnow, day, save):
+    """Observe an existing cycle after a monitor crash. Never posts Start."""
+    from supervised_evidence import contained, need, seal, sha, stamp
+    today=day()
+    path=journal_root(root)/today/"cycle-guarded.json"
+    if not path.is_file():
+        raise RuntimeError("No original cycle to monitor")
+    raw=path.read_bytes()
+    original=json.loads(raw)
+    need(seal(original)==original and original.get("phase")=="cycle" and
+         original.get("game_day")==today and original.get("guest")==ident and
+         original.get("status") in {"effect_unverified","cycle_monitor_deferred"} and
+         type(original.get("task_id")) is int and original["task_id"]>0 and
+         original.get("after",{}).get("state")=="running",
+         "The original same-session cycle must be positively seen running")
+    proof=original["after_image"]
+    need(sha(contained(root,proof["path"]).read_bytes())==proof["sha256"] and
+         stamp(proof["captured_at"])<=utcnow(),"Original running evidence changed")
+    import uuid
+    folder=path.parent/("cycle-resume-"+uuid.uuid4().hex)
+    folder.mkdir()
+    (folder/"original-receipt.json").write_bytes(raw)
+    row=dict(original)
+    def capture(label):
+        check()
+        file=folder/(label+".png")
+        facts=observe("cycle",file)
+        check()
+        return facts,{"path":file.relative_to(root).as_posix(),"sha256":sha(file.read_bytes()),
+                      "captured_at":utcnow().isoformat()}
+    monitor_cycle(capture,folder,row,today,day)
+    if row["status"]=="native_effect_verified":
+        row.pop("reason",None)
+        row.update(resume_original_sha256=sha(raw),do_not_retry=True)
+    save(path,row)
+    return row
+
 def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument("action", choices=("plan","inspect","navigate","run","cancel-prestart"))
+    p.add_argument("action", choices=("plan","inspect","navigate","run","cancel-prestart","resume-monitor","recover-dorm-no-input"))
     p.add_argument("--profile", choices=(LEGACY,AUTONOMOUS))
     p.add_argument("--phase", choices=(*WRITE_ANCHORS,*NAV,*TEMPLATE_NAV,"cancel-prestart"), default="cycle")
     p.add_argument("--execute", action="store_true")
@@ -388,6 +463,18 @@ def main(argv=None):
         return cycle_game_day(utcnow())
     try:
         root = runtime_root()
+        if args.action == "recover-dorm-no-input":
+            from gf2_dorm_recovery import recover_dorm_no_submission
+            need(args.phase == "dorm" and args.frame is None and not args.reviewed_settings,
+                 "Recover only the original dorm attempt without game input")
+            path = journal_root(root)/day()/"dorm-guarded.json"
+            if args.execute:
+                with exclusive_lock(root/"state/pipeline.lock"):
+                    report = recover_dorm_no_submission(root, path, execute=True)
+            else:
+                report = recover_dorm_no_submission(root, path)
+            print(json.dumps(report, ensure_ascii=False))
+            return 0
         src = verify("gf2")
         upstream(src)
         if args.frame is not None:
@@ -430,6 +517,10 @@ def main(argv=None):
                 _,_,tasker,observe = native_session(root,src,guest,classifier=classify)
                 if args.action == "run":
                     report = run_scope(root,args.phase,ident,check,tasker,observe,utcnow,day,save)
+                elif args.action == "resume-monitor":
+                    need(args.phase == "cycle" and not args.reviewed_settings, "Resume only cycle observation")
+                    require_execution("gf2")
+                    report = resume_monitor(root,ident,check,observe,utcnow,day,save)
                 elif args.action == "cancel-prestart":
                     need(args.phase == "cycle" and not args.reviewed_settings, "Cancel only the exact cycle warning")
                     def old_observe(frame):

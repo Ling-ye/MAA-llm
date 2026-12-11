@@ -85,6 +85,34 @@ class CycleTests(unittest.TestCase):
         self.assertTrue(row["do_not_retry"])
         self.assertNotIn("settlement_images",row)
 
+    def test_motion_signature_needs_no_optional_image_library(self):
+        import struct
+        import zlib
+        def chunk(tag, body):
+            return struct.pack(">I", len(body)) + tag + body + struct.pack(">I", zlib.crc32(tag+body))
+        def png(value):
+            dims=struct.pack(">IIBBBBB",1280,720,8,2,0,0,0)
+            rows=(b"\x00" + bytes([value])*3840)*720
+            return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR",dims) + chunk(b"IDAT",zlib.compress(rows)) + chunk(b"IEND",b"")
+        with TemporaryDirectory() as tmp:
+            frame=Path(tmp)/"sample.png"
+            frame.write_bytes(png(50))
+            first=cycle.cycle_signature(frame)
+            frame.write_bytes(png(100))
+            second=cycle.cycle_signature(frame)
+        self.assertEqual(first,bytes([50])*576)
+        self.assertTrue(cycle.cycle_moved(first,second))
+
+    def test_guarded_dorm_accepts_the_inherited_ocr_replacement(self):
+        import re
+
+        roi, pattern = cycle.DORM_CLAIM
+        self.assertEqual(cycle.WRITE_ANCHORS["dorm"][-1], (roi, pattern))
+        for text in ("一键领取", "一一键领取"):
+            self.assertIsNotNone(re.fullmatch(pattern, text))
+        for text in ("领取", "未领取", "一键购买"):
+            self.assertIsNone(re.fullmatch(pattern, text))
+
     def test_dorm_missing_button_not_verified(self):
         self.assertEqual(self.detect("dorm", cycle.DORM_CLAIM)["state"], "unknown")
         self.assertEqual(self.detect("dorm", cycle.EVENT_TAB, cycle.EVENT_HEADER, cycle.EVENT_PROGRESS)["state"],

@@ -83,8 +83,16 @@ class ArkNative(unittest.TestCase):
         with patch.object(ops,"ROOT",self.root),patch.object(ops.base,"preflight"),patch.object(
              ops,"check_native_home",side_effect=ValueError("no Home")):
             with self.assertRaisesRegex(ValueError,"no Home"):
-                ops.run(cfg,True,stage_name="infrast",native_home=True)
-            self.assertFalse(ops.ledger_path("infrast").exists())
+                ops.run(cfg,True,stage_name="mall",native_home=True)
+            self.assertFalse(ops.ledger_path("mall").exists())
+
+    def test_drone_confirmation_is_not_a_spend_receipt(self):
+        for callbacks in (0, 1):
+            proof=self.record("Infrast",*((20002,self.task("DroneConfirm","ClickSelf")),)*callbacks)
+            report=native.summarize("Infrast",self.path,proof,{"params":{"facility":["Trade"]}})
+            self.assertEqual(report["drone_confirm_callbacks"],callbacks)
+            self.assertEqual(report["drone_progress"],"confirmation_callback_only" if callbacks else "no_confirmation_observed")
+            self.assertFalse(report["drone_spent_verified"])
 
     def test_native_probe_preflight_is_not_used_in_preview(self):
         cfg=Path(__file__).resolve().parents[1]/"config.example/ark-operations-v2.json"

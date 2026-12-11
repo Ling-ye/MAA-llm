@@ -12,48 +12,75 @@ from project_paths import runtime_root
 from runner import game_day
 
 
-def run_daily(client, stages, *, startup=None, definitions=None):
-    from azur.daily_tasks import stow_companion_for_daily
+ACTIVITY_REWARDS = ("daily-activity", "weekly-activity")
+# Known isolated transaction: already-submitted one-click reseeding. Do not
+# generalize this exception to unknown purchases, battles or reward claims.
+SEPARATE_ACTIVITY_PENDING = frozenset({"home-refill-seeds"})
+
+
+def unresolved_daily(journal):
+    return {key for key, row in journal.rows.items()
+            if row.get("status") in {"pending", "unknown"}}
+
+
+def run_daily(client, stages, *, startup=None, definitions=None, activity_only=False):
+    from azur.daily_tasks import activity_recovery_ready, stow_companion_for_daily
     from azur.session import Sighting
     from azur_cloud import CloudDisconnected, InputPaused
-    definitions=catalog() if definitions is None else definitions
-    selected=[definitions[name] for name in stages]
+    if activity_only and tuple(stages) != ACTIVITY_REWARDS:
+        raise ValueError("Activity recovery only accepts the fixed daily and weekly reward stages")
+    definitions = catalog() if definitions is None else definitions
+    selected = [definitions[name] for name in stages]
     journal = Journal("daily-" + game_day())
     results = {}
-    halted = None
+    halted = None  # Hard stop for unverified surfaces after a failed navigation.
     if startup is not None:
-        if any(r.get("status") in {"pending", "unknown"} for r in journal.rows.values()):
-            startup["stow_companion"] = {"status": "skipped", "reason": "earlier_transaction_unresolved",
-                                       "input_sent": False}
+        if activity_only or unresolved_daily(journal):
+            startup["stow_companion"] = {
+                "status": "skipped",
+                "reason": "activity_only" if activity_only else "earlier_transaction_unresolved",
+                "input_sent": False,
+            }
         else:
             startup["stow_companion"] = stow_companion_for_daily(client)
     for capability in selected:
-        stage=capability.name
-        if halted:
-            results[stage] = {"status":"skipped", "reason":halted}
-            continue
-        if any(r.get("status") in {"pending","unknown"} for r in journal.rows.values()):
-            halted = "An earlier daily transaction is unresolved; no new input"
-            results[stage] = {"status":"skipped", "reason":halted}
+        stage = capability.name
+        pending = unresolved_daily(journal)
+        recover_activity = stage in ACTIVITY_REWARDS and (activity_only or bool(pending))
+        if halted or (pending and not (
+                recover_activity and pending <= SEPARATE_ACTIVITY_PENDING)):
+            results[stage] = {
+                "status": "skipped",
+                "reason": halted or "An earlier daily transaction is unresolved; no new input",
+            }
             continue
         try:
+            if recover_activity and not activity_recovery_ready(client):
+                halted = "Activity recovery needs a stable safe field or a verified activity tab; no input sent"
+                results[stage] = {"status": "blocked", "reason": halted}
+                continue
             results[stage] = capability.run(client, journal)
         except (InputPaused, Sighting, CloudDisconnected):
             raise
         except (OSError, RuntimeError, ValueError) as exc:
-            saved = journal.rows.get(stage,{})
-            results[stage] = {**saved, "status":"partial" if saved else "blocked",
-                              "reason":str(exc)}
-            if any(r.get("status") in {"pending","unknown"} for r in journal.rows.values()):
-                halted = "Previous daily submission is unresolved; rewards not attempted"
-            else:
-                try:
-                    if not recover_field(client, capability):
-                        halted = "No verified world or home field after the failed stage"
-                except (InputPaused, Sighting, CloudDisconnected):
-                    raise
-                except (OSError, RuntimeError, ValueError):
-                    halted = "Verified home hub could not return to the field"
+            saved = journal.rows.get(stage, {})
+            results[stage] = {**saved, "status": "partial" if saved else "blocked",
+                              "reason": str(exc)}
+            pending = unresolved_daily(journal)
+            if pending:
+                # Preserve every pending record. Only the next iteration may
+                # consider isolated activity, with its own positive page gate.
+                continue
+            if recover_activity:
+                halted = "Activity navigation did not settle; no further input"
+                continue
+            try:
+                if not recover_field(client, capability):
+                    halted = "No verified world or home field after the failed stage"
+            except (InputPaused, Sighting, CloudDisconnected):
+                raise
+            except (OSError, RuntimeError, ValueError):
+                halted = "Verified home hub could not return to the field"
     return results
 
 
@@ -83,6 +110,8 @@ def main(argv=None):
     assets.add_argument("--download", action="store_true")
     daily = sub.add_parser("daily")
     daily.add_argument("--stage", choices=DAILY, action="append", help="select daily stages in order; repeat to compose")
+    daily.add_argument("--activity-only-recovery", action="store_true",
+                       help="only check and claim daily/weekly activity in an existing safe game view")
     daily.add_argument("--close-on-finish", action="store_true",
                        help="close the bound daily window after the final boss return and verified difficulty")
     daily.add_argument("--while-exploration-paused", action="store_true",
@@ -165,7 +194,9 @@ def main(argv=None):
         stages = [args.stage] if args.stage else list(WORLD[:-1])
     else:
         from azur.daily_return import STAGE as FINAL_RETURN
-        stages = args.stage or list(definitions)
+        if args.activity_only_recovery and (args.stage or args.start or args.close_on_finish):
+            parser.error("Activity recovery uses the existing window only; no --stage, --start or --close-on-finish")
+        stages = list(ACTIVITY_REWARDS) if args.activity_only_recovery else (args.stage or list(definitions))
         if args.close_on_finish and stages[-1] != FINAL_RETURN:
             parser.error("Daily --close-on-finish requires return-morphole as the final stage")
     maps = [args.map] if is_world and args.map else list(SCENES)
@@ -187,6 +218,7 @@ def main(argv=None):
                 result["close_on_finish"] = args.close_on_finish
         else:
             result["close_on_finish"] = args.close_on_finish
+            result["activity_only_recovery"] = args.activity_only_recovery
             result["stage_plans"] = {name:definitions[name].describe() for name in stages if definitions[name].describe}
         return result, 0
     from azur.session import connect, Sighting
@@ -212,7 +244,8 @@ def main(argv=None):
                 if getattr(client, "sightings", None) is not None:
                     client.sightings.stage = "daily"
                 startup = {}
-                results = run_daily(client, stages, startup=startup, definitions=definitions)
+                results = run_daily(client, stages, startup=startup, definitions=definitions,
+                                    activity_only=args.activity_only_recovery)
                 if args.close_on_finish:
                     if results[FINAL_RETURN]["status"] == "verified":
                         from azur.handoff import close_bound_window

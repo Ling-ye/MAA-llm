@@ -72,6 +72,8 @@ python scripts/workflow.py step --game endfield --step launch --mode execute
 python scripts/prepare_game.py --game endfield --execute
 ```
 
+远程连接断开不等于 Windows 桌面或 CloudWeb 无法工作。在显式配置 `verified-rdp` 的本地档案中，没有其他活动桌面、同用户的原会话 Shell 可见且身份未变时，可尝试启动专用 CloudShell。进入游戏前必须取到该构建、该进程、该窗口的新帧；黑屏或无帧时不点击。有画面也不代表已登录、已进入游戏或已领奖。
+
 已显式设置共享运行目录和 profile 的调用者也可使用 `python scripts/workflow.py step --game endfield --step launch --mode execute --enter-game`。仅准备外壳时省略 `--enter-game`。遇到云服务正在保存上次会话，脚本识别该提示后等待并有限重试。
 
 首次进入官方页面时核对账号与可用时长，进入游戏后核对任务页。以单次领奖为例，先在行动手册「日常」确认当前黄色任务行确实可领，再把该次 capture 返回的文件传给入口。

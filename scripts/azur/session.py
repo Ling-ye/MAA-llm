@@ -242,9 +242,12 @@ def connect(world_task, *, start=False, allow_daily_under_exploration_pause=Fals
         if farm or quest:
             stack.enter_context(client.monitoring())
         if start:
-            # An interrupted quest can leave the running client inside its journal.
             if quest:
                 from .quests.panel import journal_open
-            if not quest or not journal_open(client.frame()):
+                if not journal_open(client.frame()):
+                    entrance(client)
+            elif world_task or farm:
                 entrance(client)
+            else:
+                entrance(client, allow_home=True)
         yield client

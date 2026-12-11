@@ -335,6 +335,12 @@ def shell_exe(src):
     return src / "install/cloud-shell/maaend-cloud.exe"
 
 
+def window_pid(hwnd):
+    pid = wintypes.DWORD()
+    ctypes.windll.user32.GetWindowThreadProcessId(wintypes.HWND(hwnd), ctypes.byref(pid))
+    return pid.value
+
+
 def window(src, *, optional=False):
     from maa.toolkit import Toolkit
     matches = [w for w in Toolkit.find_desktop_windows() if
@@ -344,13 +350,12 @@ def window(src, *, optional=False):
     if len(matches) != 1:
         raise RuntimeError("Open one MaaEnd CloudShell window")
     hwnd = matches[0].hwnd
-    pid = wintypes.DWORD()
-    ctypes.windll.user32.GetWindowThreadProcessId(wintypes.HWND(hwnd), ctypes.byref(pid))
+    pid = window_pid(hwnd)
     from endfield_mxu_close import snapshot_process
     from gf2_locked import process_session
-    if process_session(pid.value) != process_session(os.getpid()):
+    if process_session(pid) != process_session(os.getpid()):
         raise RuntimeError("CloudShell belongs to another Windows session")
-    proc = snapshot_process(pid.value, "maaend-cloud.exe")
+    proc = snapshot_process(pid, "maaend-cloud.exe")
     exe = Path(proc["path"]).resolve()
     allowed = (shell_exe(src), src / "CloudShell/build-vs/bin/RelWithDebInfo/maaend-cloud.exe")
     if exe not in allowed:
@@ -358,10 +363,35 @@ def window(src, *, optional=False):
     return hwnd
 
 
-def controller(src):
+def wait_launch_frame(root, src, *, clock=time.monotonic, sleep=time.sleep, seconds=30):
+    """Wait for real pixels on the exact source-build window before any input."""
+    from scheduled_window_probe import check_window
+
+    deadline = clock() + seconds
+    while clock() < deadline and not (root / "STOP").exists():
+        hwnd = window(src, optional=True)
+        if hwnd:
+            pid = window_pid(hwnd)
+            try:
+                visible = bool(pid and check_window("endfield", pid))
+            except subprocess.TimeoutExpired:
+                visible = False
+            if (visible and clock() < deadline and window(src, optional=True) == hwnd
+                    and window_pid(hwnd) == pid and not (root / "STOP").exists()):
+                return hwnd, pid
+        sleep(.5)
+    if (root / "STOP").exists():
+        raise RuntimeError("STOP prevents CloudWeb game entry")
+    raise RuntimeError("CloudShell did not provide a verifiable client frame; no game-entry input sent")
+
+
+def controller(src, *, expected_window=None):
     from maa.controller import Win32Controller
     from maa.define import MaaWin32InputMethodEnum as Input, MaaWin32ScreencapMethodEnum as Capture
-    ctl = Win32Controller(window(src), Capture.PrintWindow, Input.PostMessage, Input.PostMessage)
+    hwnd = window(src)
+    if expected_window is not None and (hwnd, window_pid(hwnd)) != expected_window:
+        raise RuntimeError("CloudShell changed after the game-entry frame check")
+    ctl = Win32Controller(hwnd, Capture.PrintWindow, Input.PostMessage, Input.PostMessage)
     if not ctl.post_connection().wait().succeeded:
         raise RuntimeError("CloudWeb connection failed")
     return ctl
@@ -588,11 +618,11 @@ def reviewed_sale(root, day, prior, fields):
     return link, {"form":fields,"source_request_sha256":sha(last/"request.json")}, entry, overrides
 
 
-def bind_source_tasker(src, root, run, profile, stack, *, use_agents=True):
+def bind_source_tasker(src, root, run, profile, stack, *, use_agents=True, expected_window=None):
     from maa.agent_client import AgentClient
     from maa.resource import Resource
     from maa.tasker import Tasker
-    ctl = controller(src)
+    ctl = controller(src, expected_window=expected_window) if expected_window else controller(src)
     manifest = definition(src / "assets/interface.json")
     region = next(r for r in manifest["resource"] if r["name"] == "官服")
     res = Resource()
@@ -659,13 +689,14 @@ def free_cloud_start(src):
     }
 
 
-def inspect_page(root, src, page, review=None):
+def inspect_page(root, src, page, review=None, *, expected_window=None):
     """Use a navigation entry ending at the requested page, without invoking its daily task."""
     from endfield_mxu_basic import match_review
     run = root / "runs" / ("endfield-cloud-view-" + uuid.uuid4().hex)
     run.mkdir(parents=True)
     with ExitStack() as stack:
-        ctl, res, tasker = bind_source_tasker(src,root,run,catalog("endfield")["controller"],stack)
+        options = {"expected_window": expected_window} if expected_window else {}
+        ctl, res, tasker = bind_source_tasker(src,root,run,catalog("endfield")["controller"],stack,**options)
         before = capture(ctl, run / "before.png")
         if review is not None:
             if page in REGIONAL_PAGES:
@@ -692,6 +723,14 @@ def inspect_page(root, src, page, review=None):
         if page == "credit":
             # Use only the official shop tab navigation; never claim or buy during inspection.
             overrides["CreditShoppingInShop"] = {"next": []}
+        if expected_window:
+            from PIL import Image
+            with Image.open(before) as screen:
+                if not any(high - low >= 8 for low, high in screen.convert("RGB").getextrema()):
+                    raise RuntimeError("CloudShell capture became blank; no game-entry input sent")
+            hwnd = window(src)
+            if (hwnd, window_pid(hwnd)) != expected_window or (root / "STOP").exists():
+                raise RuntimeError("CloudShell changed or STOP requested before game entry")
         job = tasker.post_task(entry, overrides)
         try:
             deadline = time.monotonic() + 180
@@ -960,7 +999,7 @@ def main(argv=None):
             verify("endfield")
             root = shared_root()
             require_execution("endfield", cloud_launch=a.action == "launch")
-            from scheduled_daily import check_cloud_launch, endfield_conflicts, inventories, target_inventory
+            from scheduled_daily import check_endfield_cloud_launch, endfield_conflicts, inventories, target_inventory
             with exclusive_lock(root / "state/workflow-serial.lock"), exclusive_lock(root / "state/pipeline.lock"):
                 if (root / "STOP").exists():
                     raise RuntimeError("STOP prevents CloudWeb actions")
@@ -978,18 +1017,14 @@ def main(argv=None):
                     else:
                         if target_inventory("endfield", host):
                             raise RuntimeError("An existing CloudWeb client is outside the verified window view")
-                        check_cloud_launch()
+                        check_endfield_cloud_launch()
                         exe = shell_exe(src)
                         proc = subprocess.Popen([str(exe), "--user-data-dir", str(root / "cache/endfield-cloud/WebView2")],
                                                 cwd=src / "install")
                         report = {"status": "window_requested", "pid": proc.pid}
                     if a.enter_game:
-                        deadline = time.monotonic() + 30
-                        while not window(src, optional=True):
-                            if time.monotonic() >= deadline or (root / "STOP").exists():
-                                raise RuntimeError("CloudShell did not become ready for game entry")
-                            time.sleep(.2)
-                        report.update(inspect_page(root,src,"world"))
+                        active_window = wait_launch_frame(root,src)
+                        report.update(inspect_page(root,src,"world",expected_window=active_window))
                 elif a.action in ("currency-auto", "currency-check"):
                     from endfield_cloud_shopping import native_read, read_currency
                     from endfield_mxu_basic import digest

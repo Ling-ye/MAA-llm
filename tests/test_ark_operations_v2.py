@@ -1,4 +1,4 @@
-import json,sys,tempfile,unittest,subprocess
+import json,sys,tempfile,unittest,subprocess,time
 from pathlib import Path
 from unittest.mock import patch
 from types import SimpleNamespace
@@ -32,9 +32,44 @@ class OpsTests(unittest.TestCase):
   self.assertEqual(code,0);self.assertEqual(out['mode'],'plan_only')
  def test_home_gate(self):
   with self.assertRaises(RuntimeError):a.run(self.cfg,True)
+ def test_infrast_never_starts_from_homepage_or_rewrites_attempt(self):
+  with patch.object(a.base,'preflight',side_effect=AssertionError('No live calls')):
+   with self.assertRaisesRegex(RuntimeError,'overview-probe'):
+    a.run(self.cfg,True,stage_name='infrast',native_home=True)
+   with self.assertRaisesRegex(RuntimeError,'standalone'):
+    a.run(self.cfg,True,True,home_evidence=self.png)
+   ledger=a.guard('infrast');ledger.write_text('existing attempt')
+   with self.assertRaisesRegex(RuntimeError,'never replay'):
+    a.run(self.cfg,True,stage_name='infrast',infrast_overview_probe='reviewed')
+   self.assertEqual(ledger.read_text(),'existing attempt')
+ def test_infrast_dispatch_with_live_overview_disables_both_clue_actions(self):
+  with patch.object(a.base,'preflight'),patch.object(a,'verify_infrast_overview',return_value=({'observed_epoch':time.time()},b'live')),patch.object(a,'execute_child',return_value=2) as child,patch.object(a.base,'screenshot'):
+   out,code=a.run(self.cfg,True,stage_name='infrast',infrast_overview_probe='reviewed')
+  self.assertEqual(code,2);child.assert_called_once()
+  folder=Path(out['run_dir']);plan=a.base.read_json(folder/'0-Infrast'/'task.json')['params']
+  self.assertEqual(plan['drones'],'Money');self.assertFalse(plan['replenish'])
+  self.assertFalse(plan['reception_clue_exchange']);self.assertFalse(plan['reception_send_clue'])
+  self.assertEqual((folder/'before.png').read_bytes(),b'live')
+  self.assertIn('infrast_overview_review',out)
+ def test_infrast_failed_overview_never_reserves_or_submits(self):
+  with patch.object(a.base,'preflight'),patch.object(a,'verify_infrast_overview',side_effect=RuntimeError('changed')),patch.object(a,'execute_child') as child:
+   with self.assertRaisesRegex(RuntimeError,'changed'):
+    a.run(self.cfg,True,stage_name='infrast',infrast_overview_probe='reviewed')
+  child.assert_not_called();self.assertFalse(a.ledger_path('infrast').exists())
+ def test_infrast_overview_rechecks_guest_and_control(self):
+  import datetime as dt,hashlib,mumu_guest
+  pin={'game':'arknights'}
+  probe={'identity':pin,'frame':{'path':'home.png','sha256':hashlib.sha256(self.png.read_bytes()).hexdigest(),'raw_size':[1920,1080]}}
+  latest=(pin,b'fresh',dt.datetime.now(dt.timezone.utc),(1920,1080))
+  with patch.object(mumu_guest,'proof',return_value=probe),patch.object(mumu_guest,'Guest') as guest,patch.object(a,'overview_markers',side_effect=[({1},{2}),({1},{2}),({1},{2}),({3},{2})]):
+   guest.return_value.capture.return_value=latest
+   self.assertEqual(a.verify_infrast_overview(self.c,'reviewed')[1],b'fresh')
+   with self.assertRaisesRegex(RuntimeError,'control changed'):a.verify_infrast_overview(self.c,'reviewed')
+   guest.return_value.capture.return_value=({'game':'arknights','pid':2},*latest[1:])
+   with self.assertRaisesRegex(RuntimeError,'identity'):a.verify_infrast_overview(self.c,'reviewed')
  def test_stop_before_preflight(self):
   (self.root/'STOP').write_text('stop')
-  with patch.object(a.base,'preflight',side_effect=AssertionError('No game')):
+  with patch.object(a.base,'preflight',side_effect=AssertionError('No game')),patch.object(a,'require_scoped_execution'):
    with self.assertRaises(RuntimeError):a.run(self.cfg,True,True,home_evidence=self.png)
  def test_replay_rejected(self):
   a.guard().write_text('{}')
@@ -60,7 +95,10 @@ class OpsTests(unittest.TestCase):
    (folder/'events.jsonl').write_text('\n'.join(json.dumps(x) for x in events))
    if not failed:a.base.atomic_json(folder/'worker-state.json',{'status':'complete','evidence':a.evidence.validate(folder,cfg,task,self.c['expected_version'])})
    return 2 if failed else 0
-  with patch.object(a.base,'preflight'),patch.object(a.base,'screenshot',side_effect=shot),patch.object(a,'execute_child',side_effect=worker):out,code=a.run(self.cfg,True,True,home_evidence=self.png,stage_name=stage)
+  # Construct historical bundled fixtures without re-enabling that legacy live route.
+  with patch.object(a,'require_scoped_execution'),patch.object(a,'verify_infrast_dispatch'),patch.object(a.base,'preflight'),patch.object(a.base,'screenshot',side_effect=shot),patch.object(a,'execute_child',side_effect=worker):
+   a.verify_infrast_dispatch.return_value=None
+   out,code=a.run(self.cfg,True,True,home_evidence=self.png,stage_name=stage)
   self.assertEqual(old.read_text(),'old primary');return out,code
  def test_mock_success_preserves_primary_unverified(self):
   out,code=self.fake();self.assertEqual(code,0);self.assertEqual(out['status'],'automation_completed_unverified');self.assertFalse(out['daily_reward_verified'])
@@ -68,7 +106,7 @@ class OpsTests(unittest.TestCase):
   out,code=self.fake(True);self.assertEqual(code,2);self.assertEqual(out['tasks'][0]['status'],'unknown');self.assertTrue(all(t['status']=='planned' for t in out['tasks'][1:]))
   with self.assertRaises(RuntimeError):a.guard()
  def test_missing_fresh_evidence_blocks_execute(self):
-  with self.assertRaisesRegex(RuntimeError,'evidence'):a.run(self.cfg,True,True)
+  with self.assertRaisesRegex(RuntimeError,'evidence'):a.run(self.cfg,True,True,stage_name='mall')
  def test_stale_home_proof(self):
   import os,time
   os.utime(self.png,(time.time()-301,time.time()-301))

@@ -53,6 +53,8 @@ class RegionalCloudTests(unittest.TestCase):
                 self.assertFalse(regions.review(root,"2026-12-10")["verified_complete"])
 
     def test_animations_do_not_bypass_navigation_hud_comparison(self):
+        import os
+        import time
         with TemporaryDirectory() as directory:
             root=Path(directory)
             a=Image.new("RGB",(1280,720))
@@ -60,10 +62,16 @@ class RegionalCloudTests(unittest.TestCase):
             ImageDraw.Draw(b).rectangle((250,180,775,590),fill="white")
             a.save(root/"a.png")
             b.save(root/"b.png")
+            # Keep the fixture fresh without relying on Windows write-time rounding.
+            recent=time.time()-1
+            os.utime(root/"b.png",(recent,recent))
             regions.match_regional_navigation(root/"a.png",root/"b.png")
             ImageDraw.Draw(b).rectangle((40,52,163,155),fill="white")
             b.save(root/"b.png")
-            with self.assertRaises(RuntimeError):
+            # Keep the fixture fresh without relying on Windows write-time rounding.
+            recent=time.time()-1
+            os.utime(root/"b.png",(recent,recent))
+            with self.assertRaisesRegex(RuntimeError,"HUD changed"):
                 regions.match_regional_navigation(root/"a.png",root/"b.png")
 
 

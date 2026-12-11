@@ -41,7 +41,9 @@ DAILY_CLAIM = ([30,276,333,56], "^领取全部$")
 POINTS = ([172,151,185,60], r"^[0-9]{1,3}\s*/\s*80$")
 AT_DAILY_GOAL = (POINTS[0], r"^(?:[89][0-9]|[1-9][0-9]{2})\s*/\s*80$")
 DISPATCH = ([408,639,289,81], "^调度考核$")
-DISPATCH_ALL = ([997,558,255,84], "^一键领取$")
+# The pinned action graph inherits 键领取 -> 一键领取; native OCR
+# may duplicate the leading 一 even when the raw button is correct.
+DISPATCH_ALL = ([1030,530,168,54], r"^一{1,2}键领取$")
 DISPATCH_CELL = [197,135,891,457]
 DISPATCH_TIMER = r"^(?:[0-9]{1,2}\s*小时\s*)?[0-9]{1,2}\s*分(?:钟)?$"
 DISPATCH_AGAIN = ([689,594,327,85], "^再次派遣$")
@@ -388,6 +390,50 @@ def mail_resolution(root, path, original, *, read_toast=None):
     return True
 
 
+def dispatch_no_input_trace(text, task_id):
+    """Accept an entire native chain that failed before any real action."""
+    notifications = []
+    for line in text.splitlines():
+        match = re.search(r"\[msg=([^]]+)\] \[details=(\{.*\})\]", line)
+        if match:
+            data = json.loads(match[2])
+            if data.get("task_id") == task_id:
+                notifications.append((match[1], data))
+    terminal = [name for name, _ in notifications if name.startswith("Tasker.Task.")]
+    if terminal != ["Tasker.Task.Starting", "Tasker.Task.Failed"]:
+        return False
+    starts = [row.get("name") for name,row in notifications if name == "Node.Action.Starting"]
+    actions = [(row.get("name"), row.get("action_details", {}).get("action"))
+               for name,row in notifications if name == "Node.Action.Succeeded"]
+    return (starts == ["DotGF2Scope0"] and actions == [("DotGF2Scope0", "DoNothing")]
+            and not any(name == "Node.Action.Failed" for name,_ in notifications)
+            and any(name == "Node.Recognition.Failed" and row.get("name") ==
+                    ROOT_NODES["dispatch"][1][0] for name,row in notifications))
+
+
+def dispatch_no_input_resolution(root, path, original):
+    """Keep the original failure while unblocking unrelated work."""
+    from supervised_evidence import contained, need, seal, sha, verify_record_evidence
+    sidecar = path.with_name("dispatch-no-submit.json")
+    if not sidecar.is_file():
+        return False
+    row = json.loads(sidecar.read_text("utf8"))
+    need(seal(row) == row and seal(original) == original and row.get("status") == "verified_no_submission"
+         and row.get("original_sha256") == sha(path.read_bytes())
+         and original.get("status") == "effect_unverified" and original.get("phase") == "dispatch"
+         and original.get("source_commit") == PINS["gf2"][2] and original.get("do_not_retry") is True
+         and original.get("reason") == "MaaFramework task failed",
+         "Invalid dispatch recognition-only recovery")
+    task_id = row["task_id"]
+    need(type(task_id) is int and original.get("events") == [[task_id,"DotGF2Scope0"]],
+         "Original dispatch receipt does not match the recognition-only trace")
+    verify_record_evidence(root, original)
+    trace = contained(root,row["trace"]["path"]).read_bytes()
+    need(sha(trace) == row["trace"]["sha256"] and dispatch_no_input_trace(trace.decode("utf8"), task_id),
+         "Dispatch native trace does not prove zero input")
+    return True
+
+
 def guard_pending(root, now=None, *, prestart_candidate=None):
     """Keep old cycle evidence without blocking a different daily cycle."""
     today = cycle_game_day(now)
@@ -398,7 +444,13 @@ def guard_pending(root, now=None, *, prestart_candidate=None):
                     and path.parent.name == today and data.get("status") == "effect_unverified"):
                 # Only the exact cancellation command can request this exception; it verifies the original modal.
                 continue
+            if path.name == "dorm-guarded.json":
+                from gf2_dorm_recovery import verified_dorm_no_submission
+                if verified_dorm_no_submission(root, path, data):
+                    continue
             if path.name == "mail.json" and mail_resolution(root,path,data):
+                continue
+            if path.name == "dispatch.json" and dispatch_no_input_resolution(root,path,data):
                 continue
             if verified_prestart_cancellation(root, path, data):
                 continue
@@ -427,6 +479,11 @@ def verified_scope(root, phase, now, binding):
     if phase not in ROOT_NODES or not path.is_file():
         return None
     data=json.loads(path.read_text("utf8"))
+    if phase == "dispatch" and dispatch_no_input_resolution(root, path, data):
+        path = path.with_name("dispatch-confirmed-no-input-retry.json")
+        if not path.is_file():
+            return None
+        data=json.loads(path.read_text("utf8"))
     need((data.get("status"),data.get("phase"),data.get("game_day"),data.get("source_commit"),
           data.get("game_action_performed"))==("native_effect_verified",phase,game_day(now),PINS["gf2"][2],True),
          "No valid terminal GF2 native receipt")
@@ -444,7 +501,7 @@ def verified_scope(root, phase, now, binding):
             continue
         image=data[kind]
         f=contained(root,image["path"])
-        need(f.is_relative_to(path.parent/(phase+"-evidence")) and f.suffix==".png",
+        need(f.is_relative_to(path.parent/(path.stem+"-evidence")) and f.suffix==".png",
              "Native evidence outside the exact phase journal")
         at=stamp(image["captured_at"])
         payload=f.read_bytes()
@@ -488,6 +545,9 @@ def run_native(root, phase, guest, src):
     with exclusive_lock(root/"state"/"pipeline.lock"):
         stop(root)
         path=journal_root(root)/game_day()/f"{phase}.json"
+        if phase == "dispatch" and path.is_file():
+            if dispatch_no_input_resolution(root, path, json.loads(path.read_text("utf8"))):
+                path = path.with_name("dispatch-confirmed-no-input-retry.json")
         if path.exists():
             prior=json.loads(path.read_text("utf8"))
             if prior.get("status")=="native_effect_verified":
@@ -509,7 +569,7 @@ def run_native(root, phase, guest, src):
             return {"status":"observed_only","phase":phase,"game_action_performed":False,"facts":before,
                     "daily_gate_updated":False}
         path.parent.mkdir(parents=True,exist_ok=True)
-        run=path.parent/(phase+"-evidence")
+        run=path.parent/(path.stem+"-evidence")
         run.mkdir(exist_ok=False)
         def recognized_frame(label):
             if guest.identity()!=ident:

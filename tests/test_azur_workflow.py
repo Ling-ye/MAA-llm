@@ -61,6 +61,95 @@ class AzurWorkflowTest(unittest.TestCase):
             self.assertEqual(activity.call_count,0 if pending else 2)
             self.assertEqual(result["weekly-activity"]["status"],"skipped" if pending else "nothing_available")
 
+    def test_fixed_activity_recovery_preserves_seed_receipt_and_never_runs_other_jobs(self):
+        pending = {"status": "pending", "evidence": "original", "time": "original"}
+        ledger = Mock(rows={"home-refill-seeds": pending.copy()})
+        stages = ("home-refill-seeds", "home-cook-bobo", *azur_workflow.ACTIVITY_REWARDS,
+                  "travelogue", "return-morphole")
+        with patch.object(azur_workflow, "Journal", return_value=ledger), \
+             patch("azur.daily_tasks.activity_recovery_ready", return_value=True) as gate, \
+             patch("azur.daily_tasks.activity", return_value={"status": "verified"}) as activity, \
+             patch("azur.home_crops.refill_seeds") as refill, \
+             patch("azur.home_food.cook_bobo") as cook:
+            results = azur_workflow.run_daily(Mock(), stages)
+        self.assertEqual(ledger.rows, {"home-refill-seeds": pending})
+        self.assertEqual([call.args[2] for call in activity.call_args_list],
+                         list(azur_workflow.ACTIVITY_REWARDS))
+        self.assertEqual(gate.call_count, 2)
+        for name in ("home-refill-seeds", "home-cook-bobo", "travelogue", "return-morphole"):
+            self.assertEqual(results[name]["status"], "skipped")
+        refill.assert_not_called()
+        cook.assert_not_called()
+
+    def test_same_reward_or_unrelated_unknown_blocks_activity_recovery(self):
+        for key in ("daily-activity", "weekly-activity", "home-shop", "character-experience"):
+            ledger = Mock(rows={"home-refill-seeds": {"status": "pending"},
+                                key: {"status": "unknown"}})
+            with self.subTest(key=key), patch.object(azur_workflow, "Journal", return_value=ledger), \
+                 patch("azur.daily_tasks.activity_recovery_ready") as gate, \
+                 patch("azur.daily_tasks.activity") as activity:
+                results = azur_workflow.run_daily(Mock(), azur_workflow.ACTIVITY_REWARDS,
+                                                activity_only=True)
+            gate.assert_not_called()
+            activity.assert_not_called()
+            self.assertTrue(all(row["status"] == "skipped" for row in results.values()))
+
+    def test_ambiguity_or_different_recent_surface_blocks_recovery_without_input(self):
+        from azur.daily_tasks import activity_recovery_ready
+        for first, second in ((None, None), ("day", "field"), ("week", None)):
+            client = Mock()
+            with self.subTest(first=first, second=second), \
+                 patch("azur.daily_tasks.activity_recovery_surface", side_effect=(first, second)):
+                self.assertFalse(activity_recovery_ready(client))
+            client.key.assert_not_called()
+            client.click.assert_not_called()
+
+        with patch.object(azur_workflow, "Journal", return_value=Mock(rows={})), \
+             patch("azur.daily_tasks.activity_recovery_ready", return_value=False), \
+             patch("azur.daily_tasks.activity") as activity, \
+             patch("azur.daily_tasks.stow_companion_for_daily") as stow:
+            startup = {}
+            results = azur_workflow.run_daily(Mock(), azur_workflow.ACTIVITY_REWARDS,
+                                            activity_only=True, startup=startup)
+        activity.assert_not_called()
+        stow.assert_not_called()
+        self.assertEqual(startup["stow_companion"]["reason"], "activity_only")
+        self.assertEqual(results["daily-activity"]["status"], "blocked")
+        self.assertEqual(results["weekly-activity"]["status"], "skipped")
+
+    def test_seed_warehouse_over_safe_home_hud_must_not_authorize_rewards(self):
+        from azur.daily_tasks import activity_recovery_surface
+        with patch("azur.daily_tasks.observed_hud", return_value={"in_world_hud": True}), \
+             patch("azur.daily_tasks.close_receipt_point", return_value=None), \
+             patch("azur.daily_tasks.point", return_value=None), \
+             patch("azur.home_crops.warehouse", return_value=True), \
+             patch("azur.daily_tasks.daily_field", return_value=True) as field:
+            self.assertIsNone(activity_recovery_surface(Mock()))
+            field.assert_not_called()
+
+    def test_activity_pending_after_click_blocks_other_tab(self):
+        ledger = Mock(rows={"home-refill-seeds": {"status": "pending"}})
+        def fail(*args):
+            ledger.rows["daily-activity"] = {"status": "pending", "evidence": "new"}
+            raise RuntimeError("lost reward screen after click")
+        with patch.object(azur_workflow, "Journal", return_value=ledger), \
+             patch("azur.daily_tasks.activity_recovery_ready", return_value=True), \
+             patch("azur.daily_tasks.activity", side_effect=fail) as activity:
+            results = azur_workflow.run_daily(Mock(), azur_workflow.ACTIVITY_REWARDS,
+                                            activity_only=True)
+        self.assertEqual(activity.call_count, 1)
+        self.assertEqual(results["daily-activity"]["status"], "partial")
+        self.assertEqual(results["weekly-activity"]["status"], "skipped")
+
+    def test_activity_only_preview_has_fixed_scope_and_rejects_other_actions(self):
+        result, code = azur_workflow.main(["daily", "--activity-only-recovery"])
+        self.assertEqual(code, 0)
+        self.assertEqual(tuple(result["stages"]), azur_workflow.ACTIVITY_REWARDS)
+        self.assertFalse(result["input_sent"])
+        for args in (["--start"], ["--close-on-finish"], ["--stage", "harvest"]):
+            with self.subTest(args=args), self.assertRaises(SystemExit):
+                azur_workflow.main(["daily", "--activity-only-recovery", *args])
+
     def test_activity_chest_audit_separates_claimed_locked_and_unknown(self):
         from azur.daily_tasks import activity_chest_review
         centers=[100,300,500,700,900]
