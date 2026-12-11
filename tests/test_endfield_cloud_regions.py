@@ -25,6 +25,75 @@ class RegionalCloudTests(unittest.TestCase):
                 self.assertEqual(result["risk"],risk)
                 self.assertEqual(result["balance_quantum"],10_000)
 
+    def test_ticket_resume_keeps_first_region_across_interruption_and_failed_retry(self):
+        from runner import game_day
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            for region, color in (("valleyiv", "black"), ("wuling", "blue")):
+                Image.new("RGB", (1280, 720), color).save(root / (region + ".png"))
+
+            def view(region):
+                return {"status": "page_reached", "screen": str(root / (region + ".png"))}
+
+            def read(root, src, parser, *, saved_screen):
+                return saved_screen, parser(None, lambda roi, expected: expected if roi[0] < 1000 else "12万/30万")
+
+            with patch("endfield_cloud_shopping.native_read", side_effect=read), patch(
+                    "endfield_cloud.inspect_page", side_effect=[
+                        view("valleyiv"), KeyboardInterrupt(), RuntimeError("menu not reached"), view("wuling")
+                    ]) as navigate:
+                with self.assertRaises(KeyboardInterrupt):
+                    regions.inspect_tickets(root, None, root / "home.png")
+                self.assertEqual(regions.reviewed_tickets(root, game_day())["valleyiv"]["status"], "verified")
+                partial = regions.inspect_tickets(root, None, root / "current.png")
+                self.assertEqual(partial["status"], "partial")
+                self.assertEqual(partial["regions"]["wuling"]["reason"], "menu not reached")
+                complete = regions.inspect_tickets(root, None, root / "current.png")
+                self.assertEqual(complete["status"], "verified")
+                self.assertEqual(regions.reviewed_tickets(root, game_day()), complete["regions"])
+                self.assertEqual(regions.inspect_tickets(root, None, None), complete)
+                self.assertEqual([c.args[2] for c in navigate.call_args_list],
+                                 ["tickets-valley", "tickets-wuling", "tickets-wuling", "tickets-wuling"])
+                (root / "wuling.png").write_bytes(b"changed")
+                (root / "STOP").touch()
+                with self.assertRaisesRegex(RuntimeError, "STOP"):
+                    regions.inspect_tickets(root, None, None)
+                self.assertEqual(navigate.call_count, 4)
+
+    def test_ticket_menu_recovery_only_retries_after_recognized_back(self):
+        import endfield_cloud as cloud
+        from types import SimpleNamespace
+        from unittest.mock import Mock
+        entry = regions.REGIONAL_PAGES["tickets-wuling"]
+        back, pipeline = regions.leave_ticket_menu()
+        guard = pipeline[back]
+        self.assertEqual(guard["recognition"], "And")
+        self.assertEqual(len(guard["all_of"]), 2)
+        self.assertEqual(guard["action"], {"type": "ClickKey", "param": {"key": 27}})
+        self.assertEqual((guard["max_hit"], guard["on_error"]), (1, []))
+        for outcomes, expected in (([True], [entry]), ([False, False], [entry, back]),
+                                   ([False, True, True], [entry, back, entry])):
+            with self.subTest(outcomes=outcomes), TemporaryDirectory() as directory:
+                root = Path(directory)
+                tasker = Mock()
+                tasker.post_task.side_effect = [SimpleNamespace(done=True, succeeded=v) for v in outcomes]
+                def capture(_, path):
+                    frame = Image.new("RGB", (1280, 720))
+                    frame.putpixel((0, 0), (64, 64, 64))
+                    frame.save(path)
+                    return path
+                with (patch.object(cloud, "window", return_value=13),
+                      patch.object(cloud, "window_pid", return_value=42),
+                      patch.object(cloud, "catalog", return_value={"controller": {}}),
+                      patch.object(cloud, "bind_source_tasker",
+                                   return_value=(None, SimpleNamespace(node_list=[entry]), tasker)),
+                      patch.object(cloud, "capture", side_effect=capture),
+                      patch.object(cloud, "free_cloud_start", return_value={})):
+                    report = cloud.inspect_page(root, root, "tickets-wuling")
+                self.assertEqual([call.args[0] for call in tasker.post_task.call_args_list], expected)
+                self.assertEqual(report["status"], "page_reached" if outcomes[-1] else "failed")
+                self.assertFalse(report["daily_task_submitted"])
+
     def test_wrong_page_and_unreadable_cap_do_not_pass(self):
         with self.assertRaises(ValueError):
             regions.read_tickets("valleyiv", lambda *_:None)

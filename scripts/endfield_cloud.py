@@ -51,6 +51,8 @@ def description(step, index):
     if step in {"launch", "close", "daily-audit"}:
         return {"step": step, "kind": "lifecycle" if step != "daily-audit" else "audit",
                 "adapter_available": True}
+    if step == "regional-tickets":
+        return {"step": step, "kind": "balance_inspection", "adapter_available": True}
     task = task_name(step)
     if not task or task not in index["tasks"]:
         raise ValueError("Unknown CloudWeb source task for " + step)
@@ -694,6 +696,10 @@ def inspect_page(root, src, page, review=None, *, expected_window=None):
     from endfield_mxu_basic import match_review
     run = root / "runs" / ("endfield-cloud-view-" + uuid.uuid4().hex)
     run.mkdir(parents=True)
+    ticket_page = page in {"tickets-valley", "tickets-wuling"}
+    if ticket_page and expected_window is None:
+        hwnd = window(src)
+        expected_window = (hwnd, window_pid(hwnd))
     with ExitStack() as stack:
         options = {"expected_window": expected_window} if expected_window else {}
         ctl, res, tasker = bind_source_tasker(src,root,run,catalog("endfield")["controller"],stack,**options)
@@ -723,26 +729,39 @@ def inspect_page(root, src, page, review=None, *, expected_window=None):
         if page == "credit":
             # Use only the official shop tab navigation; never claim or buy during inspection.
             overrides["CreditShoppingInShop"] = {"next": []}
+        def navigate(node, pipeline, timeout):
+            if (root / "STOP").exists():
+                raise RuntimeError("STOP prevents navigation")
+            if expected_window:
+                hwnd = window(src)
+                if (hwnd, window_pid(hwnd)) != expected_window:
+                    raise RuntimeError("CloudShell changed before navigation")
+            job = tasker.post_task(node, pipeline)
+            try:
+                deadline = time.monotonic() + timeout
+                while not job.done:
+                    if (root / "STOP").exists() or time.monotonic() > deadline:
+                        raise RuntimeError("Source navigation stopped or timed out")
+                    time.sleep(.2)
+            finally:
+                if not job.done:
+                    tasker.post_stop().wait()
+            return job.succeeded
+
         if expected_window:
             from PIL import Image
             with Image.open(before) as screen:
                 if not any(high - low >= 8 for low, high in screen.convert("RGB").getextrema()):
                     raise RuntimeError("CloudShell capture became blank; no game-entry input sent")
-            hwnd = window(src)
-            if (hwnd, window_pid(hwnd)) != expected_window or (root / "STOP").exists():
-                raise RuntimeError("CloudShell changed or STOP requested before game entry")
-        job = tasker.post_task(entry, overrides)
-        try:
-            deadline = time.monotonic() + 180
-            while not job.done:
-                if (root / "STOP").exists() or time.monotonic() > deadline:
-                    raise RuntimeError("Source navigation stopped or timed out")
-                time.sleep(.2)
-        finally:
-            if not job.done:
-                tasker.post_stop().wait()
+        reached = navigate(entry, overrides, 180)
+        if not reached and ticket_page:
+            from endfield_cloud_regions import leave_ticket_menu
+            capture(ctl, run / "stalled.png")
+            node, back = leave_ticket_menu()
+            if navigate(node, back, 12):
+                reached = navigate(entry, overrides, 180)
         screen = capture(ctl, run / "after.png")
-        return {"status":"page_reached" if job.succeeded else "failed","entry":entry,
+        return {"status":"page_reached" if reached else "failed","entry":entry,
                 "screen":str(screen),"daily_task_submitted":False}
 
 

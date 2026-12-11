@@ -99,6 +99,19 @@ def inspection_overrides(page):
     return {"ResourceRecycleClickCollectPrompt" + recycle[page]: {"next": []}} if page in recycle else {}
 
 
+def leave_ticket_menu():
+    # A region switch can leave this overlay open above the native navigation menu.
+    name = "DotLeaveVerifiedRegionalPage"
+    return name, {name: {
+        "recognition": "And", "all_of": [
+            {"recognition": "OCR", "roi": [18, 8, 318, 41], "expected": ["^地区建设$"]},
+            {"recognition": "OCR", "roi": [1077, 12, 124, 32], "expected": [r"\d[\d,]*万?\s*/\s*\d[\d,]*万?"]},
+        ],
+        "action": {"type": "ClickKey", "param": {"key": 27}},
+        "next": [], "on_error": [], "max_hit": 1, "timeout": 2500, "post_delay": 1800,
+    }}
+
+
 def read_tickets(region, ocr):
     title = {"valleyiv": "四号谷地物资调度", "wuling": "武陵物资调度"}[region]
     if not ocr([22, 10, 264, 37], title):
@@ -170,25 +183,36 @@ def inspect_tickets(root, src, review):
     from endfield_cloud_shopping import native_read
     from endfield_extra_audit import sha
     from runner import atomic_json, game_day
-    rows = {}
-    for region,page in (("valleyiv","tickets-valley"),("wuling","tickets-wuling")):
+    day = game_day()
+    path = ticket_receipt(root, day)
+    rows = reviewed_tickets(root, day)
+
+    def report():
+        complete = all(row["status"] == "verified" for row in rows.values())
+        return {"game_day": day, "status": "verified" if complete else "partial",
+                "game_action_performed": False, "regions": rows}
+
+    for region, page in (("valleyiv", "tickets-valley"), ("wuling", "tickets-wuling")):
+        if rows[region]["status"] == "verified":
+            continue
+        if (root / "STOP").exists() or game_day() != day:
+            raise RuntimeError("STOP or game-day change before regional navigation")
         try:
-            result = inspect_page(root,src,page,review)
+            result = inspect_page(root, src, page, review)
             review = Path(result["screen"])
             if result["status"] != "page_reached":
                 raise RuntimeError("MaaEnd did not reach the regional ticket page")
-            _, value = native_read(root,src,lambda _,ocr:read_tickets(region,ocr),saved_screen=review)
-            rows[region] = {"status":"verified", **value, "evidence":{"path":str(review),"sha256":sha(review)}}
+            _, value = native_read(root, src, lambda _, ocr: read_tickets(region, ocr), saved_screen=review)
+            proof = {"path": str(review), "sha256": sha(review)}
+            if any(row.get("evidence", {}).get("sha256") == proof["sha256"] for row in rows.values()):
+                raise ValueError("The two regional balances need distinct page evidence")
+            rows[region] = {"status": "verified", **value, "evidence": proof}
         except (OSError, ValueError, RuntimeError) as err:
-            rows[region] = {"status":"blocked","reason":str(err)}
-    report = {"game_day":game_day(), "status":"verified" if all(
-              row["status"]=="verified" for row in rows.values()) else "partial",
-              "game_action_performed":False, "regions":rows}
-    # A failed repeat probe must not erase today's verified balance.
-    path = ticket_receipt(root, report["game_day"])
-    if report["status"] == "verified" or not path.exists():
-        atomic_json(path,report)
-    return report
+            rows[region] = {"status": "blocked", "reason": str(err)}
+        if game_day() != day:
+            raise RuntimeError("Game day changed while inspecting regional balance")
+        atomic_json(path, report())
+    return report()
 
 
 def read_recycle_reminder(region, frame, ocr):

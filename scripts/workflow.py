@@ -39,6 +39,12 @@ def load_workflows(path, game_filter=None):
         steps = block["steps"]
         if block["transport"] != transport or not steps:
             raise ValueError(f"{game} needs transport={transport} and at least one step. Review the current example workflow.")
+        if game == "endfield" and not any(step.get("id") == "regional-tickets" for step in steps):
+            # Existing local profiles are not overwritten when new steps are shipped.
+            for index, step in enumerate(steps):
+                if step.get("id") == "launch":
+                    steps.insert(index + 1, {"id": "regional-tickets", "adapter": "cloud"})
+                    break
         ids = set()
         for step in steps:
             if (not set(step) <= {"id","adapter","phase","region","unit","cycle"}
@@ -61,6 +67,12 @@ def step_command(game, step, args, mode):
     if game == "endfield":
         from endfield_cloud import cloud_extra, runnable, task_name
         from endfield_cloud_audit import NATIVE_REVIEW
+        if adapter == "cloud" and sid == "regional-tickets":
+            if mode == "preview":
+                return ["endfield_cloud.py", "regional-plan"]
+            if execute:
+                return ["endfield_cloud.py", sid, "--execute", "--home-evidence", get("home_evidence")]
+            raise ValueError("Regional ticket inspection supports preview or execute")
         if adapter != "cloud" or (not task_name(sid) and sid not in {"launch", "daily-audit"}):
             raise ValueError("Unknown Endfield cloud adapter or phase")
         if sid.startswith("transfer-"):

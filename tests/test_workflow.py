@@ -16,6 +16,21 @@ class WorkflowTest(unittest.TestCase):
     def setUp(self):
         self.path = w.PROJECT/"config.example"/"daily-workflows.json"
 
+    def test_regional_tickets_on_existing_profile_uses_cloud_adapter(self):
+        data = json.loads(self.path.read_text("utf8"))
+        steps = data["games"]["endfield"]["steps"]
+        steps[:] = [s for s in steps if s["id"] != "regional-tickets"]
+        with tempfile.TemporaryDirectory() as directory:
+            original = Path(directory) / "profile.json"
+            original.write_text(json.dumps(data), encoding="utf8")
+            steps = w.load_workflows(original, "endfield")["games"]["endfield"]["steps"]
+        ids = [s["id"] for s in steps]
+        self.assertEqual(ids[ids.index("launch") + 1], "regional-tickets")
+        step = steps[ids.index("regional-tickets")]
+        args = argparse.Namespace(home_evidence="current.png")
+        self.assertEqual(w.step_command("endfield", step, args, "execute"),
+                         ["endfield_cloud.py", "regional-tickets", "--execute", "--home-evidence", "current.png"])
+
     def test_every_configured_step_has_a_fixed_preview(self):
         cfg = w.load_workflows(self.path)
         for game, metadata in cfg["games"].items():

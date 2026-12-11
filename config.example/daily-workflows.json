@@ -14,6 +14,10 @@
           "adapter": "cloud"
         },
         {
+          "id": "regional-tickets",
+          "adapter": "cloud"
+        },
+        {
           "id": "safe-maintenance",
           "adapter": "cloud"
         },

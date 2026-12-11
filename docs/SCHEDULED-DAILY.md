@@ -43,7 +43,10 @@ The ordered route and maximum three attempts are in `config.example/scheduled-da
    existing CloudWeb close. After egg hunting, Blue's reviewed close returns to
    the 森彩灵蝶 boss teleport in 新芽山谷, applies the highest unlocked difficulty for
    that map, verifies the landing and difficulty, then closes the bound CloudShell.
-   The supervised daily CLI can perform the same handoff with
+   For a scheduled run authorized only to close the idle Blue window, add
+   `--window-only` to `close-idle --game azur`. This checks the same PID, current
+   frame and pending journal, then closes the window without navigating in game.
+   The supervised daily CLI can perform the return and handoff with
    `daily --stage return-morphole --execute --close-on-finish`. An active
    battle, user interaction, pending transaction or rare sighting must be
    reconciled under the target adapter's own rules before cleanup.

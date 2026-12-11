@@ -207,6 +207,32 @@ class ScheduledDailyTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Evidence file is not from the current game day"):
             self.step("record", "arknights", "report.json", True)
 
+    def test_azur_window_only_closes_reviewed_target_without_running_daily_return(self):
+        from contextlib import nullcontext
+        from unittest.mock import Mock
+        from PIL import Image
+        from scheduled_cleanup import close_reviewed
+        proof = self.root / "idle.png"
+        image = Image.new("RGB", (1280, 720))
+        image.save(proof)
+        cloud = Mock()
+        cloud.window.pid = 123
+        cloud.window.hwnd = 456
+        cloud.frame.return_value = image
+        hits = [{"game": "azur", "name": "azp-cloud", "pid": 123}]
+        args = argparse.Namespace(action="close-idle", game="azur", execute=True,
+                                  receipt=proof, reviewed_idle=True, window_only=True)
+        observations = iter([hits, []])
+        with (patch("azur.session.connect", return_value=nullcontext(cloud)),
+              patch("azur.handoff.window_identity", return_value={"pid": 123}),
+              patch("azur.handoff._close", return_value={"status": "closed"}) as close,
+              patch("azur.daily_return.finish", side_effect=AssertionError("unexpected game input"))):
+            result, code = batch.step(args, self.root, POLICY, observe=lambda: next(observations),
+                                      targets=self.targets, clock=NOW, cleanup=close_reviewed)
+            self.assertEqual((result["status"], code), ("closed", 0))
+            self.assertTrue(close.call_args.args[2]["window_only"])
+            self.assertNotIn("daily_return", close.call_args.args[2])
+
     def test_stop_and_worker_prevent_even_reviewed_close(self):
         action = lambda *_: self.fail("unexpected close")
         args = ("close-idle", "gf2", "proof.json", True, True)

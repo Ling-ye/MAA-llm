@@ -186,7 +186,7 @@ if (-not $chrome) { throw '未找到 Chrome。请将 $chrome 指向实际安装�
 日活 100 不代表地区日常完成。进入已登录的 CloudWeb 后：
 
 1. `python scripts/endfield_cloud.py regional-plan` 列出固定步骤、MaaEnd 入口和验收口径。
-2. `python scripts/endfield_cloud.py regional-tickets --home-evidence <当前帧> --execute` 用原生导航和 OCR 分别抄取四号谷地、武陵的余额与界面上限。带「万」的余额仅作溢出检查，不能当交易报价或据此消费。
+2. `python scripts/workflow.py step --game endfield --step regional-tickets --mode execute --home-evidence <当前帧>` 用原生导航和 OCR 分别抄取四号谷地、武陵的余额与界面上限。每读到一个区就保存当天的证据。中断后用当前帧重入同一命令，它校验原图和哈希，只补缺失或无效的区；当天两区已验收就直接返回。带「万」的余额仅作溢出检查，不能当交易报价或据此消费。
 3. `inspect --page depot-valley` / `depot-wuling` 打开仓储页后，用 `inspect --page tail-list` 只进入「我转交的委托」。先通过 `tail-*` 检查/领取尾款；若共用跨区列表，实际币种以奖励弹窗为准，不能按入口归属或重复领取。随后逐五仓复查。按 `transfer-*` 订单账本预约，经确认的装箱采纳或白色快速转交可用 `regional-depot-submit --step transfer-<节点> --home-evidence <预约帧> --execute` 调固定 MaaEnd 节点，一次只发送一个已预约的控制；分别以报价/库存差额、已发单页面验收。材料选择和实际订单仍需监督。禁用整条自动运送回退；等待接单或派送不是尾款到账，提交未知不重放。
 4. `inspect --page recycle-valley` / `recycle-wuling` 只打开采集提示，不领取。用 `regional-recycle --step recycle-valleyiv` / `recycle-wuling` 让 MaaEnd 读取任务提示、收取一次并重开该区作验收。新运行保存回收识别与奖励画面；同区收完后再次打开提示页可用 `regional-recycle-verify --step recycle-<地区> --home-evidence <收完后的采集提示PNG> --execute` 核对原任务和前后提示；未显示的资源数量不写。不存在可处理项只记观察；无法识别或待确认不能记已领。
 5. `run --step environment-monitoring` 调原生监测；`inspect --page monitor-overview` 只看总览。郊外、界石两处逐卡验收；部分收录不算通过。
