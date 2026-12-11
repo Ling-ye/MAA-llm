@@ -92,6 +92,14 @@ def locations(data, old):
             add("habitat", r["id"], [r["wx"], r["wz"], r["wy"]], [r["n"]])
     for site in sites.values():
         site["boss_levels"] = {b["name"]: b["level"] for b in bosses}
+        # The low bat colonies share a floor with the native 常青之庭 boss transfer.
+        # Its drawer is useful for travel, never as an attack target or cave receipt.
+        entrances = [b for b in bosses if b["name"]=="怯影之翼" and site["cave"]
+                     and abs(site["height"]-b["height"])<=3
+                     and math.dist(b["xy"],(site["x"],site["y"]))<=390]
+        if len(entrances)==1:
+            gate=entrances[0];x,y=gate["xy"]
+            site["cave_entry"]={"Name":gate["name"],"X":x,"Y":y,"LandingX":x,"LandingY":y,"ArrivalRadius":312}
         site["bosses"] = [
             b for b in bosses if math.dist(b["xy"], (site["x"], site["y"])) <= 160
         ]

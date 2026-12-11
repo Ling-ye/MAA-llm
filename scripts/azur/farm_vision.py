@@ -195,3 +195,65 @@ def read_level_rows(frame, regions):
         for result, b in zip(results, boxes)
         if result[0] and result[1] >= 0.65
     ]
+
+
+def reread_bat_plates(frame, rows, *, include_levels=False):
+    """Read the lower line of a level plate at two scales, preserving OCR provenance."""
+    import re
+    import cv2
+    import numpy as np
+
+    from .farm_combat import FAMILIES
+    aliases={"小夜蟠":"小夜蝠","小夜螺":"小夜蝠"}
+    names={"小夜蝠","夜蝠","影蝠","怯影之翼"}
+    hints=[r for r in rows if r["score"]>=.65 and
+           (r["text"].strip() in aliases or r["text"].strip() in ("小夜","怯影之","怯影"))]
+    if include_levels:
+        for lv in rows:
+            if not lv.get("box") or lv["score"]<.72 or not re.match(r"(?i)^lv[.． ]*\d{1,3}",lv["text"]):
+                continue
+            x,y=lv["center"]
+            if not (250<x<1680 and 70<y<860) or any(abs(x-h["center"][0])<60 and 0<h["center"][1]-y<65 for h in hints):
+                continue
+            if any(r["text"].strip() in FAMILIES and abs(r["center"][0]-x)<70 and 0<r["center"][1]-y<60 for r in rows):
+                continue
+            h=max(9,lv["box"][3]-lv["box"][1])
+            if not 8<=h<=48:
+                continue
+            hints.append({"center":(x,y+h),"box":(x-25,y+h/2,x+25,y+1.5*h),"score":lv["score"]})
+    if not hints:
+        return []
+    from azp.ocr_engine import get_ocr
+    image=cv2.cvtColor(np.asarray(frame.convert("RGB").resize((1920,1080))),cv2.COLOR_RGB2BGR)
+    found=[]
+    for hint in hints:
+        x,y=hint["center"]
+        levels=[r for r in rows if re.search(r"(?i)lv[.．]?\s*\d{1,3}",r["text"]) and
+                0<y-r["center"][1]<60 and abs(x-r["center"][0])<80 and r.get("box")]
+        if len(levels)!=1:
+            continue
+        lv=levels[0];lx,ly=lv["center"];x1,y1,x2,y2=map(int,lv["box"])
+        h=max(9,y2-y1);left=max(0,round(lx-5*h));top=max(0,y2-4)
+        crop=image[top:min(1080,y2+4*h), left:min(1920,round(lx+6*h))]
+        if not crop.size:
+            continue
+        reads=[]
+        for factor in (2.5,4):
+            enlarged=cv2.resize(crop,None,fx=factor,fy=factor,interpolation=cv2.INTER_CUBIC)
+            detected,_=get_ocr()(enlarged)
+            options=[(str(raw).strip(),float(score),np.asarray(points,dtype=float)/factor+[left,top])
+                     for points,raw,score in detected or []
+                     if score>=.72 and (str(raw).strip() in names or str(raw).strip() in aliases)]
+            if len(options)!=1:
+                break
+            reads.append(options[0])
+        if len(reads)==2 and aliases.get(reads[0][0],reads[0][0])==aliases.get(reads[1][0],reads[1][0]):
+            name,_,points=reads[-1]
+            center=points.mean(axis=0)
+            if abs(center[0]-lx)>80 or not 0<center[1]-ly<65:
+                continue
+            low,high=points.min(axis=0),points.max(axis=0)
+            found.append({"text":aliases.get(name,name),"center":center.tolist(),"box":[*low,*high],
+                          "score":min(row[1] for row in reads),"ocr_reads":[row[0] for row in reads],
+                          "paired_level":int(re.search(r"\d+",lv["text"])[0])})
+    return found

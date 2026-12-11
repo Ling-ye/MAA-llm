@@ -7,7 +7,17 @@ from runner import atomic_json,exclusive_lock
 from azur_session_stages import quest_interaction
 
 import argparse
-def read(p):return json.loads(p.read_text("utf-8-sig"))
+def read(p):
+    # A Windows reader can briefly race the producer's atomic replace.
+    until = time.monotonic()+2
+    while True:
+        try:
+            return json.loads(p.read_text("utf-8-sig"))
+        except PermissionError as exc:
+            if getattr(exc,"winerror",None) not in (5,32,33) or time.monotonic()>=until:
+                raise
+            time.sleep(.05)
+
 
 def decide(q,rows,attempt):
     text=[r["text"] for r in rows]

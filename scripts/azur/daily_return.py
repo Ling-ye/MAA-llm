@@ -90,7 +90,7 @@ def finish(client, journal):
     journal.save(
         STAGE, status="level_verified", landing=landing, highest_unlocked=highest
     )
-    final, _ = position(client, atlas)
+    final, _ = position(client, atlas, end_species_tracking=True)
     if math.dist(final, landing["position"]) > LANDING_TOLERANCE:
         raise RuntimeError("Player is no longer at the 森彩灵蝶 boss teleport")
     stable_field(client, field(client))

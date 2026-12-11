@@ -1,5 +1,6 @@
 """Local-only matcher for the installed AzurAssistant manifest and ok-ap feature image."""
 
+import re
 from functools import cache
 import json
 import cv2
@@ -18,7 +19,17 @@ def quest_ocr():
 
 def world_quest_marker(frame, rows, title, ranges):
     """Match the tracked journal glyph above a distance label in this same frame."""
-    if not title or not ranges:
+    if not title:
+        return None
+    # A flying mount can cover only the letter m. Accept bare digits only
+    # through the same positive match to the tracked quest glyph below.
+    ranges = list(ranges)
+    for text,(x,y) in rows:
+        if 270 < x < 1160 and 70 < y < 610 and re.fullmatch(r"[1-9]\d{0,3}",text.strip()):
+            candidate = (int(text),x,y)
+            if candidate not in ranges:
+                ranges.append(candidate)
+    if not ranges:
         return None
     headers = [
         round(y)
@@ -41,29 +52,42 @@ def world_quest_marker(frame, rows, title, ranges):
         return np.dstack([blue, white])
 
     y = headers[0]
-    glyph = layers(rgb[y - 10 : y + 11, 22:45])
-    if np.count_nonzero(glyph[:, :, 0] > 0.55) < 12:
+    header = rgb[y-10:y+11,22:45]
+    glyph = layers(header)
+    if np.count_nonzero(glyph[:,:,0]>.55)<12:
         return None
-    templates = [cv2.resize(glyph, (size, size)) for size in (20, 24, 28, 32)]
-    hits = []
-    for distance, x, y in ranges:
-        cx, cy = round(x), round(y)
-        left, top = max(0, cx - 22), max(0, cy - 47)
-        roi = layers(rgb[top : cy - 6, left : min(1280, cx + 23)])
-        for tpl in templates:
-            size = tpl.shape[0]
-            if min(roi.shape[:2]) < size:
+    templates=[]
+    for size in (20,24,28,32):
+        color=cv2.resize(header,(size,size))
+        h,s,v=cv2.split(cv2.cvtColor(color,cv2.COLOR_RGB2HSV).astype(np.float32))
+        mask=(((np.abs(h-100)<12)&(s>33)&(v>160))|((s<55)&(v>216))).astype(np.uint8)
+        templates.append((size,cv2.resize(glyph,(size,size)),color,mask))
+    hits=[]
+    for distance,x,y in ranges:
+        cx,cy=round(x),round(y)
+        left,top=max(0,cx-29),max(0,cy-49)
+        patch=rgb[top:cy-5,left:min(1280,cx+30)]
+        if not patch.size:
+            continue
+        roi=layers(patch)
+        for size,tpl,color,mask in templates:
+            if min(roi.shape[:2])<size:
                 continue
-            score_map = cv2.matchTemplate(roi, tpl, cv2.TM_CCOEFF_NORMED)
-            _, score, _, (u, v) = cv2.minMaxLoc(score_map)
-            if (
-                score >= 0.61
-                and abs(left + u + size / 2 - x) <= 6
-                and 18 <= y - (top + v + size / 2) <= 36
-            ):
-                hits.append((distance, x))
-                break
-    return hits[0] if len(hits) == 1 else None
+            _,score,_,(u,v)=cv2.minMaxLoc(cv2.matchTemplate(roi,tpl,cv2.TM_CCOEFF_NORMED))
+            if not (score>=.61 and abs(left+u+size/2-x)<=8 and 18<=y-(top+v+size/2)<=36):
+                # A white mount wing behind the glyph changes the background.
+                # Under the stricter foreground match it contributes no pixels.
+                if mask.sum()<24:
+                    continue
+                scores=cv2.matchTemplate(patch,color,cv2.TM_CCOEFF_NORMED,mask=mask)
+                scores[~np.isfinite(scores)]=-1
+                _,score,_,(u,v)=cv2.minMaxLoc(scores)
+                if not (score>=.70 and abs(left+u+size/2-x)<=8 and 18<=y-(top+v+size/2)<=36):
+                    continue
+            hits.append((distance,x))
+            break
+    return hits[0] if len(hits)==1 else None
+
 
 
 @cache

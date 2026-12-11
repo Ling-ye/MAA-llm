@@ -13,7 +13,7 @@ from azur_session_stages import (
     combat_subject,
     hud_confirms_quest,
     journal_instruction,
-    match_quest_step,
+    match_quest_step, match_journal_hud_goal,
     quest_interaction,
     journal_entries,
     journal_tabs,
@@ -25,7 +25,7 @@ from azur_session_stages import (
 )
 from runner import atomic_json
 from azur_navigation import NavigationResult
-from azur.flight import climb, descend, dismount, flight_mode, land_on_foot
+from azur.flight import climb, descend, dismount, flight_mode, land_on_foot, takeoff
 from .resources import catalog
 from .clock import CLOCK_READER, advance_quest_time
 from .completion import observe_goal
@@ -106,6 +106,63 @@ def held_at_goal(event, step):
     )
 
 
+def requested_escort_entry(entries, title):
+    matches = [entry for entry in entries if entry[0] == title]
+    if len(matches) != 1:
+        raise RuntimeError("The requested escort could not be uniquely selected in the current journal")
+    return matches[0]
+
+
+def journal_menu_entry(frame):
+    """The pause menu's top shortcut strip includes 任务, 编队 and 游记."""
+    from azur_cloud import words
+    rows = [r for r in words(frame,(1220,5,1880,128)) if r["score"] >= .75]
+    labels = {r["text"].strip() for r in rows}
+    if not {"编队","游记"} <= labels:
+        return None
+    names = [r["center"] for r in words(frame,(1230,52,1323,126))
+             if r["score"]>=.8 and r["text"].strip()=="任务"]
+    if len(names)==1:
+        x,y = names[0]
+        return x,y-34  # The pictogram above the caption owns the click target.
+    return None
+
+
+def combat_rejects_journal(frame):
+    from azur_cloud import words
+    return any("战斗中无法查看任务" in r["text"].replace(" ","")
+               for r in words(frame,(660,92,1260,193)))
+
+
+def open_quest_journal(client, *, shortcut=None, disengage=False):
+    escape_steps = (["d","shift"], ["w","d","shift"], ["w","shift"])
+    for attempt in range(1+len(escape_steps) if disengage else 1):
+        if shortcut:
+            client.click(shortcut)
+            shortcut = None
+        else:
+            client.key("j")
+        # Capture the one-second toast before doing slow journal OCR.
+        frames = []
+        for _ in range(4):
+            time.sleep(.15)
+            frames.append(client.frame())
+        if not any(combat_rejects_journal(f) for f in frames[1:]):
+            return client.wait(journal_open,timeout=9,description="current quest journal")
+        if not disengage or attempt==len(escape_steps):
+            break
+        frame = client.frame()
+        if journal_menu_entry(frame):
+            client.key("esc")
+            frame = client.wait(world,description="field for journal disengagement")
+        if not world(frame) or flight_mode(frame)!="on_foot":
+            break
+        client.check()
+        if not client.backend.hold_keys(escape_steps[attempt],2.4,gw=client.window):
+            raise RuntimeError("Quest disengage movement was not delivered")
+    raise QuestNavigationBlocked("战斗中无法查看任务")
+
+
 def journal_open(frame):
     from .vision import labels, quest_ocr
 
@@ -116,7 +173,7 @@ def journal_open(frame):
     return journal_tabs(frame, words) is not None
 
 
-def quest_panel(client, directory, state):
+def quest_panel(client, directory, state, *, retrack_escort=None):
     from azp.vision import mask_uid_image
     from .story import StoryAtPin, settle_quest_field
     from .vision import (
@@ -131,7 +188,7 @@ def quest_panel(client, directory, state):
             return known
         detail = state.get("journal_instructions", {}).get(title)
         if detail:
-            return match_quest_step([(None, detail["goal"])], tracker)
+            return match_journal_hud_goal(detail["goal"], tracker)
         return None
 
     from .vision import interact_prompt
@@ -318,6 +375,14 @@ def quest_panel(client, directory, state):
         # The supervising agent can choose an OCR label on an unfamiliar quest
         # screen without receiving the image or competing for the input lock.
         frame, shown, observation = capture(label)
+        if reason=="Current quest needs a world marker or an interaction":
+            selected=state.get("selected_side_quest")
+            if world_quest_marker(frame,shown,selected,world_ranges(shown)):
+                return frame,shown,observation
+            goal=state.get("journal_instructions",{}).get(selected,{}).get("goal","")
+            escort=re.fullmatch(r"(?:护送|跟随|押送)(.+)",goal)
+            if escort and any(t==escort[1] and (x>320 or y>310) and 70<y<610 for t,(x,y) in shown):
+                return frame,shown,observation
         if story_skip_point(frame) or story_skip_confirmation(shown):
             return frame, shown, observation
         if label == "quest-story-choice" and handover_screen(
@@ -922,22 +987,35 @@ def quest_panel(client, directory, state):
             )
             >= 2
         ):
-            client.key("esc")
-            client.wait(world, timeout=12)
+            entry = journal_menu_entry(f)
+            if entry:
+                open_quest_journal(client, shortcut=entry, disengage=True)
+            else:
+                client.key("esc")
+                client.wait(world, timeout=12)
             f, items = rows()
         if category(items) is None and not page_tabs(f, items):
             if world(f):
-                client.key("j")
-                time.sleep(1)
+                from azur_cloud import ScreenTimeout
+                try:
+                    open_quest_journal(client, disengage=True)
+                except ScreenTimeout:
+                    # Re-observe the actual scene before taking the normal menu route.
+                    pass
             f, items = rows()
             if category(items) is None and not page_tabs(f, items):
                 if world(f):
                     client.key("esc")
                     time.sleep(0.8)
                 f, items = rows()
-                button = named(items, {"任务", "任务手册", "任务列表"})
-                if button:
-                    click(button)
+                shortcut = journal_menu_entry(f)
+                if shortcut:
+                    open_quest_journal(client, shortcut=shortcut, disengage=True)
+                else:
+                    button = named(items, {"任务", "任务手册", "任务列表"})
+                    if button:
+                        click(button)
+                        client.wait(journal_open, timeout=12, description="verified quest journal")
                 f, items, _ = capture("quest-menu")
         footer = page_tabs(f, items)
         known_tabs = state.setdefault("journal_tab_indices", {})
@@ -1131,11 +1209,17 @@ def quest_panel(client, directory, state):
             state["quest_counter"] = total
         controls = TRACK_ON | TRACK_OFF
         visible = entries(items)
+        if retrack_escort and not any(title==retrack_escort for title,_ in visible):
+            scan_pages(retrack_escort)
+            visible=entries(items)
+            if not any(title==retrack_escort for title,_ in visible):
+                raise RuntimeError("The requested escort is absent from the current task journal")
         pending = state.get("pending_quest_completions", {})
         scan_complete = False
-        if visible and (
-            pending
-            or state.get("journal_inventory", {}).get("run") != state["quest_run_id"]
+        requested_visible = any(t == state.get("first_quest") for t, _ in visible)
+        if visible and not retrack_escort and (
+            pending or (not requested_visible and
+                        state.get("journal_inventory", {}).get("run") != state["quest_run_id"])
         ):
             scan_complete = scan_pages()
             visible = entries(items)
@@ -1188,7 +1272,7 @@ def quest_panel(client, directory, state):
         verified = state.get("verified_side_quests", {})
         # The game clock advances during other quests. Re-read the objective
         # when the journal is already open, without waiting on a wall clock.
-        for t, point in visible:
+        for t, point in (() if retrack_escort else visible):
             if t not in waiting or t in state.get("deferred_this_pass", {}):
                 continue
             click(point)
@@ -1317,6 +1401,8 @@ def quest_panel(client, directory, state):
             and t not in verified
             and t not in state.get("deferred_this_pass", {})
         ]
+        if retrack_escort:
+            choices = [requested_escort_entry(choices, retrack_escort)]
         state.pop("selected_side_quest", None)
         if visible and not choices:
             candidates = [
@@ -1352,9 +1438,16 @@ def quest_panel(client, directory, state):
                 state.pop("first_quest")
             detail = read_journal_goal(f, items, title)
             if detail:
+                from azur_flight_scan import SCENES as FIELD_SCENES
+                headers = [t for t,(x,y) in items if x>480 and 88<y<145 and title in t]
+                regions = [key for key,scene in FIELD_SCENES.items() if any(scene.name in t for t in headers)]
+                if len(regions)==1:
+                    detail=dict(detail,map_id=regions[0])
                 state.setdefault("journal_instructions", {})[title] = dict(
                     detail, evidence=str(path)
                 )
+            if retrack_escort and (not detail or not re.match(r"^(护送|跟随|押送).+",detail["goal"])):
+                raise RuntimeError("The selected task no longer displays an escort instruction")
             atomic_json(directory / "state.json", state)
         if not named(items, controls):
             available = [
@@ -1481,7 +1574,7 @@ def quest_panel(client, directory, state):
             f, items = rows()
     from azp.vision import check_hud_state
     from .navigation import (
-        QUEST_TELEPORT_DISTANCE_M, descend_at_quest, flight_climb_seconds,
+        QUEST_TELEPORT_DISTANCE_M, descend_at_quest, finish_quest_landing, flight_climb_seconds,
     )
 
     def set_tracking(title, enabled):
@@ -1509,6 +1602,8 @@ def quest_panel(client, directory, state):
         if toggle:
             click(toggle)
             frame, words = rows()
+            if any(any(term in t for term in ("放弃任务","重置任务","重新开始任务")) for t,_ in words):
+                raise RuntimeError("Native quest abandonment or reset confirmation: input stopped")
         if enabled and tracked_map(frame, words, title):
             _, _, p = capture("quest-tracking-on-map", (frame, words))
             state["quest_destination_map"] = str(p)
@@ -1653,15 +1748,44 @@ def quest_panel(client, directory, state):
         )
         return target, on_frame, on_words
 
+    if retrack_escort:
+        title=state.get("selected_side_quest")
+        instruction=state.get("journal_instructions",{}).get(title,{})
+        goal=instruction.get("goal","")
+        if title!=retrack_escort or not re.match(r"^(护送|跟随|押送).+",goal):
+            raise RuntimeError("Selected escort and current journal instruction do not match")
+        history=state.setdefault("escort_retrack_history",[])
+        event={"title":title,"goal":goal,"time":time.time(),"phase":"opening_journal"}
+        history.append(event)
+        atomic_json(directory/"state.json",state)
+        _,_,off=set_tracking(title,False)
+        event.update(phase="tracking_off_verified",off=str(off))
+        atomic_json(directory/"state.json",state)
+        after,shown,on=set_tracking(title,True)
+        if not world(after) or not hud_confirms_quest(shown,title,goal,state.get("listed_side_quests",{})):
+            raise RuntimeError("Retargeted escort was not confirmed on the field HUD")
+        event.update(phase="tracking_on_verified",on=str(on))
+        key=title+"/"+goal+"/"+str(instruction.get("map_id"))
+        old=state.get("field_range_routes",{}).pop(key,None)
+        if old:
+            event["previous_range_route"]=old  # NPC position can change after a native retarget.
+        state["refresh_quest_map"]=True
+        atomic_json(directory/"state.json",state)
+        return "escort_retracked"
+
+    attempted_marker_flight = set()
+    coarse_approach = None
     previous = None
     previous_forward_frame = None
     close_follow_since = None
+    close_follow_steps = 0
     marker_turn_attempts = 0
     stalls = 0
     last_objective = None
     last_interaction = None
     marker_id = None
     live_mark = None
+    last_glyph_at = None
     compared = set()
     camera_searches = set()
     sonar_checked = set()
@@ -1834,11 +1958,44 @@ def quest_panel(client, directory, state):
             if title in state.get("verified_side_quests", {}):
                 return "progress"
             continue
+        identity=(title,(objective[0] or objective[1]) if objective else tracker)
+        if marker_id!=identity:
+            marker_id=identity
+            live_mark=last_glyph_at=previous=None
+            stalls=steered=0
+        if icon_marker:
+            live_mark=icon_marker
+            last_glyph_at=time.monotonic()
+        elif last_glyph_at is not None and time.monotonic()-last_glyph_at>12:
+            live_mark=last_glyph_at=None
         marker = icon_marker or tracked_distance(items)
         following = bool(
             objective
             and objective[1].startswith(("跟随", "追上", "追逐", "护送", "押送"))
         )
+        if following and title and not hud["in_combat"] and not hud.get("is_flying"):
+            actor=re.sub(r"^(跟随|追上|追逐|护送|押送)|前进$","",objective[1])
+            actors=[p for t,p in items if t==actor and (p[0]>320 or p[1]>310) and 65<p[1]<610]
+            recent=state.get("quest_navigation_progress",{}).get(title,{})
+            if len(actors)==1 and recent.get("goal")==objective[1] and recent.get("best_m") is not None and recent["best_m"]<=25:
+                ax,ay=actors[0]
+                # The blue waypoint and the walking actor can be on opposite
+                # sides of the screen. Escort the named actor when both are visible.
+                aligned=marker is not None and abs(marker[1]-ax)<70
+                angle=quest_marker_turn(ax)
+                if angle and not aligned:
+                    client.check()
+                    if not client.backend.turn_camera(angle,0,gw=client.window):
+                        raise RuntimeError("Could not face the named escort actor")
+                    f,items=rows()
+                    continue
+                if not aligned and not angle and close_follow_steps<4:
+                    client.check()
+                    if not client.backend.hold_keys(["w"],.45,gw=client.window):
+                        raise RuntimeError("Named escort approach was not delivered")
+                    close_follow_steps+=1
+                    f,items=rows()
+                    continue
         if following and title and not marker:
             # AZP's exploration scan is a normal Tab press. Keep the moving
             # actor tracked; the client's journal warns that retargeting moves NPCs.
@@ -1862,6 +2019,24 @@ def quest_panel(client, directory, state):
             ]
             if len(matched) == 1:
                 marker = matched[0][:2]
+            elif len(subject)==1 and not hud["in_combat"] and not hud.get("is_flying"):
+                # The distance can disappear behind the NPC model at close range.
+                # A unique live actor name is sufficient for a camera check, never for F.
+                x,_=subject[0]
+                angle=quest_marker_turn(x)
+                if angle:
+                    client.check()
+                    client.backend.turn_camera(angle,0,gw=client.window)
+                    f,items=rows()
+                    continue
+                near=state.get("quest_navigation_progress",{}).get(title,{})
+                if near.get("goal")==objective[1] and near.get("best_m") is not None and near["best_m"]<=6 and close_follow_steps<3:
+                    client.check()
+                    if not client.backend.hold_keys(["w"],.3,gw=client.window):
+                        raise RuntimeError("Escort approach was not delivered")
+                    close_follow_steps+=1
+                    f,items=rows()
+                    continue
         enemy = combat_subject(objective[1]) if objective else None
         rescue_combat = bool(
             objective
@@ -1931,6 +2106,49 @@ def quest_panel(client, directory, state):
             for k in ("in_combat", "hazard_vignette", "loading", "confirm_dialog")
         ):
             break
+        if title and objective:
+            region=state.get("journal_instructions",{}).get(title,{}).get("map_id")
+            key=title+"/"+objective[1]+"/"+str(region)
+            route=state.get("field_range_routes",{}).get(key,{})
+            if (route.get("coarse_finished") and not route.get("ground_handoff") and
+                    hud.get("is_flying") and icon_marker and icon_marker[0]<=25):
+                client.quest_landing_due=True
+                if not finish_quest_landing(client,descent_attempts,(title,objective)):
+                    raise QuestNavigationBlocked("Ground handoff after rendezvous transit was not verified")
+                f,items,path=capture("quest-marker-on-foot")
+                route["ground_handoff"]=str(path)
+                state["quest_landing_evidence"]=str(path)
+                continue
+            if route.get("landing") and route.get("approach_xy") and not route.get("coarse_finished"):
+                from .navigation import QuestApproach
+                from azur_flight_scan import SCENES as FIELD_SCENES
+                from azur_map import Atlas,NAV
+                if coarse_approach is None or coarse_approach.proof["goal"]!=objective[1]:
+                    scene=FIELD_SCENES[region]
+                    info={"reference_px":route["landing"]["position"],"target_px":route["approach_xy"],
+                          "title":title,"goal":objective[1]}
+                    coarse_approach=QuestApproach((Atlas(NAV,region),scene.atlas_size/(scene.east-scene.west),info),
+                                                  directory/"quest-range-approach.jsonl")
+                    coarse_approach.travel_checked=True
+                if not (icon_marker and icon_marker[0]<=18):
+                    flight=bool(hud.get("is_flying"))
+                    status=coarse_approach.advance(client,f,flight)
+                    if status is NavigationResult.MOVING and (coarse_approach.distance_to_goal is None or coarse_approach.distance_to_goal>12):
+                        f,items=rows()
+                        continue
+                # Range geometry is only a transit hint. Never publish 'at pin'
+                # or send an interaction until the game supplies the actual goal.
+                if hud.get("is_flying"):
+                    client.quest_landing_due=True
+                    if not finish_quest_landing(client,descent_attempts,(title,objective)):
+                        raise QuestNavigationBlocked("Ground handoff after rendezvous transit was not verified")
+                    f,items,path=capture("quest-marker-on-foot")
+                    route["ground_handoff"]=str(path)
+                    state["quest_landing_evidence"]=str(path)
+                else:
+                    f,items=rows()
+                route["coarse_finished"]=True
+                continue
         if title and objective and registered_step != (title, objective):
             from .navigation import QuestApproach, recorded_target
 
@@ -2125,13 +2343,6 @@ def quest_panel(client, directory, state):
                 time.sleep(0.8)
                 f, items = rows()
                 continue
-            identity = (title, (objective[0] or objective[1]) if objective else tracker)
-            if marker_id != identity:
-                marker_id = identity
-                live_mark = None
-                previous = None
-                stalls = 0
-                steered = 0
             if live_mark:
                 possible = [
                     m for m in world_ranges(items) if abs(m[0] - live_mark[0]) <= 15
@@ -2158,6 +2369,8 @@ def quest_panel(client, directory, state):
                         break
                 if not world(f):
                     continue
+                if world_quest_marker(f,items,title,world_ranges(items)):
+                    continue  # Process the newly exposed named marker before asking for a selection.
             if not marker and title and not following and identity not in compared:
                 compared.add(identity)
                 live_mark = reuse_proven_mark(title, identity[1], f, items)
@@ -2205,6 +2418,9 @@ def quest_panel(client, directory, state):
                 )
                 continue
         distance, x = marker
+        rendezvous = bool(following and icon_marker and distance>25 and
+                          not any(re.sub(r"^(跟随|追上|追逐|护送|押送)","",objective[1]) == t
+                                  and 320<px<1150 and 75<py<600 for t,(px,py) in items))
         if title and objective:
             note_navigation_progress(state, title, objective[1], distance)
         with travel_log.open("a", encoding="utf8") as trace:
@@ -2223,8 +2439,55 @@ def quest_panel(client, directory, state):
                 + "\n"
             )
         state["last_quest_marker_path"] = str(travel_log)
+        # A remote escort marker is a rendezvous, not an actor already walking
+        # beside us. Only use the glyph matched to the selected journal title.
+        if title and objective and icon_marker and not hud["in_combat"]:
+            leg = (title, objective)
+            region = state.get("journal_instructions",{}).get(title,{}).get("map_id")
+            if region and distance>QUEST_TELEPORT_DISTANCE_M and not approach:
+                from .navigation import observe_range_route
+                routes=state.setdefault("field_range_routes",{})
+                key=title+"/"+objective[1]+"/"+region
+                route=routes.setdefault(key,{})
+                if observe_range_route(client,f,region,route,distance):
+                    atomic_json(directory/"state.json",state)
+                    previous=None
+                    f,items,path=capture("quest-range-waypoint")
+                    continue
+            if (leg not in attempted_marker_flight and not hud.get("is_flying") and
+                    (distance > QUEST_TELEPORT_DISTANCE_M or rendezvous or (stalls >= 2 and distance > 12 and not following))):
+                attempted_marker_flight.add(leg)
+                if takeoff(client, f):
+                    client.quest_landing_due = True
+                    climb(client, 2.0)
+                    previous = None
+                    stalls = 0
+                    f, items, path = capture("quest-marker-takeoff")
+                    continue
+        if title and objective and distance<=(25 if following else 9) and hud.get("is_flying") and not hud["in_combat"]:
+            leg=(title,objective)
+            client.quest_landing_due=True
+            if not finish_quest_landing(client,descent_attempts,leg):
+                raise QuestNavigationBlocked("Near quest marker: landing not verified")
+            f, items, path=capture("quest-marker-on-foot")
+            state["quest_landing_evidence"]=str(path)
+            continue
         if distance < 4:
             if following:
+                angle=quest_marker_turn(x)
+                if angle:
+                    client.check()
+                    if not client.backend.turn_camera(angle,0,gw=client.window):
+                        raise RuntimeError("Could not face the followed actor")
+                    f,items=rows()
+                    continue
+                if distance>1 and close_follow_steps<3:
+                    client.check()
+                    if not client.backend.hold_keys(["w"],min(.35,distance/9),gw=client.window):
+                        raise RuntimeError("Final escort step was not delivered")
+                    close_follow_steps+=1
+                    f,items=rows()
+                    continue
                 close_follow_since = close_follow_since or time.monotonic()
                 if time.monotonic() - close_follow_since < 8:
                     time.sleep(0.35)
@@ -2258,6 +2521,7 @@ def quest_panel(client, directory, state):
             if not title:
                 break
         close_follow_since = None
+        close_follow_steps = 0
         if previous is not None:
             moved_with_guide = False
             if following and previous_forward_frame is not None:
@@ -2277,7 +2541,7 @@ def quest_panel(client, directory, state):
             )
             climb_seconds = (
                 flight_climb_seconds(stalls)
-                if not following and distance >= 4 and "退出骑乘" in controls and "高度" in controls
+                if (not following or rendezvous) and distance >= 4 and "退出骑乘" in controls and "高度" in controls
                 else None
             )
             if climb_seconds is not None:
@@ -2312,9 +2576,10 @@ def quest_panel(client, directory, state):
                 raise RuntimeError("Quest marker turn did not arrive")
         else:
             steered = 0
-            if not client.backend.hold_keys(
-                ["w"], min(0.85, distance / 15), gw=client.window
-            ):
+            pulse = min(.85, distance/15)
+            if icon_marker and hud.get("is_flying"):
+                pulse = min(2.2, max(.16, (distance-5)/24))
+            if not client.backend.hold_keys(["w"],pulse,gw=client.window):
                 raise RuntimeError("Quest navigation key did not arrive")
             previous = distance
             previous_forward_frame = f if following else None

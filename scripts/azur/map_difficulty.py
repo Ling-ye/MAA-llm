@@ -68,9 +68,23 @@ def set_level_one(client, atlas):
         return named or orbit_one(im)
 
     panel = client.wait(
-        lambda im: len(options(im)) == 1, description="valley level I option"
+        lambda im: selector(im) or len(options(im)) == 1, description="valley level I option"
     )
-    client.click(options(panel)[0]["center"])
+    card = selector(panel)
+    if card:
+        seen = set()
+        while not first_tier(card[0]):
+            title = card[0]
+            lower = next_badge(panel, center_x=520)
+            if title in seen or not lower or lower[0] != "preview":
+                raise RuntimeError("Cannot identify a lower unlocked difficulty")
+            seen.add(title)
+            client.click(lower[1])
+            panel = client.wait(lambda f: (entry := selector(f)) and entry[0] != title,
+                                description="previous difficulty card")
+            card = selector(panel)
+    else:
+        client.click(options(panel)[0]["center"])
 
     def applied(im):
         if map_fit(atlas, im) is None:
@@ -142,14 +156,15 @@ def selector(frame):
             return title, action, point
 
 
-def next_badge(frame):
-    """The first circle to the right is either a tier numeral or a padlock."""
+def next_badge(frame, *, center_x=1400):
+    """The adjacent difficulty circle is either a tier numeral or a padlock."""
     import cv2
     import numpy as np
     from PIL import Image
 
     gray = np.asarray(frame.convert("L").resize((1920, 1080), Image.Resampling.BICUBIC))
-    region = gray[110:320, 1332:1470]
+    left_edge = center_x - 68
+    region = gray[110:320, left_edge:left_edge+138]
     rings = cv2.HoughCircles(
         region,
         cv2.HOUGH_GRADIENT,
@@ -164,7 +179,7 @@ def next_badge(frame):
         []
         if rings is None
         else [
-            (1332 + round(x), 110 + round(y))
+            (left_edge + round(x), 110 + round(y))
             for x, y, _ in rings[0]
             if abs(x - 68) < 12 and 60 < y < 160
         ]

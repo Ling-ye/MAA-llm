@@ -35,6 +35,7 @@ class NavigationResult(StrEnum):
     ENCOUNTER = "encounter"
     BLOCKED = "approach_stalled"
     TARGET_LOST = "target_lost"
+    DISTANT = "distant_target"
     LANDING_UNCONFIRMED = "landing_unconfirmed"
     SEARCHED = "searched"
 
@@ -50,7 +51,7 @@ def map_fit(atlas, image):
     )
 
 
-def node_icon(image, predicted, template_file):
+def node_icon(image, predicted, template_file, *, min_score=.70):
     import cv2
     import numpy as np
     from PIL import Image
@@ -63,7 +64,7 @@ def node_icon(image, predicted, template_file):
     _, score, _, at = cv2.minMaxLoc(
         cv2.matchTemplate(patch, template, cv2.TM_CCOEFF_NORMED)
     )
-    if score < 0.70:
+    if score < min_score:
         return None
     point = (
         x - 55 + at[0] + template.shape[1] / 2,
@@ -132,10 +133,15 @@ def travel_to_node(client, atlas, node, *, named_pin=False, before_submit=None):
     from azp.cloud_config import LOGICAL_WIDTH, LOGICAL_HEIGHT
 
     im = select_map(client, atlas)
+    if atlas.map["Id"]=="100000":
+        # With a species drawer open, drags can be consumed by the drawer even
+        # when the selected destination is an ordinary node.
+        im = player_map_after_tracking(client, im)
     # Pan a bounded viewport step and rematch, never click an off-screen projection.
     previous = None
     failed_pans = 0
     icon_deadline = None
+    match_full_title = named_pin
     while True:
         match = map_fit(atlas, im)
         if match is None:
@@ -151,6 +157,10 @@ def travel_to_node(client, atlas, node, *, named_pin=False, before_submit=None):
                 icon = (round(x), round(y))
                 break
             icon = node_icon(im, (x, y), NAV / (node["IconTemplate"] + ".png"))
+            simple = NAV / "map-simple-node-icon.png"
+            if icon is None and node["Name"].endswith("简易节点") and simple.is_file():
+                icon = node_icon(im,(x,y),simple,min_score=.50)
+                match_full_title = icon is not None
             if icon is not None:
                 break
             if match[0][0, 0] * im.width / 1280 < 2.3:
@@ -187,7 +197,7 @@ def travel_to_node(client, atlas, node, *, named_pin=False, before_submit=None):
         raise RuntimeError("Could not position the map pointer over the teleport")
     time.sleep(.35)
     client.click(icon)
-    return finish_node_selection(client, atlas, node, exact_title=named_pin, before_submit=before_submit)
+    return finish_node_selection(client, atlas, node, exact_title=match_full_title, before_submit=before_submit)
 
 
 def finish_node_selection(client, atlas, node, *, exact_title=False, before_submit=None):
@@ -203,7 +213,7 @@ def finish_node_selection(client, atlas, node, *, exact_title=False, before_subm
             if v["text"].strip() == "传送" and v["center"][1] > 810
         ]
         if exact_title:
-            titles = {name, "回响特异体·" + name, "首领·" + name}
+            titles = {name, node["Name"], "回响特异体·" + name, "首领·" + name}
             title = any("".join(v["text"].split()) in titles and v["center"][1] < 360 for v in labels)
             return buttons if title else []
         return buttons if name in text else []
@@ -242,16 +252,41 @@ def finish_node_selection(client, atlas, node, *, exact_title=False, before_subm
             if second is not None and math.dist(first[0],second[0])<12:
                 loc=second[0].tolist()
     if loc is None:
-        loc, _ = position(client, atlas)
+        loc, _ = position(client, atlas, end_species_tracking=True)
     if math.dist(loc, (node["LandingX"], node["LandingY"])) > node["ArrivalRadius"]:
         raise RuntimeError("Actual landing does not match the selected waypoint")
     return {"node": node["Name"], "position": loc}
 
 
-def position(client, atlas):
+def player_map_after_tracking(client, frame):
+    """Recenter the map when it opened on a tracked species instead of the player."""
+    from azur.farm_tracking import drawer, leave_tracking
+
+    tracked = drawer(frame)
+    if not tracked:
+        return frame
+    if tracked[1] in ("取消追踪", "取消跟踪"):
+        client.click(tracked[2])
+
+        def cleared(im):
+            if world(im):
+                return True
+            if not map_title(im):
+                return False
+            current = drawer(im)
+            return not current or (current[0] == tracked[0] and current[1] in ("追踪", "跟踪"))
+
+        client.wait(cleared, description="end current species tracking")
+    leave_tracking(client)
+    return open_map(client)
+
+
+def position(client, atlas, *, end_species_tracking=False):
     import numpy as np
 
     im = open_map(client)
+    if end_species_tracking and atlas.map["Id"] == "100000":
+        im = player_map_after_tracking(client, im)
     width, height = im.size
     cx, cy = width // 2, height // 2
 

@@ -16,7 +16,10 @@ SCENE = (280, 105, 1630, 875)
 
 def prepare_field(client, atlas):
     difficulty = set_level_one(client, atlas)
-    field(client)
+    frame = field(client)
+    from .flight import flight_mode, land_on_foot
+    if flight_mode(frame) in ("flying", "grounded_mount") and not land_on_foot(client):
+        raise RuntimeError("Farm startup requires a verified on-foot landing before recall")
     companion = stow_companion_for_daily(client)
     if companion["status"] not in ("verified", "nothing_available"):
         raise RuntimeError("Companion recall was not confirmed: " + companion["reason"])
@@ -106,6 +109,8 @@ def inspect_scene(frame, *, quick=False):
         if rois is None or len(rois) > 12
         else read_level_rows(frame, rois)
     )
+    from .farm_vision import reread_bat_plates
+    rows = [*rows,*reread_bat_plates(frame,rows,include_levels=not quick)]
     boss = is_boss(frame, rows)
     targets = []
     uncertain = False
@@ -126,7 +131,7 @@ def inspect_scene(frame, *, quick=False):
         )
         if name:
             width = red_rows(frame, (x - 83, y - 33, x + 83, y + 44))
-            level = enemy_level(rows, r)
+            level = r.get("paired_level") or enemy_level(rows, r)
             if r["score"] >= 0.72 and (width >= 5 or level is not None):
                 targets.append(Target(name, x, y, width if width >= 5 else 0, level))
             else:
@@ -282,24 +287,75 @@ def ordinary_bars(frame):
     ).astype(np.uint8)
     stripes = cv2.morphologyEx(mask, cv2.MORPH_OPEN, np.ones((1, 15), np.uint8))
     _, _, stats, _ = cv2.connectedComponentsWithStats(stripes)
-    return any(
-        16 <= w <= 160 and 2 <= h <= 10 and w >= 8 * h and area >= 0.65 * w * h
-        for _, _, w, h, area in stats[1:]
-    )
+    bars = [(x+125,y+60,w) for x,y,w,h,area in stats[1:]
+            if 16<=w<=160 and 2<=h<=10 and w>=8*h and area>=.65*w*h]
+    if any(w>=40 for _,_,w in bars):
+        return True
+    # A low-health sliver can resemble the red trim on the player. Only a
+    # nearby level caption identifies a short strip as an enemy plate.
+    for x,y,w in bars:
+        box=(max(0,2*x-36),max(0,2*y-76),min(1920,2*x+215),2*y)
+        if any(re.search(r"(?i)lv[.．]?\s*\d{1,3}",r["text"]) and r["score"]>=.70 for r in words(frame,box)):
+            return True
+    return False
 
 
 def fighting(frame):
     return bool(observed_hud(frame)["in_combat"] or ordinary_bars(frame))
 
 
+def target_for_bar(client, site):
+    """Attribute an anonymous combat bar to a recent named plate or close native guide."""
+    prior = getattr(client, "farm_enemy", None)
+    now = time.monotonic()
+    if isinstance(prior, tuple) and prior[0] == site["id"] and now-prior[2] < 45:
+        return prior[1]
+    fix = getattr(client, "farm_hud_fix", None)
+    if (isinstance(fix, tuple) and fix[0] in site["species"] and fix[1] <= 14
+            and now-fix[2] < 20 and not site["bosses"]):
+        return Target(fix[0], 960, 540, 0)
+    return None
+
+
 def colony_strike(client, target, site, frame, *, skill, in_battle=False):
-    # Normal attacks steer into nearby creatures; no pixel-perfect camera lock is needed.
-    if not in_battle:
+    # Approach the visible plate's bearing. Flying insects can cross the edge
+    # of melee range while the OCR is reading their names.
+    from .farm_tracking import hud_range
+    name=site.get("native_tracking")
+    guide=hud_range(frame,name) if name and name==target.name and not in_battle else None
+    at_colony=bool(guide and guide[1]<=8 and target.level is not None and ordinary(target,site))
+    if not in_battle and not at_colony:
         dx = target.x - 960
-        if abs(dx) > 530:
-            turn(client, max(-120, min(120, dx * 0.21)))
-        if not client.backend.hold_keys(["w"], 0.40, gw=client.window):
+        if abs(dx) > 145:
+            turn(client, max(-360, min(360, dx * .44)), max(-100, min(100, (target.y-450)*.18)))
+        # Cover the measured gap, rather than taking a fixed half-step even
+        # when the named bat is still a dozen metres away.
+        advance=.55 if not guide else min(1.7,max(.18,(guide[1]-2)/8))
+        if not client.backend.hold_keys(["w"],advance,gw=client.window):
             raise RuntimeError("Farm approach step was not delivered")
+        aimed=client.frame()
+        boss,plates,_,_=inspect_scene(aimed,quick=True)
+        if not boss and not plates:
+            boss,plates,_,_=inspect_scene(aimed)
+        if boss:
+            raise BossEncounter()
+        same=[t for t in plates if t.name==target.name and t.level==target.level and ordinary(t,site)]
+        if same:
+            target=min(same,key=lambda t:abs(t.x-960))
+            offset=target.x-960
+            if abs(offset)>140:
+                turn(client,max(-250,min(250,offset*.32)))
+            lock_key=(site["id"],target.name,target.level)
+            if target.level is not None and getattr(client,"farm_lock_candidate",None)!=lock_key:
+                client.check()
+                if not client.backend.click(960,540,button="middle",gw=client.window):
+                    raise RuntimeError("Native target lock was not delivered")
+                client.farm_lock_candidate=lock_key
+        elif not fighting(aimed):
+            near=hud_range(aimed,name) if guide else None
+            if not (near and near[1]<=6 and guide[1]-near[1]>=2 and ordinary(target,site)):
+                return None
+            at_colony=True
     sample_start = time.monotonic()
     samples = []
 
@@ -314,6 +370,27 @@ def colony_strike(client, target, site, frame, *, skill, in_battle=False):
     client.attack_check = ensure_world
     action = "normal"
     try:
+        if skill and not in_battle:
+            ready = client.frame()
+            current_world(ready)
+            if at_colony:
+                # The preceding named observation and native close-range mark
+                # authorize this burst. A second full OCR can outlast a flying
+                # insect's stay in range. Dispatch still checks the fresh HUD.
+                visible=[target]
+            else:
+                boss, visible, _, _ = inspect_scene(ready, quick=True)
+                if not boss and not visible:
+                    boss, visible, _, _ = inspect_scene(ready)
+                if boss:
+                    raise BossEncounter()
+            same_name = any(t.name==target.name for t in visible)
+            if same_name and all(ordinary(t,site) for t in visible):
+                cooldown = words(ready, (1695, 935, 1794, 1021))
+                if not any(re.fullmatch(r"\d{1,2}", r["text"].strip()) for r in cooldown):
+                    samples.append(ready)
+                    client.key("e")
+                    action = "E+normal"
         for n in range(3):
             im = client.frame()
             current_world(im)
@@ -334,14 +411,14 @@ def colony_strike(client, target, site, frame, *, skill, in_battle=False):
             samples.append(check)
             client.click((960, 540))
             time.sleep(0.13)
-        if skill and not combat_seen:
+        if skill and action == 'normal' and not combat_seen:
             check = client.frame()
             boss, visible, _, _ = inspect_scene(check, quick=True)
             if not visible:
                 boss, visible, _, _ = inspect_scene(check)
             if boss:
                 raise BossEncounter()
-            if visible and all(ordinary(t, site) for t in visible):
+            if visible and any(t.name==target.name for t in visible) and all(ordinary(t, site) for t in visible):
                 cooldown = words(check, (1695, 935, 1794, 1021))
                 if not any(
                     re.fullmatch(r"\d{1,2}", r["text"].strip()) for r in cooldown
@@ -405,13 +482,13 @@ def colony_strike(client, target, site, frame, *, skill, in_battle=False):
             from uuid import uuid4
 
             folder = client.watch.root / "evidence/azur/farm-fights" / target.name
-            if not (folder / "receipt.json").exists():
-                event = folder / uuid4().hex
-                frame_file(frame, event / "before.png")
-                for name, image in proof_frames.items():
-                    frame_file(image, event / (name + ".png"))
-                result["evidence_directory"] = str(event)
-                atomic_json(folder / "receipt.json", result)
+            event = folder / uuid4().hex
+            frame_file(frame, event / "before.png")
+            for name, image in proof_frames.items():
+                frame_file(image, event / (name + ".png"))
+            result["evidence_directory"] = str(event)
+            atomic_json(event / "receipt.json", result)
+            atomic_json(folder / "receipt.json", result)
             return result
     return None
 
@@ -424,15 +501,48 @@ def engage(client, target, site, observation=None):
 
     if observation is not None:
         client.farm_enemy = (site["id"], target, time.monotonic())
-        if fighting(observation):
-            return (
-                colony_strike(
-                    client, target, site, observation, skill=False, in_battle=True
-                )
-                or False
-            )
-        if target.level is not None:
-            return colony_strike(client, target, site, observation, skill=True) or False
+        # A different creature can aggro beside a neutral bat. A named plate
+        # without a red bar still needs closing distance; the unrelated HUD
+        # bar alone must not turn that into a stationary attack from afar.
+        in_battle = target.hp_width>=5 if target.level is not None else fighting(observation)
+        if in_battle or target.level is not None:
+            deadline = time.monotonic() + 45
+            while True:
+                defeated = colony_strike(client, target, site, observation, skill=not in_battle, in_battle=in_battle)
+                if defeated or time.monotonic() >= deadline:
+                    return defeated or False
+                observation = client.frame()
+                boss, visible, _, _ = inspect_scene(observation, quick=True)
+                if boss:
+                    raise BossEncounter()
+                living = nearby(target, visible, 280)
+                our_lock = getattr(client,"farm_lock_candidate",None)==(site["id"],target.name,target.level)
+                if living is None and our_lock:
+                    # The camera snaps towards the locked creature. Its old
+                    # screen coordinate no longer predicts the nameplate.
+                    exact = [t for t in visible if (t.name,t.level)==(target.name,target.level) and ordinary(t,site)]
+                    if len(exact)==1:
+                        living=exact[0]
+                if living is None and target.level is not None:
+                    # In combat the game replaces the neutral name with a level
+                    # and an HP bar. Reacquire only the same freshly named enemy.
+                    candidates=[]
+                    for row in words(observation,(230,50,1665,930)):
+                        if row["score"]<.75 or not re.fullmatch(r"(?i)lv[.． ]*"+str(target.level)+r"[^\w]?",row["text"].strip()):
+                            continue
+                        x,y=row["center"]
+                        if math.dist((x,y),(target.x,target.y))>325 and not (our_lock and abs(x-960)<200):
+                            continue
+                        width=red_rows(observation,(x-58,y+5,x+134,y+43))
+                        if width>=5:
+                            candidates.append(Target(target.name,x,y,width,target.level))
+                    if len(candidates)==1:
+                        living=candidates[0]
+                if living is None or not ordinary(living, site):
+                    return False
+                target = living
+                client.farm_enemy = (site["id"], target, time.monotonic())
+                in_battle = living.hp_width>=5 or fighting(observation)
 
     previous = target
     attempted = False
@@ -585,10 +695,11 @@ def scan_site(client, site, *, progress=None, known_view=None, remember_view=Non
     skipped_bosses = set()
     pitched = False
     seen_without_alignment = False
+    approached_hints = set()
     while angles < 12:
         frame = client.frame()
         boss, seen, uncertain, labels = inspect_scene(
-            frame, quick=(angles % 3 != 0 and not site["bosses"])
+            frame, quick=(angles % 3 != 0 and not site["bosses"] and not site.get("cave"))
         )
         if boss:
             raise BossEncounter()
@@ -600,25 +711,31 @@ def scan_site(client, site, *, progress=None, known_view=None, remember_view=Non
                 for r in labels
             )
         eligible = [t for t in seen if ordinary(t, site)]
+        if not eligible and site.get("cave") and not fighting(frame):
+            for row in labels:
+                text=row["text"].strip()
+                level=enemy_level(labels,row)
+                if (text not in {"小夜","小夜蟠","小夜螺","怯影","怯影之"} or level is None
+                        or row["score"]<.7 or (text,level) in approached_hints):
+                    continue
+                # A partial name can direct the camera and a single step but
+                # never authorizes an attack or an empty-site receipt.
+                approached_hints.add((text,level))
+                x,y=row["center"]
+                turn(client,max(-300,min(300,(x-960)*.45)),max(-120,min(120,(y-420)*.3)))
+                if not client.backend.hold_keys(["w"],.65,gw=client.window):
+                    raise RuntimeError("Farm nameplate reacquisition step failed")
+                frame=client.frame()
+                boss,seen,uncertain,labels=inspect_scene(frame)
+                if boss:
+                    raise BossEncounter()
+                eligible=[t for t in seen if ordinary(t,site)]
+                break
         if not eligible and fighting(frame):
-            prior = getattr(client, "farm_enemy", None)
-            fix = getattr(client, "farm_hud_fix", None)
-            if (
-                (not isinstance(prior, tuple) or prior[0] != site["id"])
-                and isinstance(fix, tuple)
-                and fix[0] in site["species"]
-                and fix[1] <= 14
-                and time.monotonic() - fix[2] < 20
-                and not site["bosses"]
-            ):
-                prior = (site["id"], Target(fix[0], 960, 540, 0), time.monotonic())
-            if (
-                isinstance(prior, tuple)
-                and prior[0] == site["id"]
-                and time.monotonic() - prior[2] < 45
-            ):
+            attributed = target_for_bar(client, site)
+            if attributed is not None:
                 defeated = colony_strike(
-                    client, prior[1], site, frame, skill=False, in_battle=True
+                    client, attributed, site, frame, skill=False, in_battle=True
                 )
                 if defeated:
                     kills.append(defeated)

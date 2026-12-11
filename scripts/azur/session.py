@@ -170,7 +170,7 @@ class Session(Cloud):
             raise RuntimeError("Input selected another window")
         if msg not in (WM_KEYUP, 0x0202, 0x0205, 0x0208, 0x020C):
             self.check()
-            if self.watch and msg in (WM_KEYDOWN, WM_LBUTTONDOWN, WM_RBUTTONDOWN):
+            if self.watch and msg in (WM_KEYDOWN, WM_LBUTTONDOWN, WM_RBUTTONDOWN, 0x0207):
                 im = self.frame()
                 if getattr(self, "verify_attack_frame", None):
                     self.verify_attack_frame(im)
@@ -184,9 +184,9 @@ class Session(Cloud):
                 self.held.discard(value)
             elif msg == WM_KEYDOWN:
                 self.held.add(value)
-            elif msg in (WM_LBUTTONDOWN, WM_RBUTTONDOWN):
+            elif msg in (WM_LBUTTONDOWN, WM_RBUTTONDOWN, 0x0207):
                 self.buttons[msg+1] = param
-            elif msg in (WM_LBUTTONUP, WM_RBUTTONUP):
+            elif msg in (WM_LBUTTONUP, WM_RBUTTONUP, 0x0208):
                 self.buttons.pop(msg, None)
         return sent
 
@@ -242,5 +242,9 @@ def connect(world_task, *, start=False, allow_daily_under_exploration_pause=Fals
         if farm or quest:
             stack.enter_context(client.monitoring())
         if start:
-            entrance(client)
+            # An interrupted quest can leave the running client inside its journal.
+            if quest:
+                from .quests.panel import journal_open
+            if not quest or not journal_open(client.frame()):
+                entrance(client)
         yield client

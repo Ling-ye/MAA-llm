@@ -49,6 +49,15 @@ def match_quest_step(steps, tracker):
     return (matches[0][0] if len(matches)==1 else None,matches[0][1])
 
 
+def match_journal_hud_goal(goal, tracker):
+    """Pair a field reading with the already selected journal instruction."""
+    if goal.startswith("护送") and len(goal)>3:
+        # The outlined HUD confuses 扌 with 马. Require the journal verb and
+        # the entire actor name; this correction cannot authorize a different act.
+        tracker=tracker.replace("驴送"+goal[2:],goal)
+    return match_quest_step([(None,goal)],tracker)
+
+
 def combat_subject(goal):
     m=re.fullmatch(r"与(.+?)作战|(?:击败|打败|赶走|阻止|制服)(.+?)",goal)
     return next((s for s in m.groups() if s),None) if m else None

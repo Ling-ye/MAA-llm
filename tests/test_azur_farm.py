@@ -76,6 +76,7 @@ class FarmTest(unittest.TestCase):
             patch.object(map_difficulty, "map_fit", return_value=True),
             patch.object(map_difficulty, "words", side_effect=words),
             patch.object(combat, "field"),
+            patch("azur.flight.flight_mode",return_value="on_foot"),
             patch.object(
                 combat, "stow_companion_for_daily", return_value={"status": "verified"}
             ),

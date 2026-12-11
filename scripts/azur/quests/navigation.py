@@ -59,6 +59,26 @@ def descend_at_quest(client, attempts, objective):
     return None
 
 
+def finish_quest_landing(client, attempts, objective):
+    """A changing camera can hide the near marker during descent. Keep observing mount state."""
+    from azur.flight import flight_mode
+
+    for _ in range(len(QUEST_ARRIVAL_DESCENTS)+2):
+        frame=client.frame()
+        mode=flight_mode(frame)
+        if mode=="on_foot":
+            client.quest_landing_due=False
+            return True
+        if mode=="grounded_mount":
+            dismount(client)
+        elif mode=="flying":
+            if not descend_at_quest(client,attempts,objective):
+                return False
+        else:
+            return False
+    return False
+
+
 def closer_quest_waypoints(nodes, map_id, target, distance_m, scale, excluded=None):
     """Keep only same-map landings with a meaningful saving over walking."""
     if distance_m <= QUEST_TELEPORT_DISTANCE_M:
@@ -69,6 +89,92 @@ def closer_quest_waypoints(nodes, map_id, target, distance_m, scale, excluded=No
         and math.dist(target, (n["LandingX"], n["LandingY"])) / scale
         <= distance_m - MIN_QUEST_TELEPORT_SAVING_M
     ]
+
+
+def field_range_candidates(atlas, samples, scale):
+    """Choose a waypoint only when all positions consistent with the HUD ranges agree.
+    Range geometry is for travel planning only; arrival still needs a live quest marker.
+    """
+    if len(samples)<2:
+        return []
+    latest=samples[-1]
+    base=max(samples[:-1],key=lambda r:math.dist(r["xy"],latest["xy"]))
+    start=np.asarray(base["xy"],dtype=float)
+    leg=np.asarray(latest["xy"],dtype=float)-start
+    length=float(np.linalg.norm(leg))
+    if length<60*scale:
+        return []
+    r1,r2=base["meters"]*scale,latest["meters"]*scale
+    along=(r1*r1-r2*r2+length*length)/(2*length)
+    height_squared=r1*r1-along*along
+    if height_squared<0:
+        return []
+    unit=leg/length
+    cross=np.array([-unit[1],unit[0]])*math.sqrt(height_squared)
+    centers=[start+along*unit+offset for offset in (cross,-cross)]
+    possible=[c for c in centers if 0<=c[0]<atlas.map["Width"] and 0<=c[1]<atlas.map["Height"]
+              and all(abs(math.dist(c,s["xy"])/scale-s["meters"])<=8 for s in samples)]
+    return possible
+
+
+def waypoint_from_field_ranges(atlas,samples,scale):
+    if not samples or samples[-1]["meters"]<=QUEST_TELEPORT_DISTANCE_M:
+        return None
+    possible=field_range_candidates(atlas,samples,scale)
+    if not possible:
+        return None
+    latest=samples[-1]
+    nodes=[n for n in atlas.map["Teleports"] if n["ArrivalMapId"]==atlas.map["Id"]
+           and n["Name"].endswith(("星脉节点","简易节点"))]
+    if not nodes:
+        return None
+    choices=[min(nodes,key=lambda n:math.dist(c,(n["LandingX"],n["LandingY"]))) for c in possible]
+    if len({n["Id"] for n in choices})!=1:
+        return None
+    node=choices[0]
+    if max(math.dist(c,(node["LandingX"],node["LandingY"]))/scale for c in possible)>latest["meters"]-80:
+        return None
+    return node
+
+
+def observe_range_route(client, frame, map_id, route, meters):
+    from azur_cloud import field
+    from azur_navigation import position, travel_to_node, WaypointUnavailable
+    samples=route.setdefault("samples",[])
+    previous=route.get("last_attempt_m")
+    if previous is not None and abs(previous-meters)<55:
+        return False
+    route["last_attempt_m"]=meters
+    atlas=Atlas(NAV,map_id)
+    scale=SCENES[map_id].atlas_size/(SCENES[map_id].east-SCENES[map_id].west)
+    fix=minimap_position(atlas,frame,near=None)
+    if fix is not None and fix[1]>=15:
+        xy,q=fix[0].tolist(),fix[1]
+    else:
+        from azur_cloud import ScreenTimeout
+        try:
+            xy,q=position(client,atlas,end_species_tracking=True)
+        except ScreenTimeout:
+            field(client)
+            return False
+        field(client)
+    if q<15:
+        return False
+    samples.append({"xy":list(map(float,xy)),"meters":meters,"inliers":int(q)})
+    node=waypoint_from_field_ranges(atlas,samples,scale)
+    if not node or node["Id"] in route.setdefault("tried",[]):
+        return False
+    route["tried"].append(node["Id"])
+    possible=field_range_candidates(atlas,samples,scale)
+    if len(samples)>=3 and len(possible)==1:
+        route["approach_xy"]=possible[0].tolist()
+    try:
+        route["landing"]=travel_to_node(client,atlas,node)
+    except WaypointUnavailable:
+        field(client)
+        return False
+    field(client)
+    return True
 
 
 def centered_quest_pin(hsv, *, dimmed=False):

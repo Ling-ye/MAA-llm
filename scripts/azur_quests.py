@@ -34,11 +34,65 @@ def resolve_visual_review(directory, state, token, decision):
             "goal": pending.get("goal"), "visual_review": pending["screenshot"],
         }
     else:
-        state["first_quest"] = title
+        # Renewing the journal view does not override a separate operator deferral.
+        if title not in state.get("deferred_this_pass", {}):
+            state["first_quest"] = title
+        elif state.get("first_quest") == title:
+            state.pop("first_quest")
         state["refresh_quest_map"] = True
         state.get("quest_navigation_progress", {}).pop(title, None)
     state.setdefault("visual_review_history", []).append(dict(pending, decision=decision))
     state.pop("pending_visual_review")
+
+
+def refresh_visual_review(client, directory, state):
+    """Re-observe a pending question in the current session, retaining the original evidence."""
+    from azur_cloud import observed_hud, world
+    from azur.quests.panel import journal_open, journal_menu_entry, open_quest_journal
+    from azur.state import frame_file
+
+    pending = state["pending_visual_review"]
+    original = Path(pending["screenshot"]).resolve()
+    if original.parent != directory.resolve() or not original.is_file():
+        raise ValueError("Original review evidence is unavailable")
+    frame = client.frame()
+    hud = observed_hud(frame)
+    safe = world(frame) and not any(hud[k] for k in ("loading","in_combat","hazard_vignette","confirm_dialog"))
+    journal = journal_open(frame) if not safe else False
+    # Opening J is a read-only recovery for a failed journal lookup. It cannot
+    # establish the outcome of a previous interaction, reward or teleport.
+    lookup = pending["reason"] == "Quest journal did not expose 长路余音; local OCR saved"
+    if lookup and not journal:
+        shortcut = journal_menu_entry(frame)
+        if not shortcut and not safe:
+            raise ValueError("The original journal lookup cannot be safely re-observed here")
+        frame = open_quest_journal(client,shortcut=shortcut)
+        journal = True
+    paired_now=False
+    if safe and pending["reason"]=="The selected journal instruction and field tracker could not be paired":
+        from azur.quests.vision import labels,quest_ocr
+        from azur_session_stages import hud_confirms_quest,match_journal_hud_goal
+        title=pending["quest"]
+        goal=state.get("journal_instructions",{}).get(title,{}).get("goal","")
+        if goal:
+            rows=labels(frame,(0,108,320,302),quest_ocr(),2.8)
+            paired_now=bool(match_journal_hud_goal(goal," ".join(t for t,_ in rows)) and
+                            hud_confirms_quest(rows,title,goal,state.get("listed_side_quests",{})))
+    if not (safe or journal):
+        raise ValueError("A fresh idle field or readable quest journal is required for review")
+    token = str(time.time_ns())
+    image = directory / ("quest-block-review-" + token + ".png")
+    frame_file(frame,image)
+    renewed = dict(pending, token=token, screenshot=str(image), hwnd=client.window.hwnd,
+                   pid=client.window.pid, previous_token=pending["token"],
+                   safe_to_defer=bool(pending.get("safe_to_defer") and (safe or journal)),
+                   safe_navigation_retry=bool(not state.get("completed_pending_choice") and
+                       not state.get("pending_quest_completions") and (
+                           (lookup and journal) or paired_now or
+                           (pending.get("safe_navigation_retry") and safe))))
+    state.setdefault("visual_review_history", []).append(dict(pending, decision="reobserved", new_token=token))
+    state["pending_visual_review"] = renewed
+    return {"status":"needs_visual_review", **renewed}
 
 
 def main(argv=None):
@@ -55,6 +109,8 @@ def _main(argv=None):
     parser.add_argument("--execute", action="store_true")
     parser.add_argument("--start", action="store_true")
     parser.add_argument("--require-visual-review", action="store_true")
+    parser.add_argument("--refresh-review", action="store_true", help="capture a fresh review in the current window")
+    parser.add_argument("--retrack-escort", metavar="TITLE", help="renew tracking of the selected escort once; may relocate its NPC")
     parser.add_argument("--review-token")
     parser.add_argument("--review-decision", choices=("retry", "defer"))
     parser.add_argument(
@@ -79,10 +135,16 @@ def _main(argv=None):
             "verified": list(state.get("verified_side_quests", {})),
             "input_sent": False,
         }
+    if args.retrack_escort and (args.review_token or args.review_decision or args.refresh_review or args.first_quest):
+        parser.error("--retrack-escort operates only on the currently selected, reviewed escort")
+    if args.refresh_review and (args.review_token or args.review_decision or args.first_quest):
+        parser.error("--refresh-review is separate from resolving the new review")
     if bool(args.review_token) != bool(args.review_decision):
         parser.error("--review-token requires --review-decision")
     existing = json.loads(path.read_text("utf-8-sig")) if path.exists() else {}
-    if existing.get("pending_visual_review") and not args.review_token:
+    if args.refresh_review and not existing.get("pending_visual_review"):
+        raise ValueError("No pending review to refresh")
+    if existing.get("pending_visual_review") and not args.review_token and not args.refresh_review:
         return {"status": "needs_visual_review", **existing["pending_visual_review"]}
     if args.start and args.review_token:
         parser.error("Review resolution requires the same running cloud window")
@@ -109,6 +171,12 @@ def _main(argv=None):
             client.sightings.stage = "quest"
         directory.mkdir(parents=True, exist_ok=True)
         state = json.loads(path.read_text("utf-8-sig")) if path.exists() else {}
+        if args.refresh_review:
+            if state.get("pending_visual_review",{}).get("token") != existing["pending_visual_review"]["token"]:
+                raise ValueError("Pending visual review changed before the window was bound")
+            report = refresh_visual_review(client,directory,state)
+            atomic_json(path,state)
+            return report
         if state.get("pending_visual_review") and not args.review_token:
             return {"status": "needs_visual_review", **state["pending_visual_review"]}
         if args.review_token:
@@ -129,6 +197,11 @@ def _main(argv=None):
         if state.pop("quest_pass_finished", False):
             state["previous_deferred_pass"] = state.pop("deferred_this_pass", {})
         deferred = state.setdefault("deferred_this_pass", {})
+        if args.retrack_escort:
+            if (state.get("selected_side_quest")!=args.retrack_escort or args.retrack_escort in deferred
+                    or state.get("completed_pending_choice") or state.get("pending_quest_completions")):
+                raise ValueError("Cannot retarget an unrelated, deferred or unresolved quest")
+            state["first_quest"]=args.retrack_escort
         if args.first_quest:
             state["first_quest"] = args.first_quest
             prior = deferred.pop(args.first_quest, None)
@@ -155,6 +228,13 @@ def _main(argv=None):
                         "selected": state.get("selected_side_quest"),
                     }
                 try:
+                    if args.retrack_escort:
+                        title=args.retrack_escort
+                        # A failed tracking change is reviewed before any retry.
+                        result=quest_panel(client,directory,state,retrack_escort=title)
+                        if result!="escort_retracked":
+                            return {"status":"partial","reason":"Escort retarget not confirmed","selected":title}
+                        return {"status":"tracking_restored","review":state["escort_retrack_history"][-1]}
                     result = quest_panel(client, directory, state)
                     if result == "finished":
                         state["quest_pass_finished"] = True
@@ -174,6 +254,8 @@ def _main(argv=None):
                 except (CloudDisconnected, MinimapSighting):
                     raise
                 except RuntimeError as exc:
+                    if args.retrack_escort:
+                        return {"status":"needs_visual_review","reason":str(exc),"selected":args.retrack_escort}
                     title = state.get("selected_side_quest")
                     if (
                         title and isinstance(exc, QuestNavigationBlocked)
@@ -244,4 +326,4 @@ if __name__ == "__main__":
     except InputPaused as exc:
         report = {"status": "paused", "reason": exc.reason}
     print(json.dumps(report, ensure_ascii=False))
-    sys.exit(0 if report["status"] in ("preview", "finished") else 2)
+    sys.exit(0 if report["status"] in ("preview", "finished", "tracking_restored") else 2)

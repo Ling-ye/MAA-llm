@@ -17,6 +17,21 @@ def flight_mode(frame):
     return mode
 
 
+def takeoff(client, frame):
+    from .takeoff import mount_mode, recover
+    from project_paths import runtime_root
+
+    mode = mount_mode(frame)
+    if mode == "flying":
+        return True
+    if mode not in ("on_foot", "grounded_mount"):
+        return False
+    template = runtime_root() / "config/azur/rare-flight-mount.png"
+    airborne = recover(client, None, frame, template=template if template.is_file() else None,
+                       avoid_patrol_city=False)
+    return mount_mode(airborne) == "flying"
+
+
 def climb(client, seconds):
     """Climb in place, and release the key as soon as flight is interrupted."""
     from azp.vision import check_hud_state
@@ -63,7 +78,7 @@ def dismount(client):
     )
 
 
-def land_on_foot(client, *, distance=None, above_confirmed=False):
+def land_on_foot(client, *, distance=None, above_confirmed=False, return_to_launch=False):
     from azur_cloud import ScreenTimeout
     from azur_flight_height import stationary_terrain_patches
 
@@ -89,17 +104,59 @@ def land_on_foot(client, *, distance=None, above_confirmed=False):
             if attempt >= 1 and (at_floor or stationary_terrain_patches(before, after)):
                 break
         else:
-            # Grass and foliage animate at the landing. After the horizontal arrival
-            # fix and six verified descent pulses, use the game's dismount feedback.
+            # After a bounded ascent aborted before any forward travel, six descent
+            # pulses return toward the launch surface. A distant/unfixed horizontal
+            # leg still requires independent landing evidence.
             final = client.frame()
             guide = distance(final) if distance else None
             if not (
-                above_confirmed
-                and guide is not None
-                and guide <= 15
-                and flight_mode(final) == "flying"
+                flight_mode(final) == "flying"
+                and (return_to_launch or (above_confirmed and guide is not None and guide <= 15))
             ):
-                return False
+                # Wings and distant scenery can cover both horizontal terrain bands.
+                # Inspect the ground under the mount before giving up the landing.
+                from azur_flight_height import settled, terrain_response
+                client.check()
+                if not client.backend.turn_camera(0,290,gw=client.window):
+                    raise RuntimeError("Downward landing observation was not delivered")
+                floor_seen = False
+                for _ in range(4):
+                    before = client.frame()
+                    if flight_mode(before) in ("on_foot","grounded_mount"):
+                        floor_seen = True
+                        break
+                    if flight_mode(before)!="flying":
+                        break
+                    descend(client,.8)
+                    time.sleep(.3)
+                    after = client.frame()
+                    if stationary_terrain_patches(before,after) or settled(terrain_response(before,after)):
+                        floor_seen = True
+                        break
+                client.check()
+                if not client.backend.turn_camera(0,-290,gw=client.window):
+                    raise RuntimeError("Could not restore the view after the landing observation")
+                if not floor_seen:
+                    # After the full downward probe the mount can still hover over
+                    # animated vegetation. Use the game's native dismount once, then
+                    # verify a settled, positively on-foot scene without the wings.
+                    if flight_mode(client.frame())!="flying":
+                        return flight_mode(client.frame())=="on_foot"
+                    try:
+                        dismount(client)
+                        baseline=client.frame()
+                        def grounded(im):
+                            nonlocal baseline
+                            fixed=(flight_mode(im)=="on_foot" and (
+                                stationary_terrain_patches(baseline,im) or
+                                settled(terrain_response(baseline,im))))
+                            baseline=im
+                            return fixed
+                        time.sleep(.4)
+                        client.wait(grounded,timeout=9,description="stationary terrain and on-foot controls after descent")
+                    except ScreenTimeout:
+                        return False
+                    return True
     mode = flight_mode(client.frame())
     if mode in ("grounded_mount", "flying"):
         try:

@@ -160,12 +160,17 @@ def harvest_receipt(frame, kind):
               if row.get("score",0)>=.85}
     if "收获物品" not in labels:
         return False
-    if kind=="crop" and "耕作小屋" not in labels:
-        # Aggregate building collection can contain a second crop section.
-        return any(row["text"].strip()=="耕作小屋" and row.get("score",0)>=.85
-                   for row in words(frame,(740,500,1200,683)))
-    return bool(labels & {"building":{"生产建筑"}, "ranch":{"牧场","奇波牧场"},
-                          "crop":{"耕作小屋"}}[kind])
+    expected={"building":{"生产建筑","家园采集"}, "ranch":{"牧场","奇波牧场"},
+              "crop":{"耕作小屋"}}[kind]
+    if labels & expected:
+        return True
+    # The order depends on which sources currently have output. In particular,
+    # collection can follow crops even with no production-building section.
+    return kind in ("building","crop") and any(
+        r["text"].strip() in expected and r.get("score",0)>=.85
+        for r in words(frame,(740,450,1200,880))
+    )
+
 
 
 def building_collect_target(frame):
@@ -177,6 +182,25 @@ def building_collect_target(frame):
         # Actual occupancy bag is below the exact label in this panel.
         return (button[0]-10,button[1]+86)
     return None
+
+
+def building_yield_state(frame):
+    """The bag stays on the building panel; its adjacent EXP badge clears after collection."""
+    import numpy as np
+    button = building_collect_target(frame)
+    if not button:
+        return "unknown", None
+    x,y = map(round,button)
+    rgb = np.asarray(frame.convert("RGB").resize((1920,1080)).crop(
+        (x+58,y-57,x+97,y-14))).astype("int16")
+    red, green, blue = rgb.transpose(2,0,1)
+    gold = (red-blue>32) & (green-blue>12) & (red<236)
+    if gold.mean() > .30:
+        return "available", button
+    means = rgb.mean(axis=(0,1))
+    if rgb.std(axis=(0,1)).max() < 8 and all(abs(means-[218,212,202]) < 18):
+        return "empty", None
+    return "unknown", None
 
 
 def home_hub_empty(frame, kind):
@@ -195,52 +219,53 @@ def harvest(client, journal):
     journal.require_resolved(key)
     scopes = {}
     for kind in ("building","ranch"):
-        seen = []
-        # The credits/output figures can change while the underlying pin stays
-        # in place. Use independent scopes; seeing one never verifies the other.
-        def target(im):
-            if kind=="building" and building_management(im):
-                return building_collect_target(im)
-            return home_yield_targets(im).get(kind)
-        for cycle in range(4):
-            receipt_key=f"home-output/{kind}/sweep-{cycle}"
-            journal.require_resolved(receipt_key)
-            old=journal.rows.get(receipt_key,{})
-            if old.get("status")=="verified":
-                seen.append(old)
-                continue
-            frame=open_home_hub(client)
-            one=target(frame)
-            time.sleep(.35)
-            frame=client.wait(home_hub_ready,description="stable house hub")
-            two=target(frame)
-            if kind=="building" and not one and not two:
-                # The left hub pin can be misread. Check the production
-                # building panel's aggregate bag directly before declaring empty.
+        prefix=f"home-output/{kind}/sweep-"
+        previous=[(int(k[len(prefix):]),v) for k,v in journal.rows.items()
+                  if k.startswith(prefix) and k[len(prefix):].isdigit()]
+        for cycle,_ in previous:
+            journal.require_resolved(prefix+str(cycle))
+        seen=[v for _,v in previous if v.get("status")=="verified"]
+        first=max((i for i,_ in previous),default=-1)+1
+        for cycle in range(first,first+4):
+            receipt_key=prefix+str(cycle)
+            if kind=="building":
+                frame=open_buildings(client)
+                previous_state=building_yield_state(frame)
+                def settled(im):
+                    nonlocal previous_state
+                    state=building_yield_state(im)
+                    same=state[0]!="unknown" and (state==previous_state or (
+                        state[0]==previous_state[0]=="available" and
+                        sum(abs(a-b) for a,b in zip(state[1],previous_state[1]))<=18))
+                    previous_state=state
+                    return same
                 try:
-                    frame=open_buildings(client)
-                    one=target(frame)
-                    time.sleep(.35)
-                    frame=client.wait(building_management,description="stable production building pane")
-                    two=target(frame)
-                except (ScreenTimeout, RuntimeError) as exc:
-                    from azur_cloud import CloudDisconnected, InputPaused
-                    from .session import Sighting
-                    if isinstance(exc,(CloudDisconnected,InputPaused,Sighting)):
-                        raise
-                    if not home_hub_ready(client.frame()):
-                        raise
-                    scopes[kind]={"status":"unverified","claims":len(seen),"reason":str(exc)}
+                    frame=client.wait(settled,timeout=5,description="stable aggregate yield badge")
+                except ScreenTimeout:
+                    scopes[kind]={"status":"unverified","claims":len(seen),"reason":"Building yield badge unreadable"}
                     break
-            if not one and not two:
-                if home_hub_empty(frame,kind) or seen:
+                state,two=building_yield_state(frame)
+                if state=="empty":
                     scopes[kind]={"status":"collected" if seen else "nothing_available","claims":len(seen)}
-                else:
-                    scopes[kind]={"status":"unverified","claims":0,"reason":"No positively verified aggregate bag or empty state"}
-                break
-            if not one or not two or sum(abs(a-b) for a,b in zip(one,two))>18:
-                scopes[kind]={"status":"unverified","claims":len(seen),"reason":"Aggregate collection marker did not settle"}
-                break
+                    break
+                if state!="available":
+                    scopes[kind]={"status":"unverified","claims":len(seen),"reason":"Building yield badge unreadable"}
+                    break
+            else:
+                frame=open_home_hub(client)
+                one=home_yield_targets(frame).get(kind)
+                time.sleep(.35)
+                frame=client.wait(home_hub_ready,description="stable house hub")
+                two=home_yield_targets(frame).get(kind)
+                if not one and not two:
+                    if home_hub_empty(frame,kind) or seen:
+                        scopes[kind]={"status":"collected" if seen else "nothing_available","claims":len(seen)}
+                    else:
+                        scopes[kind]={"status":"unverified","claims":0,"reason":"No positively verified aggregate bag or empty state"}
+                    break
+                if not one or not two or sum(abs(a-b) for a,b in zip(one,two))>18:
+                    scopes[kind]={"status":"unverified","claims":len(seen),"reason":"Aggregate collection marker did not settle"}
+                    break
 
             def collect():
                 client.click(two)
@@ -262,7 +287,10 @@ def harvest(client, journal):
                     after=client.wait(ready,description="close home rank-up receipt")
                 # A visible new bag is not assumed mistaken. A later sweep
                 # independently waits for a fresh exact same-scope receipt.
-                return {"status":"verified","kind":kind,"cycle":cycle,"crop_included":crop_included},after
+                result={"status":"verified","kind":kind,"cycle":cycle,"crop_included":crop_included}
+                if kind=="building":
+                    result["empty_after_receipt"] = building_yield_state(after)[0]=="empty"
+                return result,after
 
             settled=journal.submit(receipt_key,frame,collect)
             if settled.get("crop_included") and journal.rows.get("home-crop-harvest",{}).get("status") not in {
@@ -271,7 +299,15 @@ def harvest(client, journal):
                 journal.save("home-crop-harvest",status="verified",source="combined_building_crop_receipt",
                              evidence=settled["evidence"],source_key=receipt_key)
             seen.append(settled)
+            if settled.get("empty_after_receipt"):
+                scopes[kind]={"status":"collected","claims":len(seen)}
+                break
             frame=client.frame()
+            if kind=="building" and building_management(frame) and building_yield_state(frame)[0]=="empty":
+                time.sleep(.35)
+                if building_yield_state(client.frame())[0]=="empty":
+                    scopes[kind]={"status":"collected","claims":len(seen)}
+                    break
             if building_management(frame):
                 client.key("esc")
                 client.wait(home_hub_ready,description="return to house hub")

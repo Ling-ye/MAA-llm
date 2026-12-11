@@ -125,15 +125,19 @@ def region_panel(client, name=FOREST):
     while state["region"] != name and state["region"] not in seen:
         previous = state["region"]
         seen.add(previous)
-        client.click((1862, 110))
-
-        def advanced(im):
-            current = read_region_progress(im)
-            return current.get("ok") and current["region"] != previous
-
-        frame = client.wait(advanced, description="next exploration region")
-        state = read_region_progress(frame)
+        frame, state = next_region(client, previous)
     return frame, state
+
+
+def next_region(client, previous):
+    client.click((1862, 110))
+
+    def advanced(im):
+        current = read_region_progress(im)
+        return current.get("ok") and current["region"] != previous
+
+    frame = client.wait(advanced, description="next exploration region")
+    return frame, read_region_progress(frame)
 
 
 def list_rows(frame):
@@ -327,15 +331,15 @@ def select_species(client, atlas, name):
                 map_title, description="adventure map after closing the species drawer"
             )
         f, region = region_panel(client)
-        if region["region"] != FOREST:
-            return {"status": "region_unavailable", "name": name}
-        candidate = find_avatar(client, f, name)
-        if candidate is None:
-            return {
-                "status": "portrait_not_found",
-                "name": name,
-                "region": region["region"],
-            }
+        searched = []
+        while region["region"] not in searched:
+            searched.append(region["region"])
+            candidate = find_avatar(client, f, name)
+            if candidate is not None:
+                break
+            f, region = next_region(client,region["region"])
+        else:
+            return {"status":"portrait_not_found", "name":name, "regions_checked":searched}
         client.click(candidate)
 
         def question(im):
@@ -388,7 +392,7 @@ def select_species(client, atlas, name):
     }
 
 
-def tracked_site(result, sites):
+def tracked_site(result, sites, previous=None):
     if result.get("status") != "tracking":
         return None
     x, y = result["atlas_xy"]
@@ -397,10 +401,14 @@ def tracked_site(result, sites):
     nearest = min(candidates, key=lambda s: math.hypot(s["x"] - x, s["y"] - y))
     if math.hypot(nearest["x"] - x, nearest["y"] - y) <= 18:
         return {**nearest, "x": x, "y": y, "native_tracking": name}
+    site_id=f"tracked-{name}-{round(x)}-{round(y)}"
+    if previous and previous.get("name")==name and previous.get("atlas_xy") and previous.get("site","").startswith("tracked-"+name+"-"):
+        if math.dist(previous["atlas_xy"],(x,y))<=12:
+            site_id=previous["site"]
     # An unseen game pin is a new destination; a nearby habitat does not establish its floor.
     bosses = {b["id"]: b for s in sites for b in s.get("bosses", [])}
     return {
-        "id": f"tracked-{name}-{round(x)}-{round(y)}",
+        "id": site_id,
         "x": x,
         "y": y,
         "height": None,
@@ -410,6 +418,7 @@ def tracked_site(result, sites):
         "boss_levels": nearest["boss_levels"],
         "bosses": [b for b in bosses.values() if math.dist(b["xy"], (x, y)) <= 160],
         "native_tracking": name,
+        "cave_entry": nearest.get("cave_entry") if math.dist((x,y),(nearest["x"],nearest["y"]))<=75 else None,
     }
 
 
@@ -478,31 +487,18 @@ def guide_tile(path):
         return np.asarray(im.convert("L"))
 
 
-def land_for_farm(client, name=None, *, above_confirmed=False):
+def land_for_farm(client, name=None, *, above_confirmed=False, return_to_launch=False):
     def distance(frame):
         guide = hud_range(frame, name)
         return guide[1] if guide else None
-    return land_on_foot(client, distance=distance if name else None, above_confirmed=above_confirmed)
+    return land_on_foot(client, distance=distance if name else None, above_confirmed=above_confirmed, return_to_launch=return_to_launch)
 
 
 def farm_takeoff(client, frame):
-    from .takeoff import mount_mode, select_flying_mount
-    from azur_navigation import rise
-    from project_paths import runtime_root
-
     from .farm_combat import fighting
+    from .flight import takeoff
 
-    if fighting(frame):
-        return False
-    if mount_mode(frame) == "flying":
-        return True
-    if mount_mode(frame) not in ("on_foot", "grounded_mount"):
-        return False
-    template = runtime_root() / "config/azur/rare-flight-mount.png"
-    if template.is_file():
-        select_flying_mount(client, frame, template, lambda *args, **kwargs: None)
-        frame = client.frame()
-    return rise(client, frame) and mount_mode(client.frame()) == "flying"
+    return not fighting(frame) and takeoff(client, frame)
 
 
 def fly_to_marker(client, atlas, site):
@@ -592,9 +588,16 @@ def fly_over_blockage(client, atlas, waypoint):
     from .farm_combat import fighting
     from .takeoff import mount_mode
 
+    previous_fix = getattr(client.watch, "last_fix", None)
     frame = client.frame()
+    # The ground detour planner may leave its terrain map open when it finds
+    # no alternate route. Take off only after returning to the actual field.
+    if not world(frame) and map_title(frame):
+        from azur_cloud import field
+        frame = field(client)
     if fighting(frame):
         return NavigationResult.ENCOUNTER
+    grounded_before_launch = mount_mode(frame) in ("on_foot","grounded_mount")
     if not world(frame) or not farm_takeoff(client, frame):
         return NavigationResult.BLOCKED
     trace = {
@@ -613,7 +616,8 @@ def fly_over_blockage(client, atlas, waypoint):
         trace["interruption"] = str(exc)
     reached = outcome is NavigationResult.ABOVE_TARGET
     landed = land_for_farm(
-        client, waypoint.get("native_tracking"), above_confirmed=reached
+        client, waypoint.get("native_tracking"), above_confirmed=reached,
+        return_to_launch=grounded_before_launch and trace["phase"]=="ascent"
     )
     trace.update(phase="landed" if landed else "landing_unconfirmed", reached=reached)
     output({"farm_detour": trace})
@@ -621,6 +625,14 @@ def fly_over_blockage(client, atlas, waypoint):
         return NavigationResult.LANDING_UNCONFIRMED
     if fighting(client.frame()):
         return NavigationResult.ENCOUNTER
+    final_fix = getattr(client.watch, "last_fix", None)
+    if not reached and isinstance(previous_fix,dict) and isinstance(final_fix,dict):
+        goal = (waypoint["x"],waypoint["y"])
+        if (previous_fix.get("map")==final_fix.get("map")==atlas.map["Id"] and
+                math.dist(final_fix["atlas_xy"],goal)+20<math.dist(previous_fix["atlas_xy"],goal)):
+            # Flight cleared part of the obstacle. Resume the measured ground
+            # leg after landing; this is progress, not arrival.
+            return NavigationResult.MOVING
     return NavigationResult.ARRIVED if reached else outcome
 
 
@@ -640,9 +652,16 @@ def approach_tracked(client, site, encounter_visible):
             return NavigationResult.BLOCKED
         if is_boss(frame, []):
             raise BossEncounter()
-        if fighting(frame) or (not observed_hud(frame)["is_flying"] and encounter_visible(frame)):
-            return NavigationResult.ENCOUNTER
         guide = hud_range(frame, name)
+        if guide:
+            client.farm_hud_fix = (name, guide[1], time.monotonic())
+        if fighting(frame):
+            return NavigationResult.ENCOUNTER
+        if not observed_hud(frame)["is_flying"] and encounter_visible(frame):
+            # A legible neutral plate is not yet in melee range. Use the game's
+            # distance to finish approaching instead of striking from 10–20 m away.
+            if guide is None or guide[1]<=6:
+                return NavigationResult.ENCOUNTER
         if not guide:
             misses += 1
             if misses >= 2:
@@ -651,8 +670,9 @@ def approach_tracked(client, site, encounter_visible):
             continue
         misses = 0
         x, meters = guide
-        client.farm_hud_fix = (name, meters, time.monotonic())
         flying = observed_hud(frame)["is_flying"]
+        if meters>200 and not flying:
+            return NavigationResult.DISTANT
         if meters <= (11 if flying else 6):
             return NavigationResult.ABOVE_TARGET if flying else NavigationResult.ARRIVED
         if previous_x is not None and abs(previous_x - x) < 7 and abs(x - 960) > 110:

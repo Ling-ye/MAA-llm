@@ -81,8 +81,15 @@ def select_flying_mount(client, frame, template, record):
     if first is None or second is None or first[0] != second[0] or math.dist(first[1],second[1]) > 12:
         raise RuntimeError(f"No unique stable {MOUNT_NAME} portrait in the configured mount wheel")
     client.click(second[1])
-    frame = client.wait(lambda f: not mount_wheel(f) and mount_mode(f) in ("flying", "grounded_mount"),
-                        timeout=11, description=f"mounted result after selecting {MOUNT_NAME}")
+    try:
+        frame = client.wait(lambda f: not mount_wheel(f) and mount_mode(f) in ("flying","grounded_mount"),
+                            timeout=8, description=f"mounted result after selecting {MOUNT_NAME}")
+    except ScreenTimeout:
+        frame = client.frame()
+        if mount_wheel(frame) or mount_mode(frame) != "on_foot":
+            raise
+        record({"phase":"mount_selection_still_on_foot","mount":MOUNT_NAME})
+        return frame
     record({"phase": "configured_mount_selected", "mount": MOUNT_NAME, "slot": second[0]+1})
     return frame
 
@@ -158,6 +165,11 @@ def recover(client, atlas, frame, record=output, template=None, *, avoid_patrol_
         im, mode = try_from(im, "after_clearance_move")
         if mode == "flying":
             return im
+
+    if atlas is None:
+        # Marker-guided tasks must keep their current destination; patrol alone
+        # may relocate to an alternate registered node.
+        return im
 
     # Resolve the player on the selected atlas, not the stale route target.
     xy, _ = position(client, atlas)
