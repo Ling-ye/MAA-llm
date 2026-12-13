@@ -419,6 +419,18 @@ class MuMuDailyTests(unittest.TestCase):
         with self.assertRaises(m.Blocked):
             activity_review(item,"reserve",dict(d,at=scope["cycle"]),None)
 
+        daily_scope = m.daily_material_scope("2026-11-26")
+        daily_item = m.scope_key(daily_scope)
+        six = dict(facts, activity_scope=daily_scope, quota_remaining=6, selected_runs=6)
+        activity_review(daily_item, "reserve", dict(d, facts=six), None)
+        for change in ({"quota_remaining":5}, {"selected_runs":7},
+                       {"activity_scope":m.daily_material_scope("2026-11-25")}):
+            with self.subTest(change=change), self.assertRaises(m.Blocked):
+                modified = dict(six, **change)
+                activity_review(m.scope_key(modified["activity_scope"]), "reserve", dict(d,facts=modified), None)
+        end = dict(after, activity_scope=daily_scope, selected_runs=6, reward_quantity=6000)
+        activity_review(daily_item, "verify", dict(result,facts=end), {"before":dict(d,facts=six)})
+
     def test_story_hero_stage_uses_distinct_first_clear_proofs(self):
         from gf2_zero_stamina import HERO_SCOPE, activity_review
         at = "2026-11-26T20:00:00+08:00"

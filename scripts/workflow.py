@@ -147,6 +147,9 @@ def step_command(game, step, args, mode):
             return ["gf2_source.py","plan"]
         if mode == "execute":
             xy = getattr(args,"xy",None)
+            if sid in {"daily-free-box", "commission-rest-rewards"} and xy is None:
+                return ["mumu_guest.py","source-free-claim","--game","gf2","--item",sid,
+                        "--probe-proof",get("probe_proof"),"--reviewed-frame"]
             if sid == "daily-rewards" and xy is None:
                 return ["mumu_guest.py","source-daily-reward","--game","gf2","--item",sid,
                         "--probe-proof",get("probe_proof"),"--reviewed-frame"]
@@ -459,12 +462,15 @@ def main(argv=None):
                     if a.game == "endfield" and (live or a.mode in {"reserve","reserve-transfer"}):
                         from maa_source import checkout
                         python = str(checkout("endfield") / ".venv-runtime/Scripts/python.exe")
-                    if cmd[:2] == ["mumu_guest.py","source-daily-reward"] or cmd[0] in {"gf2_native.py","gf2_cycle.py"}:
+                    if (cmd[0] == "mumu_guest.py" and cmd[1] in {"source-daily-reward","source-free-claim"}) or cmd[0] in {"gf2_native.py","gf2_cycle.py"}:
                         from project_paths import install_path
                         python = str(install_path("gf2") / "python/python.exe")
                     if cmd[0] in {"endfield_cloud.py", "gf2_native.py","gf2_cycle.py"}:
                         cmd.append("--workflow-output")
-                    code,result = invoke([python,"-B","-X","utf8",str(PROJECT/"scripts"/cmd[0]),*cmd[1:]],
+                    flags = ["-B","-X","utf8"]
+                    if cmd[:2] == ["mumu_guest.py","source-free-claim"]:
+                        flags.insert(0, "-E")  # The cloud clients may supply an incompatible NumPy on PYTHONPATH.
+                    code,result = invoke([python,*flags,str(PROJECT/"scripts"/cmd[0]),*cmd[1:]],
                                          data["retry"],read_only)
             result.update(game=a.game,step=a.step)
     except (OSError, ValueError, KeyError, TypeError, RuntimeError, subprocess.TimeoutExpired, subprocess.CalledProcessError) as exc:

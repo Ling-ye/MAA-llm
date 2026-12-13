@@ -41,8 +41,17 @@ def text_id(value):
             and value.isprintable() and not any(c in value for c in "\\/"))
 
 
+def daily_material_scope(day):
+    from datetime import date
+    need(isinstance(day, str) and date.fromisoformat(day).isoformat() == day, "Invalid material game day")
+    return {**MATERIAL_SCOPE, "game_day": day}
+
+
 def scope_key(scope):
-    need(isinstance(scope, dict) and set(scope) == {
+    need(isinstance(scope, dict), "Invalid activity scope")
+    if "game_day" in scope:
+        need(scope == daily_material_scope(scope["game_day"]), "Game-day scope is for the fixed material stage")
+    need(set(scope) - {"game_day"} == {
         "mode", "activity", "stage", "difficulty", "cycle", "attempt", "quota_type"
     }, "exact mode/activity/stage/difficulty/current cycle/quota/attempt required")
     need(scope.get("mode") in MODES and scope.get("quota_type") in QUOTAS,
@@ -53,7 +62,7 @@ def scope_key(scope):
     if scope["quota_type"] == "first-clear":
         need(scope["attempt"] == 1, "first clear is never replayed")
     if scope["mode"] == "event-material-sweep":
-        need(scope == MATERIAL_SCOPE, "material sweep must match the reviewed exact event stage and cutoff")
+        need({k:v for k,v in scope.items() if k != "game_day"} == MATERIAL_SCOPE, "material sweep must match the reviewed exact event stage and cutoff")
     if scope["activity"] == HERO_SCOPE["activity"] and scope["stage"] in HERO_PROFILES:
         need(scope == HERO_PROFILES[scope["stage"]][0], "match the reviewed story-Hero first-clear scope")
     # Quota type is intentionally not part of the identity: relabeling cannot replay an attempt.
@@ -85,6 +94,9 @@ def activity_review(item, action, data, record):
     else:
         need(f.get("ticket") is None and type(f.get("ticket_per_attempt")) is int
              and f["ticket_per_attempt"] == 0, "no ticket use on the free path")
+    if "game_day" in scope:
+        from mumu_daily import game_day
+        need(scope["game_day"] == game_day(now), "Material scope must match this game day")
     units = 1
     if scope["mode"] == "event-material-sweep":
         need(closed == stamp(MATERIAL_SCOPE["cycle"]) and f.get("all_three_stage_objectives") is True,
@@ -93,8 +105,8 @@ def activity_review(item, action, data, record):
              and f["ticket_capacity"] == 6 and remaining <= f["ticket_capacity"],
              "actual event ticket and six-ticket storage cap required")
         units = f.get("selected_runs")
-        need(integer(units) and 1 <= units <= 3 and f.get("exact_batch_authorized") is True,
-             "need one separately reviewed batch, maximum three owned tickets")
+        need(integer(units) and 1 <= units <= (f["ticket_capacity"] if "game_day" in scope else 3) and f.get("exact_batch_authorized") is True,
+             "need one separately reviewed batch, within the owned stock, capacity and reviewed scope")
         if action == "reserve":
             need(f.get("confirmation_title") == "自律准备" and
                  f.get("confirmation_control") == "确认" and f.get("confirmation_enabled") is True,

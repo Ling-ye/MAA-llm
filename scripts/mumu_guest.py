@@ -478,6 +478,12 @@ def gesture(root, guest, action, receipt, xy, *, reviewed, navigation, item, aut
     need(guest.game == "gf2" and reviewed, "only explicitly reviewed GF2 guest gestures are enabled")
     need(bool(navigation) != bool(item), "choose non-spending navigation or a reserved daily item")
     source_claim = action == "source-daily-reward"
+    material_batch = action == "source-material-sweep"
+    reviewed_native = action in ("source-free-claim", "source-material-sweep")
+    if reviewed_native:
+        from gf2_reward_claim import ITEMS
+        from gf2_zero_stamina import key_format
+        need((key_format(item) if material_batch else item in ITEMS) and not xy, "Select the matching reserved item without manual coordinates")
     if source_claim:
         need(item == "daily-rewards" and not xy, "source reward requires the GF2 daily-rewards reservation")
     authorize(guest.game)
@@ -501,7 +507,7 @@ def gesture(root, guest, action, receipt, xy, *, reviewed, navigation, item, aut
                      "guest identity changed since item reservation")
             if key_format(item):
                 activity_end = stamp(before["facts"]["window_end"])
-                need(action == "tap" and list(xy) == before["facts"]["entry_tap_xy"] and
+                need((material_batch or (action == "tap" and list(xy) == before["facts"]["entry_tap_xy"])) and
                      before["guest_proof"]["sha256"] ==
                      sha(contained(root, receipt).read_bytes()) and
                      stamp(before["facts"]["window_start"]) <= utcnow() <
@@ -513,10 +519,11 @@ def gesture(root, guest, action, receipt, xy, *, reviewed, navigation, item, aut
                          for name in current_items(root, "gf2", utcnow())), "finish the reserved GF2 item before unscoped navigation")
         source_meta = {}
         source_latch = None
-        if item == "daily-rewards":
+        if material_batch or item in ("daily-rewards", "daily-free-box", "commission-rest-rewards"):
             from mumu_daily import game_day
             source_day = game_day(utcnow())
-            source_latch = contained(root, f"state/guest-steps/gf2-{source_day}-source-daily-reward.json")
+            tag = "source-daily-reward" if item == "daily-rewards" else item
+            source_latch = contained(root, f"state/guest-steps/gf2-{source_day}-{tag}.json")
             need(not source_latch.exists(), "daily source reward already submitted; review the original receipt")
         if source_claim:
             from gf2_source import prepare_reward
@@ -530,6 +537,18 @@ def gesture(root, guest, action, receipt, xy, *, reviewed, navigation, item, aut
                      "use the guest frame bound to this reward reservation")
             need(guest.identity() == expected["identity"], "GF2 guest changed before source preparation")
             submit, source_meta = prepare_reward(guest)
+        if reviewed_native:
+            from gf2_reward_claim import prepare
+            need(not expected.get("navigation_anchor") and before.get("guest_proof", {}).get("sha256") ==
+                 sha(contained(root,receipt).read_bytes()) and
+                 before["screens"]["primary"]["sha256"] == expected["frame"]["sha256"],
+                 "Native action requires the full frame bound to its reservation")
+            def check():
+                stop(root)
+                need((activity_end is None or utcnow() < activity_end) and game_day(utcnow()) == source_day and guest.identity() == expected["identity"],
+                     "Reserved game day or guest changed")
+            check()
+            submit, source_meta = prepare(guest,item,before,expected,check)
         current = guest.capture()
         ident, image, current_at, size = current
         glyph_box = None
@@ -565,12 +584,12 @@ def gesture(root, guest, action, receipt, xy, *, reviewed, navigation, item, aut
                 _, current_digest = checked_png(image,anchor["rect"])
                 need(current_digest == anchor["pixel_sha256"],
                      "reviewed navigation anchor changed; capture a new frame")
-        else:
+        elif not reviewed_native:
             need(sha(image) == expected["frame"]["sha256"],
                  "guest state or frame changed; capture and review again")
         age = (utcnow()-stamp(expected["captured_at"])).total_seconds()
         need(0 <= age <= TTL,"guest probe expired; capture new evidence")
-        if not source_claim:
+        if not (source_claim or reviewed_native):
             w,h = size
             n = 2 if action == "tap" else 5
             need(len(xy) == n and all(type(k) is int for k in xy), "invalid raw gesture arguments")
@@ -594,7 +613,7 @@ def gesture(root, guest, action, receipt, xy, *, reviewed, navigation, item, aut
         submission = {"status":"reserved_no_replay", "action":action, "game":guest.game,
                       "item":item, "probe_sha256":expected["integrity_sha256"],
                       "submitted_at":utcnow().isoformat()}
-        if source_claim:
+        if source_latch is not None and (source_claim or item != "daily-rewards"):
             need(not used.exists(), "this reviewed probe already has a guest submission")
             need(game_day(utcnow()) == source_day, "game day changed before source claim")
             submission["source"] = source_meta
@@ -604,7 +623,7 @@ def gesture(root, guest, action, receipt, xy, *, reviewed, navigation, item, aut
         try:
             need(guest.identity() == ident, "official app changed just before input")
             need(activity_end is None or utcnow() < activity_end, "activity combat window has ended")
-            if source_claim:
+            if source_claim or reviewed_native:
                 submit()
             else:
                 guest.adb("shell","input",action,*(str(i) for i in xy))
@@ -625,7 +644,7 @@ def gesture(root, guest, action, receipt, xy, *, reviewed, navigation, item, aut
 
 def main(argv=None, *, root=ROOT, load_config=config, command=run, authorize=require_execution):
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument("action", choices=("probe","tap","swipe","acknowledge","source-daily-reward"))
+    p.add_argument("action", choices=("probe","tap","swipe","acknowledge","source-daily-reward","source-free-claim","source-material-sweep"))
     p.add_argument("--game", choices=(*PACKAGES,"endfield"), required=True)
     p.add_argument("--probe-proof")
     p.add_argument("--reviewed-frame", action="store_true")
@@ -656,7 +675,7 @@ def main(argv=None, *, root=ROOT, load_config=config, command=run, authorize=req
                  "acknowledgment takes a fresh probe and reason, never input")
             result=acknowledge(root,guest,a.probe_proof,a.reason,a.reviewed_frame,authorize)
         else:
-            need(a.probe_proof and (a.xy or a.action == "source-daily-reward") and a.anchor_profile=="exact"
+            need(a.probe_proof and (a.xy or a.action in {"source-daily-reward","source-free-claim","source-material-sweep"}) and a.anchor_profile=="exact"
                  and not (a.reason or a.anchor), "gesture requires a reviewed probe and an input target")
             result=gesture(root,guest,a.action,a.probe_proof,a.xy,reviewed=a.reviewed_frame,
                            navigation=a.navigation,item=a.item,authorize=authorize)

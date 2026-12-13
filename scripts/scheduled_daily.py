@@ -23,6 +23,7 @@ PLAN = {
     "azur": "python scripts/azur_workflow.py plan",
 }
 MANUAL_CHECKLIST = {
+    "gf2": ("按 docs/MUMU-DAILY.md 每日补办三项检查免费箱、浇水单项和开放期的 KF-1-5 勋章，分别记录领取终态与实际扣券。",),
     "endfield": ("登录后用 workflow.py step --game endfield --step regional-tickets --mode execute --home-evidence <当前帧> 核对四号谷地与武陵余额、上限和溢出。",
                  "通过 MaaEnd 分别核查两区尾款、五仓转交、两区回收、两处监测；最后执行 regional-audit。"),
     "azur": ("开场调用 azur_workflow.py daily --stage character-experience：严格 >200，结晶萃取最高档自动战斗，三倍仅领一次，报告基因突变。",

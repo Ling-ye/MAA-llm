@@ -7,7 +7,7 @@ import unicodedata
 from pathlib import Path
 
 from gf2_zero_stamina import (
-    HERO_BRANCH_SCOPE, HERO_SCOPE, MATERIAL_SCOPE, MODES, QUOTAS, RESULT, SCOPE, activity_review, key_format, scope_key,
+    HERO_BRANCH_SCOPE, HERO_SCOPE, MATERIAL_SCOPE, daily_material_scope, MODES, QUOTAS, RESULT, SCOPE, activity_review, key_format, scope_key,
 )
 from ark_recruit_refill import review_skip as recruit_refill_skip, review_slot as recruit_refill_review, slot_number
 from project_paths import config_path, require_execution, runtime_root
@@ -190,7 +190,7 @@ def route(game):
                 "automatic": False, "required_input": "explicit one-stage scope",
                 "modes": sorted(MODES), "quota_types": sorted(QUOTAS),
                 "before_checks": SCOPE.split(), "after_checks": RESULT.split(),
-                "reviewed_material_batch": {"scope": dict(MATERIAL_SCOPE), "max_runs": 3},
+                "reviewed_material_batch": {"scope": daily_material_scope(game_day(dt.datetime.now(TZ))), "max_runs": 6},
                 "reviewed_story_hero": {"scope": dict(HERO_SCOPE), "battle_control": False},
                 "reviewed_story_hero_branch": {"scope": dict(HERO_BRANCH_SCOPE), "battle_control": False},
             }}
@@ -554,6 +554,19 @@ def specific_review(item, stage, data, record):
              "wrong weekly dispatch tier")
 
 
+def check_material_history(root, item, now):
+    for prior_item in current_items(root, "gf2", now):
+        if prior_item == item or not key_format(prior_item):
+            continue
+        old = load_record(root, "gf2", prior_item, now)
+        if old:
+            before = old["before"]
+            scope = before["facts"]["activity_scope"]
+            if {k:v for k,v in scope.items() if k != "game_day"} == MATERIAL_SCOPE:
+                need(old["status"] == "verified" and before["day"] != game_day(now),
+                     "Prior material batch is unsettled or already used this game day")
+
+
 def mutate(root, game, item, action, review, reason, now, *, authorize=require_execution, bind=binding):
     root = Path(root).resolve()
     scope, result_checks = item_checks(game, item)
@@ -605,6 +618,10 @@ def mutate(root, game, item, action, review, reason, now, *, authorize=require_e
             specific_review(item, action, obs, None)
             if key_format(item):
                 activity = facts["activity_scope"]
+                if activity["mode"] == "event-material-sweep":
+                    # Earlier versions issued one receipt for the whole event. Keep its evidence and
+                    # block any unsettled attempt, but allow replenished stock on a later game day.
+                    check_material_history(root, item, now)
                 if activity["attempt"] > 1:
                     prev_item = scope_key({**activity, "attempt": activity["attempt"] - 1})
                     prev = load_record(root, game, prev_item, now)

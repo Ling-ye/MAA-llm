@@ -62,6 +62,10 @@ class ScheduledDailyTests(unittest.TestCase):
                 self.assertNotIn("--execute", ready["plan"])
             elif game == "endfield":
                 self.assertIn("regional-tickets", ready["manual_checklist"][0])
+            elif game == "gf2":
+                checklist = " ".join(ready["manual_checklist"])
+                for item in ("免费箱", "浇水单项", "KF-1-5"):
+                    self.assertIn(item, checklist)
             else:
                 self.assertNotIn("manual_checklist", ready)
             self.review(game)
