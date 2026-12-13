@@ -9,6 +9,17 @@ import time
 
 from project_paths import runtime_root
 from runner import atomic_json
+from azur.quests.completion import pending_effects, waypoint_observer
+
+
+def can_rescan(state, pending):
+    return (not pending.get("quest") and not state.get("selected_side_quest")
+            and pending.get("reason") in {
+                "No other recognized available side quest in this pass",
+                "Quest journal did not expose 长路余音; local OCR saved",
+                "The reopened side quest journal did not confirm an empty list",
+            } and not pending_effects(state) and not state.get("completed_pending_choice")
+            and not state.get("pending_quest_completions"))
 
 
 def resolve_visual_review(directory, state, token, decision):
@@ -19,6 +30,16 @@ def resolve_visual_review(directory, state, token, decision):
     image = Path(pending["screenshot"]).resolve()
     if image.parent != directory.resolve() or not image.is_file():
         raise ValueError("The review screenshot is missing or outside the quest ledger")
+    if pending_effects(state):
+        raise ValueError("Reconcile the original quest input before resolving this review")
+    if decision == "rescan":
+        if not pending.get("safe_journal_rescan") or not can_rescan(state, pending):
+            raise ValueError("Rescan requires a refreshed, unassigned journal review")
+        state.setdefault("visual_review_history", []).append(dict(pending, decision=decision))
+        state.pop("pending_visual_review")
+        state["quest_pass_finished"] = True
+        state["refresh_quest_map"] = True
+        return
     if decision == "retry" and not pending.get("safe_navigation_retry"):
         raise ValueError("Only verified navigation can retry automatically; check the effects first")
     if decision == "defer" and not pending.get("safe_to_defer"):
@@ -85,8 +106,9 @@ def refresh_visual_review(client, directory, state):
     frame_file(frame,image)
     renewed = dict(pending, token=token, screenshot=str(image), hwnd=client.window.hwnd,
                    pid=client.window.pid, previous_token=pending["token"],
-                   safe_to_defer=bool(pending.get("safe_to_defer") and (safe or journal)),
-                   safe_navigation_retry=bool(not state.get("completed_pending_choice") and
+                   safe_journal_rescan=bool(can_rescan(state, pending) and (safe or journal)),
+                   safe_to_defer=bool(not pending_effects(state) and pending.get("safe_to_defer") and (safe or journal)),
+                   safe_navigation_retry=bool(not pending_effects(state) and not state.get("completed_pending_choice") and
                        not state.get("pending_quest_completions") and (
                            (lookup and journal) or paired_now or
                            (pending.get("safe_navigation_retry") and safe))))
@@ -97,10 +119,13 @@ def refresh_visual_review(client, directory, state):
 
 def main(argv=None):
     from azur.minimap_watch import MinimapSighting
+    from azur_cloud import CloudDisconnected
     try:
         return _main(argv)
     except MinimapSighting as exc:
         return {"status":"paused", "reason":"minimap_sighting", "sighting":exc.event}
+    except CloudDisconnected:
+        return {"status":"partial", "reason":"cloud_disconnected"}
 
 
 def _main(argv=None):
@@ -112,7 +137,7 @@ def _main(argv=None):
     parser.add_argument("--refresh-review", action="store_true", help="capture a fresh review in the current window")
     parser.add_argument("--retrack-escort", metavar="TITLE", help="renew tracking of the selected escort once; may relocate its NPC")
     parser.add_argument("--review-token")
-    parser.add_argument("--review-decision", choices=("retry", "defer"))
+    parser.add_argument("--review-decision", choices=("retry", "defer", "rescan"))
     parser.add_argument(
         "--first-quest",
         metavar="TITLE",
@@ -133,6 +158,10 @@ def _main(argv=None):
             "directory": str(directory),
             "selected": state.get("selected_side_quest"),
             "verified": list(state.get("verified_side_quests", {})),
+            "pending_visual_review": state.get("pending_visual_review"),
+            "unresolved_input": pending_effects(state),
+            "last_interruption": state.get("last_interruption"),
+            "journal_scope": state.get("quest_scope") if state.get("side_quests_verified") else None,
             "input_sent": False,
         }
     if args.retrack_escort and (args.review_token or args.review_decision or args.refresh_review or args.first_quest):
@@ -142,6 +171,11 @@ def _main(argv=None):
     if bool(args.review_token) != bool(args.review_decision):
         parser.error("--review-token requires --review-decision")
     existing = json.loads(path.read_text("utf-8-sig")) if path.exists() else {}
+    if existing.get("pending_quest_travel"):
+        return {"status": "needs_visual_review", "reason": "unverified_landing",
+                "travel": existing["pending_quest_travel"]}
+    if pending_effects(existing) and (args.first_quest or args.retrack_escort):
+        raise ValueError("Cannot retarget while a quest input is unresolved")
     if args.refresh_review and not existing.get("pending_visual_review"):
         raise ValueError("No pending review to refresh")
     if existing.get("pending_visual_review") and not args.review_token and not args.refresh_review:
@@ -150,7 +184,7 @@ def _main(argv=None):
         parser.error("Review resolution requires the same running cloud window")
     from azur.minimap_watch import MinimapSighting
     from azur.session import connect
-    from azur_cloud import CloudDisconnected, InputPaused, map_title, world
+    from azur_cloud import CloudDisconnected, InputPaused, entrance, map_title, world
     from azur.quests.panel import (
         QuestNavigationBlocked, journal_open, quest_panel, same_quest_recovery_due,
     )
@@ -171,6 +205,9 @@ def _main(argv=None):
             client.sightings.stage = "quest"
         directory.mkdir(parents=True, exist_ok=True)
         state = json.loads(path.read_text("utf-8-sig")) if path.exists() else {}
+        client.quest_travel_observer = waypoint_observer(path, state)
+        if pending_effects(state) and (args.first_quest or args.retrack_escort):
+            raise ValueError("Unresolved quest input changed before the window was bound")
         if args.refresh_review:
             if state.get("pending_visual_review",{}).get("token") != existing["pending_visual_review"]["token"]:
                 raise ValueError("Pending visual review changed before the window was bound")
@@ -194,6 +231,8 @@ def _main(argv=None):
         if require_review:
             state["require_visual_review"] = True
         state["quest_run_id"] = str(time.time_ns())
+        state["side_quests_verified"] = False
+        reconnected = False
         if state.pop("quest_pass_finished", False):
             state["previous_deferred_pass"] = state.pop("deferred_this_pass", {})
         deferred = state.setdefault("deferred_this_pass", {})
@@ -240,6 +279,8 @@ def _main(argv=None):
                         state["quest_pass_finished"] = True
                         return {
                             "status": "finished",
+                            "scope": state.get("quest_scope"),
+                            "unverified_prior_titles": state.get("unverified_prior_titles", []),
                             "verified": state.get("verified_side_quests", {}),
                         }
                 except InputPaused as exc:
@@ -251,9 +292,32 @@ def _main(argv=None):
                     }
                     state["last_interruption"] = report
                     return report
-                except (CloudDisconnected, MinimapSighting):
+                except CloudDisconnected:
+                    client.release()
+                    report = {"status":"partial", "reason":"cloud_disconnected", "at":time.time(),
+                              "selected":state.get("selected_side_quest"), "unresolved_input":pending_effects(state)}
+                    state["last_interruption"] = report
+                    atomic_json(path, state)
+                    if (not args.start or reconnected or pending_effects(state) or args.retrack_escort
+                            or state.get("pending_quest_completions") or state.get("completed_pending_choice")):
+                        return report
+                    reconnected = True
+                    client.check()
+                    try:
+                        entrance(client)
+                    except (MinimapSighting, InputPaused):
+                        raise
+                    except RuntimeError:
+                        return report
+                    state["refresh_quest_map"] = True
+                    state.setdefault("quest_reconnections", []).append(dict(report, resumed_at=time.time()))
+                    continue
+                except MinimapSighting:
                     raise
                 except RuntimeError as exc:
+                    if pending_effects(state):
+                        return {"status":"needs_visual_review", "reason":str(exc), "unresolved_input":True,
+                                "selected":state.get("selected_side_quest")}
                     if args.retrack_escort:
                         return {"status":"needs_visual_review","reason":str(exc),"selected":args.retrack_escort}
                     title = state.get("selected_side_quest")

@@ -125,7 +125,7 @@ def assets():
     return selected
 
 
-def interact_prompt(frame, ocr, goal=None):
+def interact_prompt(frame, ocr, goal=None, *, at_pin=False):
     from azp.screen_semantics import read_interact_prompt
     from azur_session_stages import quest_interaction
 
@@ -166,7 +166,7 @@ def interact_prompt(frame, ocr, goal=None):
                 values = {
                     text
                     for text, (x, cy) in candidates
-                    if x >= 800 and abs(cy - y) <= 6 and quest_interaction(goal, text)
+                    if x >= 800 and abs(cy - y) <= 6 and quest_interaction(goal, text, at_pin=at_pin)
                 }
                 if len(values) == 1:
                     text = values.pop()
@@ -230,6 +230,8 @@ def story_skip_point(frame):
 
 def story_skip_confirmation(words):
     """Accept only a named story-skip question and its unique confirmation button."""
+    if any(re.search("购买|支付|充值|兑换|复苏|付费|消耗|放弃任务|重置任务", t) for t, _ in words):
+        return None
     question = any(
         "".join(t.split()).rstrip("？?") == "是否确认跳过本段剧情"
         and 320 < x < 960 and 235 < y < 460

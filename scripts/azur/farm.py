@@ -640,8 +640,28 @@ def follow_native_sites(client, atlas, sites, state, save, *, rechecked=None):
     return new_sites
 
 
+def outstanding_targets(state):
+    """A later species lookup cannot settle an earlier visit or lost transfer."""
+    unresolved = {
+        name: row for name, row in state.get("tracking", {}).items()
+        if row.get("status") not in {"covered", "already_checked_this_round", "game_not_found"}
+    }
+    unresolved.update({
+        key: row for key, row in state["sites"].items()
+        if row.get("status") not in COMPLETE
+    })
+    if state.get("cave_entry", {}).get("status") == "pending":
+        unresolved["cave_entry"] = state["cave_entry"]
+    return unresolved
+
+
 def run(client, root, sites):
     path = root / "state/azur/farm.json"
+    state = read(path, None) or new_round()
+    if state.get("cave_entry", {}).get("status") == "pending" or state["phase"] == "waiting":
+        unresolved = outstanding_targets(state)
+        if unresolved:
+            return {"status":"partial","reason":"unresolved_native_targets","targets":unresolved,"round":state["id"]}
     atlas = Atlas(NAV, MAP)
     initial_map = open_map(client)
     initial_track = None
@@ -655,8 +675,7 @@ def run(client, root, sites):
         if selected and selected[1] in ("取消追踪", "取消跟踪"):
             initial_track = activate(client, atlas, selected[0])
     startup = prepare_field(client, atlas)
-    state = read(path, None) or new_round()
-    if initial_track and initial_track.get("status") == "tracking":
+    if state["phase"] != "waiting" and initial_track and initial_track.get("status") == "tracking":
         state.setdefault("tracking", {})[initial_track["name"]] = initial_track
     state["startup"] = startup
 
@@ -668,8 +687,7 @@ def run(client, root, sites):
         if state["phase"] != "waiting":
             if follow_native_sites(client, atlas, sites, state, save, rechecked=rechecked):
                 continue
-            unresolved = {name:row for name,row in state.get("tracking",{}).items()
-                          if row.get("status") in ("needs_recheck","portrait_not_found","region_unavailable","missing_tracking_sprite")}
+            unresolved = outstanding_targets(state)
             if unresolved:
                 return {"status":"partial","reason":"unresolved_native_targets","targets":unresolved,"round":state["id"]}
             state["wait_reason"] = "no_new_native_tracking_destination_in_pass"

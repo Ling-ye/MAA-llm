@@ -233,6 +233,9 @@ def finish_node_selection(client, atlas, node, *, exact_title=False, before_subm
     button, = destination(drawer)
     if before_submit:
         before_submit()
+    observe_travel = getattr(client, "quest_travel_observer", None)
+    if observe_travel:
+        observe_travel(node["Name"])
     client.click(button)
     time.sleep(1)
     from azur_cloud import ScreenTimeout
@@ -255,6 +258,8 @@ def finish_node_selection(client, atlas, node, *, exact_title=False, before_subm
         loc, _ = position(client, atlas, end_species_tracking=True)
     if math.dist(loc, (node["LandingX"], node["LandingY"])) > node["ArrivalRadius"]:
         raise RuntimeError("Actual landing does not match the selected waypoint")
+    if observe_travel:
+        observe_travel(node["Name"], loc)
     return {"node": node["Name"], "position": loc}
 
 

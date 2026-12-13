@@ -1,7 +1,6 @@
 """Respond to visible quest controls while the main worker retains the game input lock."""
 import json
 from pathlib import Path
-import re
 import time
 from runner import atomic_json,exclusive_lock
 from azur_session_stages import quest_interaction
@@ -20,7 +19,6 @@ def read(p):
 
 
 def decide(q,rows,attempt):
-    text=[r["text"] for r in rows]
     if q.get("quest"):
         goal=" ".join(r["text"] for r in rows if r["at"][0]<320 and 108<r["at"][1]<302)
         primary=q.get("prompt",{}).get("primary","")
@@ -36,12 +34,8 @@ def decide(q,rows,attempt):
             row=next((r for r in rows if abs(r["at"][0]-x)<1 and abs(r["at"][1]-y)<1),None)
             if row and (dist>1 or attempt%4==0) and attempt%5!=4:return dict(row,action="approach_range")
         return {"action":("look_left","look_down","look_right","look_up")[attempt%4]}
-    for row in rows:
-        if re.fullmatch(r"[iI|!>»›\s]*SKIP",row["text"].rstrip(".。"),re.I) and row["at"][1]<80:
-            return dict(row,action="select")
-    if any("确认跳过本段剧情" in t or "是否传送至目标附近" in t for t in text):
-        return next((dict(r,action="select") for r in rows if r["text"]=="确认"),None)
-    return None
+    # Only the frame-owning worker can verify paired story controls or a travel dialog.
+    return {"action":"hold"}
 
 def main():
     parser=argparse.ArgumentParser(description=__doc__)

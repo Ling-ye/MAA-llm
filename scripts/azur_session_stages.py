@@ -81,11 +81,13 @@ def journal_instruction(rows,title):
 
 def quest_handover(rows, titles):
     """Recognize the named quest material panel, including its selected/required quantity."""
-    if not any(t in titles and x>900 and 100<y<160 for t,(x,y) in rows):return None
-    if not any(("提交" in t or "交给" in t) and x>895 and 165<y<240 for t,(x,y) in rows):return None
-    counts=[re.fullmatch(r"(\d+)\s*[/／]\s*(\d+)",t) for t,(x,y) in rows if x>900 and 485<y<570]
-    valid=[m for m in counts if m]
-    if not valid or not all(int(m[2])>0 and int(m[1])>=int(m[2]) for m in valid):return None
+    if any(re.search("支付|付费|充值|购买|兑换|补充|放弃任务|重置任务", t) for t,_ in rows):
+        return None
+    if sum(t in titles and x>900 and 100<y<160 for t,(x,y) in rows) != 1:return None
+    if not any(re.search("提交|交给|交付|展示", t) and x>895 and 165<y<240 for t,(x,y) in rows):return None
+    counts=[re.fullmatch(r"(\d+)\s*[/／]\s*(\d+)",t) for t,(x,y) in rows
+            if x>900 and 485<y<570 and re.search(r"[0-9/／]",t)]
+    if not counts or not all(m and int(m[1]) == int(m[2]) > 0 for m in counts):return None
     buttons=[p for t,p in rows if t=="提交" and p[0]>900 and 575<p[1]<655]
     return buttons[0] if len(buttons)==1 else None
 
@@ -119,7 +121,14 @@ def hud_confirms_quest(rows,title,goal,known_titles):
 
 def quest_interaction(goal,label,at_pin=False):
     """Match the actual focused F prompt to the instruction on the HUD."""
-    if len(label)<2 or not goal:return False
+    if not label or len(label)<2 or not goal:return False
+    if re.search("购买|付费|支付|充值|兑换|放弃任务|重置任务|出售|消耗", label):return False
+    if label in ("浇灌", "商量办法"):
+        return at_pin and label in goal
+    for verb in ("展示", "交付", "安慰"):
+        if label.startswith(verb):
+            subject = label[len(verb):]
+            return at_pin and bool(subject) and verb in goal and subject in goal
     if "分享" in goal and label == "品尝"+goal.split("分享",1)[1]:
         return True
     if "发传单" in goal and label in ("伊冬游客","分发传单","发传单","递上传单"):

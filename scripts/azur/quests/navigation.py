@@ -25,6 +25,26 @@ FLIGHT_RECOVERY_CLIMBS = (2.0, 3.0, 4.0)
 QUEST_ARRIVAL_DESCENTS = (0.7, 1.0, 1.3)
 
 
+def ground_recovery(client, frame, stalls, distance):
+    """One pulse per observed stall. Re-localize before advancing to the next one."""
+    from azur_cloud import observed_hud
+    if stalls not in (2, 3, 4) or distance <= 2:
+        return False
+    hud = observed_hud(frame)
+    if not hud.get("in_world_hud") or any(hud.get(k) for k in (
+            "in_combat", "is_flying", "loading", "hazard_vignette", "confirm_dialog")):
+        return False
+    from azur.takeoff import mount_mode
+    if mount_mode(frame) != "on_foot":
+        return False
+    # A backward diagonal moves about 135 degrees off the blocked route.
+    keys = {2: ["w", "space"], 3: ["w", "d", "space"], 4: ["s", "a"]}[stalls]
+    client.check()
+    if not client.backend.hold_keys(keys, min(distance / 12, .6 if stalls < 4 else 1.1), gw=client.window):
+        raise RuntimeError("Quest obstacle recovery movement was not delivered")
+    return True
+
+
 def flight_climb_seconds(stalls):
     """Increase clearance on consecutive failed attempts, not on normal flight."""
     i = stalls - 2
@@ -401,7 +421,6 @@ class QuestApproach:
         self.walk_camera = None
         self.walk_offset = None
         self.stalls = 0
-        self.raised = False
         self.mount_attempted = False
         self.travel_checked = False
         self.last_climb_stall = None
@@ -517,7 +536,6 @@ class QuestApproach:
         self.via = []
         self.stalls = 0
         self.before_forward = None
-        self.raised = False
         self.mount_attempted = False
         if village:
             self.via = [
@@ -685,7 +703,6 @@ class QuestApproach:
                 self.via.pop(0)
                 self.before_forward = None
                 self.stalls = 0
-                self.raised = False
                 if not self.via:
                     self.searching = False
                     return NavigationResult.SEARCHED
@@ -702,7 +719,6 @@ class QuestApproach:
             if not self.via:
                 self.boss_detour = False
             self.stalls = 0
-            self.raised = False
             return NavigationResult.MOVING
         if not self.via and (
             distance <= 1.25
@@ -718,6 +734,11 @@ class QuestApproach:
             with self.trace.open("a", encoding="utf8") as out:
                 out.write(json.dumps({"flight_climb_s": climb_seconds, "stalls": self.stalls}) + "\n")
             # The next registered frame steers toward the target before testing forward again.
+            return NavigationResult.MOVING
+        if (not flying and not self.via and not self.searching and not hazards
+                and ground_recovery(client, frame, self.stalls, distance)):
+            self.before_forward = loc.copy()
+            self.walk_offset = None
             return NavigationResult.MOVING
         if (
             not self.searching
@@ -806,13 +827,6 @@ class QuestApproach:
                 return NavigationResult.MOVING
         if self.stalls >= 5:
             return NavigationResult.MOVING if self.another_entry(client, loc) else NavigationResult.BLOCKED
-        if self.stalls == 2 and not flying and not self.raised:
-            self.raised = True
-            client.check()
-            if not client.backend.hold_keys(["w", "space"], 0.65, gw=client.window):
-                raise RuntimeError("Quest ground obstacle jump was not delivered")
-            self.before_forward = loc.copy()
-            return NavigationResult.MOVING
         angle = math.degrees(
             math.atan2(self.target[0] - loc[0], loc[1] - self.target[1])
         )
@@ -845,7 +859,9 @@ class QuestApproach:
                 ):
                     raise RuntimeError("Quest approach turn was not delivered")
         client.check()
-        duration = min(0.75, max(0.22, distance / 18)) if heading is not None else 0.4
+        duration = min(0.75, max(0.12, distance / 18)) if heading is not None else 0.4
+        if distance < 12:
+            duration = min(duration, max(.08, (distance - 1) / (30 if flying else 21)))
         if (
             heading is not None
             and moved is not None

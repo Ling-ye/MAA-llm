@@ -28,7 +28,7 @@ from azur_navigation import NavigationResult
 from azur.flight import climb, descend, dismount, flight_mode, land_on_foot, takeoff
 from .resources import catalog
 from .clock import CLOCK_READER, advance_quest_time
-from .completion import observe_goal
+from .completion import centered_completion, empty_journal_page, observe_goal, pending_effects, reconcile_effects
 
 class QuestNavigationBlocked(RuntimeError):
     """Only a field navigation problem; no uncertain interaction to replay."""
@@ -193,12 +193,21 @@ def quest_panel(client, directory, state, *, retrack_escort=None):
 
     from .vision import interact_prompt
 
-    def read_interact_prompt(frame):
-        return interact_prompt(frame, ocr, state.get("quest_tracker"))
+    def read_interact_prompt(frame, goal=None, *, at_pin=False):
+        return interact_prompt(frame, ocr, goal or state.get("quest_tracker"), at_pin=at_pin)
+
+    def interact_once(title, goal, label, proof):
+        if not title or not goal or pending_effects(state):
+            raise RuntimeError("Quest interaction requires a verified goal and no unresolved input")
+        state["pending_quest_interaction"] = dict(quest=title, goal=goal, label=label, before=str(proof))
+        atomic_json(directory / "state.json", state)
+        client.key("f")
 
     def rows():
         frame = client.frame()
         items = labels(frame, (0, 0, 1280, 695), ocr)
+        if any("游戏退出" in t and "1020" in t for t, _ in items):
+            raise CloudDisconnected("Official cloud session exited with 1020")
         if any("退出骑乘" in t for t,(x,y) in items if x>990 and 310<y<575):
             client.quest_landing_due = True
         return frame, items
@@ -241,9 +250,18 @@ def quest_panel(client, directory, state, *, retrack_escort=None):
         button = named(items, {"确认", "确定"})
         if not (question and button and named(items, {"取消"})):
             return None
+        if pending_effects(state) or any(re.search("付费|购买|消耗|放弃|重置", t) for t, _ in items):
+            raise RuntimeError("Unresolved quest input or unsafe travel prompt")
+        _, _, proof = capture("quest-travel-confirmation", (frame, items))
+        state["pending_quest_travel"] = dict(quest=state.get("selected_side_quest"), before=str(proof))
+        atomic_json(directory / "state.json", state)
         click(button)
         client.wait(world, timeout=120)
-        return capture("quest-travel-arrival")
+        result = capture("quest-travel-arrival")
+        state["confirmed_quest_travel"] = str(result[2])
+        state.pop("pending_quest_travel")
+        atomic_json(directory / "state.json", state)
+        return result
 
     def category(items):
         return next((p for text, p in items if text.startswith("长路余音")), None)
@@ -309,18 +327,7 @@ def quest_panel(client, directory, state, *, retrack_escort=None):
 
     def record_goal(objective, source):
         change = observe_goal(state, objective, source)
-        for row in state.get("quest_handovers", []):
-            if (
-                row.get("status") == "pending"
-                and row.get("quest") == objective["title"]
-                and row.get("goal")
-                and row["goal"] != objective["goal"]
-            ):
-                row.update(
-                    status="verified",
-                    after_goal=objective["goal"],
-                    after_evidence=str(source),
-                )
+        reconcile_effects(state, objective["title"], objective["goal"], source)
         atomic_json(directory / "state.json", state)
         atomic_json(directory / "quest-objectives.json", state["witnessed_quest_steps"])
         if change:
@@ -335,6 +342,7 @@ def quest_panel(client, directory, state, *, retrack_escort=None):
         if title in verified:
             return
         verified[title] = str(receipt)
+        reconcile_effects(state, title, "已完成", source)
         atomic_json(directory / "quest-completions.json", verified)
         if any(
             r.get("run") == state["quest_run_id"] and r["title"] == title
@@ -346,8 +354,6 @@ def quest_panel(client, directory, state, *, retrack_escort=None):
 
     def capture(label, observed=None):
         frame, items = rows() if observed is None else observed
-        if any("游戏退出" in t and "1020" in t for t, _ in items):
-            raise CloudDisconnected("Official cloud session exited with 1020")
         if any("通行证ID" in t for t, _ in items):
             raise RuntimeError(
                 "The cloud launcher is open; use --start to enter the game"
@@ -385,19 +391,8 @@ def quest_panel(client, directory, state, *, retrack_escort=None):
                 return frame,shown,observation
         if story_skip_point(frame) or story_skip_confirmation(shown):
             return frame, shown, observation
-        if label == "quest-story-choice" and handover_screen(
-            shown, state.get("selected_side_quest")
-        ):
-            from azur_session_stages import quest_handover
-
-            shown = shown + labels(frame, (900, 510, 1235, 566), ocr, 3.5)
-            if quest_handover(shown, {state["selected_side_quest"]}):
-                return frame, shown, observation
-            client.key("esc")
-            client.wait(world, timeout=12)
-            raise RuntimeError(
-                "The required quest material quantity was unavailable or unreadable"
-            )
+        if label == "quest-story-choice" and handover_screen(shown, state.get("selected_side_quest")):
+            return frame, shown, observation
         ticket = directory / "quest-observation.json"
         response = directory / "quest-selection.json"
         token = str(time.time_ns())
@@ -569,7 +564,12 @@ def quest_panel(client, directory, state, *, retrack_escort=None):
                             result = capture("quest-landed-before-field-review")
                             atomic_json(ticket, dict(evidence, phase="screen_changed", result=str(result[2])))
                             return result
-                        client.key("f")
+                        title = state.get("selected_side_quest")
+                        tracker = " ".join(t for t, (x,y) in now_items if x<320 and 108<y<302)
+                        step = observed_objective(title, tracker)
+                        if not step or not hud_confirms_quest(now_items, title, step[1], state.get("listed_side_quests", {})) or not quest_interaction(step[1], name):
+                            raise RuntimeError("No matching quest objective on the current interaction frame")
+                        interact_once(title, step[1], name, observation)
                         time.sleep(0.8)
                         result = capture("quest-selection-result")
                         atomic_json(
@@ -726,15 +726,13 @@ def quest_panel(client, directory, state, *, retrack_escort=None):
                 return True
         if not title:
             return False
-        marks = [
-            pt for t, pt in words if t in ("任务完成", "支线任务完成", "任务已完成")
-        ]
-        centered = any(
-            t == title
-            and x > 320
-            and any(abs(x - u) < 235 and abs(y - v) < 105 for u, v in marks)
-            for t, (x, y) in words
-        )
+        centered = centered_completion(words, title)
+        if not centered and any(t == title and 490 < x < 790 and 47 < y < 86
+                                for t, (x, y) in words):
+            detail = labels(frame, (420, 40, 860, 118), ocr, 3)
+            centered = centered_completion(detail, title)
+            if centered:
+                words = words + detail
         if not centered:
             # A small HUD announcement needs an independent journal check, since
             # the main and side quests share the left column.
@@ -771,6 +769,8 @@ def quest_panel(client, directory, state, *, retrack_escort=None):
         unchanged_since = time.monotonic()
         deadline = unchanged_since + 120
         while time.monotonic() < deadline:
+            if not world(frame) and any(re.search("复苏|支付|充值|付费|购买|兑换|放弃任务|重置任务", t) for t, _ in words):
+                raise RuntimeError("Quest dialogue or delivery contains a protected choice")
             confirm = story_skip_confirmation(words)
             skip = None if confirm else story_skip_point(frame)
             if confirm or skip:
@@ -793,9 +793,14 @@ def quest_panel(client, directory, state, *, retrack_escort=None):
             texts = [t for t, _ in words]
             note_completion(frame, words, title)
             if handover_screen(words, title):
-                words = words + labels(frame, (900, 510, 1235, 566), ocr, 3.5)
-            deliver = quest_handover(words, {title}) if title else None
-            if deliver and not submitted:
+                pending = state.get("pending_quest_interaction")
+                if not pending or pending["quest"] != title:
+                    raise RuntimeError("Unattributed material form requires review")
+                detail = labels(frame, (900, 510, 1235, 566), ocr, 3.5)
+                words = words + detail
+                deliver = quest_handover(words, {title})
+                if not deliver or submitted:
+                    raise RuntimeError("Quest material form requires review before any further input")
                 if any(
                     row.get("quest") == title and row.get("status") == "pending"
                     for row in state.get("quest_handovers", [])
@@ -809,9 +814,7 @@ def quest_panel(client, directory, state, *, retrack_escort=None):
                         "quest": title,
                         "before": str(proof),
                         "status": "pending",
-                        "goal": state.get("journal_instructions", {})
-                        .get(title, {})
-                        .get("goal"),
+                        "goal": pending["goal"],
                     }
                 )
                 atomic_json(directory / "state.json", state)
@@ -827,8 +830,6 @@ def quest_panel(client, directory, state, *, retrack_escort=None):
                 time.sleep(0.8)
                 frame, words = rows()
                 continue
-            if any(s in t for t in texts for s in ("复苏", "支付", "充值", "付费")):
-                break
             meaningful = [
                 t
                 for t, p in words
@@ -865,7 +866,7 @@ def quest_panel(client, directory, state, *, retrack_escort=None):
                 and 265 < y < 493
                 and re.search(r"[\u4e00-\u9fff]{2}", t)
             ]
-            if advance or (story_controls and lines and not choices):
+            if not choices and (advance or (story_controls and lines)):
                 if lines == previous and time.monotonic() - unchanged_since > 5:
                     break
                 if lines != previous:
@@ -888,8 +889,19 @@ def quest_panel(client, directory, state, *, retrack_escort=None):
             note_completion(frame, words, title)
         return frame, words
 
-    f, items, _ = capture("quest-entry")
+    f, items, entry = capture("quest-entry")
     active = state.get("selected_side_quest")
+    if state.get("pending_quest_travel"):
+        raise RuntimeError("Previous quest travel still needs landing verification")
+    if active and active not in state.get("verified_side_quests", {}) and note_completion(f, items, active):
+        return "progress"
+    if pending_effects(state) and world(f):
+        tracker = " ".join(t for t, (x, y) in items if x < 320 and 108 < y < 302)
+        step = observed_objective(active, tracker)
+        if step and hud_confirms_quest(items, active, step[1], state.get("listed_side_quests", {})):
+            record_goal(dict(title=active, step=step[0], goal=step[1]), entry)
+        if pending_effects(state):
+            raise RuntimeError("No new goal confirming the original quest input; see " + str(entry))
     if handover_screen(items, active):
         if any(
             row.get("quest") == active and row.get("status") == "pending"
@@ -898,9 +910,7 @@ def quest_panel(client, directory, state, *, retrack_escort=None):
             raise RuntimeError(
                 "A previous material submission is unresolved on the open handover form"
             )
-        client.key("esc")
-        client.wait(world, timeout=12)
-        f, items, _ = capture("quest-before-handover")
+        raise RuntimeError("Open material form on resume needs a fresh review")
     if named(items, {"取消"}) and named(items, {"确认", "确定"}):
         arrived = confirm_quest_travel(f, items)
         if arrived:
@@ -954,6 +964,11 @@ def quest_panel(client, directory, state, *, retrack_escort=None):
         if not world(f):
             raise RuntimeError("The open conversation still needs a recognized control")
         f, items, _ = capture("quest-dialogue-return", (f, items))
+        if pending_effects(state):
+            return "progress"
+
+    if pending_effects(state):
+        raise RuntimeError("Unresolved quest input on an unexpected screen; see " + str(entry))
 
     def hud_titles(observed):
         return {
@@ -1182,7 +1197,8 @@ def quest_panel(client, directory, state, *, retrack_escort=None):
     else:
         f, items, path = open_category(f, items)
         state["quest_panel_evidence"] = str(path)
-        active_category = journal_tabs(f, items)
+        active_category = page_tabs(f, items)
+        state["side_quests_verified"] = False
         total = side_quest_total([t for t, _ in items])
         if (
             total
@@ -1192,14 +1208,17 @@ def quest_panel(client, directory, state, *, retrack_escort=None):
         ):
             time.sleep(0.6)
             second_frame, again, path2 = capture("side-quest-total")
-            second_category = journal_tabs(second_frame, again)
+            second_category = page_tabs(second_frame, again)
             if (
                 second_category
                 and second_category[0] == "长路余音"
                 and side_quest_total([t for t, _ in again]) == total
+                and not pending_effects(state)
             ):
                 state.update(
                     side_quests_verified=True,
+                    quest_scope="category_counter",
+                    unverified_prior_titles=sorted(set(account_titles) - set(state.get("verified_side_quests", {}))),
                     quest_counter=total,
                     quest_counter_proof=str(path2),
                 )
@@ -1237,38 +1256,27 @@ def quest_panel(client, directory, state, *, retrack_escort=None):
                         state["verified_side_quests"],
                     )
                     pending.pop(name)
-        if (
-            active_category
-            and active_category[0] == "长路余音"
-            and not visible
-            and account_titles
-            and set(account_titles) <= set(state.get("verified_side_quests", {}))
-            and any(
-                t in ("暂无任务", "当前暂无任务", "所有任务已完成", "暂无未完成任务")
-                for t, p in items
-            )
-        ):
+        if empty_journal_page(page_tabs(f, items), items, visible):
             client.key("esc")
             client.wait(world, timeout=12)
             f, items, p = open_category(*rows())
-            if (
-                category(items)
-                and any(
-                    t
-                    in ("暂无任务", "当前暂无任务", "所有任务已完成", "暂无未完成任务")
-                    for t, pt in items
-                )
-                and not any(
-                    t in names for t, pt in items if pt[0] < 495 and 65 < pt[1] < 625
-                )
-            ):
-                state.update(
-                    side_quests_verified=True,
-                    quest_scope="all_observed_account_journal_quests",
-                    quest_empty_evidence=[str(path), str(p)],
-                )
-                client.key("esc")
-                return "finished"
+            if not empty_journal_page(page_tabs(f, items), items, entries(items)):
+                raise RuntimeError("The reopened side quest journal did not confirm an empty list")
+            state["quest_empty_evidence"] = [str(path), str(p)]
+            if pending_effects(state):
+                raise RuntimeError("Empty journal with unresolved quest input; reconcile the original evidence")
+            for name, toast in list(pending.items()):
+                if name in account_titles:
+                    verify_title(name, toast, toast)
+                    state.setdefault("completion_journal_evidence", {})[name] = str(p)
+                    pending.pop(name)
+            state.update(
+                side_quests_verified=True,
+                quest_scope="current_journal_empty",
+                unverified_prior_titles=sorted(set(account_titles) - set(state.get("verified_side_quests", {}))),
+            )
+            client.key("esc")
+            return "finished"
         verified = state.get("verified_side_quests", {})
         # The game clock advances during other quests. Re-read the objective
         # when the journal is already open, without waiting on a wall clock.
@@ -1782,7 +1790,6 @@ def quest_panel(client, directory, state, *, retrack_escort=None):
     marker_turn_attempts = 0
     stalls = 0
     last_objective = None
-    last_interaction = None
     marker_id = None
     live_mark = None
     last_glyph_at = None
@@ -1869,11 +1876,11 @@ def quest_panel(client, directory, state, *, retrack_escort=None):
             page, journal_rows, proof = open_category(f, items)
             instruction = read_journal_goal(page, journal_rows, title)
             if not instruction:
-                entries = [
+                matching_points = [
                     pt for t, pt in journal_entries(journal_rows, {title}) if t == title
                 ]
-                if len(entries) == 1:
-                    click(entries[0])
+                if len(matching_points) == 1:
+                    click(matching_points[0])
                     page, journal_rows, proof = capture("quest-current-details")
                     instruction = read_journal_goal(page, journal_rows, title)
             client.key("esc")
@@ -1918,35 +1925,35 @@ def quest_panel(client, directory, state, *, retrack_escort=None):
         if hud.get("is_flying"):
             client.quest_landing_due = True
         icon_marker = world_quest_marker(f, items, title, world_ranges(items))
-        prompt = read_interact_prompt(f)
-        payload = str(prompt.get("primary", ""))
         near_pin = (
             approach is not None
             and approach.distance_to_goal is not None
             and approach.distance_to_goal <= (10 if approach.searching else 3)
             and registered_step == (title, objective)
         ) or bool(icon_marker and icon_marker[0] <= 4)
+        prompt = read_interact_prompt(f, objective[1] if objective else None, at_pin=near_pin)
+        payload = str(prompt.get("primary", ""))
         if (
             title
+            and objective
             and not hud["in_combat"]
             and prompt.get("has_interact_f")
             and payload
-            and quest_interaction(
-                objective[1] if objective else tracker, payload, at_pin=near_pin
-            )
+            and quest_interaction(objective[1], payload, at_pin=near_pin)
         ):
-            interaction = (title, objective, payload)
-            if interaction == last_interaction:
-                _, _, proof = capture("quest-interaction-unchanged", (f, items))
-                raise RuntimeError(
-                    "The same objective and interaction remain after the conversation; see "
-                    + str(proof)
-                )
             if not ready_for_field_action(client, f):
                 f, items = rows()
                 continue
-            last_interaction = interaction
-            client.key("f")
+            fresh, fresh_items = rows()
+            focused = read_interact_prompt(fresh, objective[1], at_pin=near_pin)
+            fresh_tracker = " ".join(t for t, (x,y) in fresh_items if x<320 and 108<y<302)
+            if (not world(fresh) or observed_hud(fresh)["in_combat"] or not focused.get("has_interact_f")
+                    or focused.get("primary") != payload or observed_objective(title, fresh_tracker) != objective
+                    or not hud_confirms_quest(fresh_items, title, objective[1], state.get("listed_side_quests", {}))
+                    or not ready_for_field_action(client, fresh)):
+                raise RuntimeError("Quest prompt or objective changed before interaction")
+            _, _, proof = capture("quest-before-interaction", (fresh, fresh_items))
+            interact_once(title, objective[1], payload, proof)
             time.sleep(1)
             f, items, p = capture("quest-interaction")
             state["quest_interaction_evidence"] = str(p)
@@ -2270,7 +2277,7 @@ def quest_panel(client, directory, state, *, retrack_escort=None):
                         )
 
                     def current_prompt(image):
-                        result = read_interact_prompt(image)
+                        result = read_interact_prompt(image, objective[1], at_pin=True)
                         return result["has_interact_f"] and quest_interaction(
                             objective[1], result["primary"], at_pin=True
                         )
@@ -2551,14 +2558,9 @@ def quest_panel(client, directory, state, *, retrack_escort=None):
                 time.sleep(0.45)
                 f, items, path = capture("quest-flight-recovery")
                 continue
-            if (
-                stalls == 2
-                and distance <= 8
-                and "骑乘" in controls
-                and "退出骑乘" not in controls
-            ):
-                client.check()
-                client.backend.hold_keys(["w", "space"], 0.4, gw=client.window)
+            from .navigation import ground_recovery
+            if icon_marker and not following and ground_recovery(client, f, stalls, distance):
+                previous = distance
                 time.sleep(0.5)
                 f, items, path = capture("quest-near-marker-step")
                 continue
@@ -2576,7 +2578,7 @@ def quest_panel(client, directory, state, *, retrack_escort=None):
                 raise RuntimeError("Quest marker turn did not arrive")
         else:
             steered = 0
-            pulse = min(.85, distance/15)
+            pulse = min(.85, distance/15) if distance > 10 else max(.08, (distance-1)/22)
             if icon_marker and hud.get("is_flying"):
                 pulse = min(2.2, max(.16, (distance-5)/24))
             if not client.backend.hold_keys(["w"],pulse,gw=client.window):
