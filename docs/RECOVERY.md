@@ -62,3 +62,20 @@ submitting/running/unknown、完整流程已完成、计划目录已有执行产
 [少前2新增入口](GF2-SUPERVISED-DAILY.md) 与 [谷地三仓](ENDFIELD-VALLEY-TRANSFER.md) 将预约、阶段和未知提交写入独立账本；无自动游戏输入。提交后不明必须 mark-unknown，保留原画面与尝试，不重放。谷地已有报价不得重新装箱，部分装入与低库存不能写成已发布。周未完成档只是观察，不占日后解锁的领取尝试；跨周要有真实重置证据。
 
 少前 2 邮件若已弹出「获得道具」但列表里仍有已读邮件，可运行 `gf2_native.py reconcile-mail --phase mail --execute`。它只复核原始领取与关闭回调、奖励弹窗和稳定的返回帧，单独记录到账。邮箱是否清空继续保留原结论，同日领取禁止重发。
+
+### 少前 2 跨日未提交的活动预约
+
+活动记录为 unknown 时，先停止重复操作。旧 KF-1-5 物资模式预约只有在原生工具明确返回 game_action_performed=false、当时的确认页仍打开、取消返回后票数未变，且没有提交锁时，才可由监督者复核。
+
+1. 核实原始记录、同一进程的确认页与返回页。两份 JSON 必须是原游戏日内的完整 guest probe，分别位于预约后和标记 unknown 后，前后不超过五分钟。只支持明确按游戏日分开的活动。
+2. 在下一游戏日使用下面命令预览。确认后加 --record 追加独立审核文件，原始账本保持不变。
+
+~~~powershell
+python scripts/gf2_material_review.py --item <活动键> --confirmation <确认页JSON> --returned <取消后JSON> --remaining <未扣券数> --reviewed-no-submit
+~~~
+
+3. 用 daily.py verify-gf2 核对 unresolved_attempts 和 reviewed_no_submission。该凭证只解除已证实没提交的旧预约，不能证明领奖，后续每个新游戏日仍要按当日票数重新预约。审核依据由操作者读图，脚本校验来源、顺序、哈希及数量。没有足够证据就保留阻塞。
+
+### 调度生产已收取后又有新产出
+
+同一游戏日、同一模拟器会话中，若原生 dispatch-production 已证实单次收取和库存归零，先目视核对原始奖励图、归零图和当前产量。用新鲜的 probe_proof 和真实当前 stored 值执行 observe，选择 already_done 并在 facts 中声明 native_reward_and_empty_reviewed。脚本会校验固定版本、回调顺序、截图时间和哈希，再绑定原始生产回执。后续自然产出不触发重复领取。

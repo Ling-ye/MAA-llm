@@ -278,6 +278,9 @@ def gf2_guest_windows_sessions():
     if caller == console:
         return console, caller, shell
     state = guest_host_session()
+    if state == {"id": caller, "connection_state": 0, "state": "unlocked"}:
+        # Reuse the opt-in single active RDP check. Inventory still verifies shell ownership.
+        return cloud_windows_sessions()
     if (state == {"id": caller, "connection_state": 4, "state": "disconnected"}
             and shell and process_session(shell) == caller and not active_wts_desktops()):
         return caller, caller, shell

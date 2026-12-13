@@ -174,6 +174,18 @@ class WorkflowTest(unittest.TestCase):
             with patch("gf2_locked.process_session", return_value=2):
                 self.assertEqual(w.gf2_guest_windows_sessions(), (2, 1, 345))
 
+    def test_gf2_active_rdp_requires_verified_session(self):
+        state = {"id": 1, "connection_state": 0, "state": "unlocked"}
+        with patch.object(w, "windows_sessions", return_value=(3, 1, 42)), patch(
+                "gf2_locked.guest_host_session", return_value=state), patch(
+                "gf2_locked.host_session", return_value=state), patch(
+                "gf2_locked.process_session", return_value=1), patch(
+                "project_paths.settings", return_value={"cloud_desktop":"verified-rdp"}):
+            with patch.object(w, "active_wts_desktops", return_value=[(1, 2)]):
+                self.assertEqual(w.gf2_guest_windows_sessions(), (1, 1, 42))
+            with patch.object(w, "active_wts_desktops", return_value=[(1, 2), (3, 0)]):
+                self.assertEqual(w.observe_handoff("gf2")["status"], "unverified")
+
     def test_remote_caller_without_cloud_opt_in_cannot_clear_handoff(self):
         with patch.object(w,"windows_sessions",return_value=(10,1,345)), patch("project_paths.settings",return_value={}):
             self.assertEqual(w.observe_handoff("endfield")["status"], "unverified")

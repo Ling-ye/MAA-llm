@@ -6,6 +6,7 @@ import re
 import unicodedata
 from pathlib import Path
 
+from gf2_material_review import resolved as material_reviewed
 from gf2_zero_stamina import (
     HERO_BRANCH_SCOPE, HERO_SCOPE, MATERIAL_SCOPE, daily_material_scope, MODES, QUOTAS, RESULT, SCOPE, activity_review, key_format, scope_key,
 )
@@ -231,6 +232,8 @@ def reported_state(root, game, now):
             record = load_record(root, game, item, now)
             row = {"id": item, "period": period(item, now),
                    "status": record["status"] if record else "unreviewed"}
+            if game == "gf2" and material_reviewed(root, item, now, record):
+                row["resolution"] = "reviewed_no_submission"
             if record and "reason" in record:
                 row["reason"] = record["reason"]
         except (Blocked, OSError, ValueError, TypeError, KeyError):
@@ -288,7 +291,10 @@ def gf2_daily_completion(root, now, *, bind=None):
             if record is not None:
                 status = row["status"] = record["status"]
                 if status in ("reserved", "unknown"):
-                    pending.append(item)
+                    if material_reviewed(root, item, now, record):
+                        row["resolution"] = "reviewed_no_submission"
+                    else:
+                        pending.append(item)
                 if required_item and status in ("verified", "observed_already_done", "observed_ineligible"):
                     view = record["after" if status == "verified" else "observation"]
                     need(view["binding"] == bound and view["package"] == PACKAGES["gf2"]
@@ -421,6 +427,37 @@ def frame(root, review, game, item, now, bound, *, close_result=False):
     return result
 
 
+def reviewed_production(root, obs):
+    """Link a new observation to the same guest's earlier native production collection."""
+    from maa_source import PINS
+    from supervised_evidence import verify_record_evidence
+    day = obs["day"]
+    folder = contained(root, f"state/gf2-native/{day}")
+    path = folder / "dispatch-production.json"
+    receipt = read_json(path)
+    need(seal(receipt) == receipt and receipt["phase"] == "dispatch-production"
+         and receipt["game_day"] == day and receipt["source_commit"] == PINS["gf2"][2]
+         and receipt["guest"] == obs.get("guest_identity")
+         and receipt["status"] == "native_effect_verified" and receipt["game_action_performed"] is True
+         and receipt["before"]["state"] == "ready" and integer(receipt["before"]["stock"], 1)
+         and receipt["after"] == {"state":"empty", "stock":0}, "Missing verified production transition")
+    events = [name for _, name in receipt["events"]]
+    need(events.count("DispatchCenter-collectResourceProduction") == 1
+         and events.count("DotGF2CloseReward") == 1
+         and events.index("DispatchCenter-collectResourceProduction") < events.index("DotGF2CloseReward"),
+         "Production action proof incomplete")
+    shots = [receipt[k] for k in ("before_image", "result_image", "after_image")]
+    times = [stamp(shot["captured_at"]) for shot in shots]
+    need(times[0] < times[1] < times[2] <= stamp(obs["at"])
+         and all(game_day(t) == day for t in times)
+         and len({s["sha256"] for s in shots}) == 3
+         and all(contained(root, s["path"]).parent == folder/"dispatch-production-evidence" for s in shots),
+         "Production frames do not prove the same collection")
+    verify_record_evidence(root, receipt)
+    return {"receipt":{"path":path.relative_to(root).as_posix(), "sha256":sha(path.read_bytes())},
+            "reward":shots[1], "empty":shots[2], "stock_before":receipt["before"]["stock"]}
+
+
 def specific_review(item, stage, data, record):
     f = data["facts"]
     before = record["before"]["facts"] if record and stage == "verify" else None
@@ -540,6 +577,8 @@ def specific_review(item, stage, data, record):
                  type(f.get("price")) is int and integer(f.get("stored")), "only free storage production")
             if stage == "reserve":
                 need(f["stored"] > 0, "nothing to collect")
+            elif stage == "observe" and "production_proof" in data:
+                need(f.get("native_reward_and_empty_reviewed") is True, "Review native production frames")
             else:
                 need(f["stored"] == 0 and "reward" in data["screens"], "production receipt and empty store required")
     if item == "weekly-free-box":
@@ -571,7 +610,8 @@ def check_material_history(root, item, now):
             before = old["before"]
             scope = before["facts"]["activity_scope"]
             if {k:v for k,v in scope.items() if k != "game_day"} == MATERIAL_SCOPE:
-                need(old["status"] == "verified" and before["day"] != game_day(now),
+                need((old["status"] == "verified" or material_reviewed(root, prior_item, now, old))
+                     and before["day"] != game_day(now),
                      "Prior material batch is unsettled or already used this game day")
 
 
@@ -670,6 +710,8 @@ def mutate(root, game, item, action, review, reason, now, *, authorize=require_e
                      "protected or already running recruitment slot is terminal for this day")
             if outcome == "already_done":
                 all_true(facts, scope + " " + result_checks + " prior_completion_visually_confirmed")
+                if item == "dispatch-production" and facts.get("native_reward_and_empty_reviewed") is True:
+                    obs["production_proof"] = reviewed_production(root, obs)
                 specific_review(item, action, obs, None)
                 status = "observed_already_done"
             else:
