@@ -93,6 +93,36 @@ class GF2NativeRecognition(unittest.TestCase):
             with self.assertRaises(Blocked):
                 gf.mail_resolution(root,path,original)
 
+    def test_positive_mail_reward_needs_a_single_claim_and_stable_return(self):
+        from supervised_evidence import Blocked, save, sha
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            base = gf.journal_root(root)/"2026-12-11"/"mail-evidence"
+            base.mkdir(parents=True)
+            def image(name, data):
+                f = base/name
+                f.write_bytes(data)
+                return {"path":f.relative_to(root).as_posix(), "sha256":sha(data)}
+            path = base.parent/"mail.json"
+            body = {"status":"effect_unverified", "reason":"Native post-state does not prove empty",
+                    "phase":"mail","game_day":base.parent.name,"do_not_retry":True,"source_commit":gf.PINS["gf2"][2],
+                    "game_action_performed":None,"before":{"state":"ready"},
+                    "before_image":image("before.png",b"pre"),"result_image":image("result1.png",b"reward"),
+                    "events":[[1,"DotGF2Scope0"],[1,"claimAllEmails"],[2,"DotGF2ReadOnly"],
+                              [3,"DotGF2CloseReward"],[3,"closeClaimAllEmailsPopup"]]}
+            image("after2.png",b"idle")
+            image("after3.png",b"idle")
+            save(path,body)
+            original = json.loads(path.read_text("utf8"))
+            with self.assertRaises(Blocked):
+                gf.mail_resolution(root,path,original,read_toast=lambda f: {"state":"unknown"})
+            check = lambda f: {"state":"reward" if f.name=="result1.png" else "ready"}
+            self.assertEqual(gf.mail_resolution(root,path,original,read_toast=check),"mail_reward_received_returned")
+            self.assertTrue(gf.mail_resolution(root,path,original))
+            (base/"after2.png").write_bytes(b"unexpected")
+            with self.assertRaises(Blocked):
+                gf.mail_resolution(root,path,original)
+
     def test_other_source_tasks_are_inspection_only(self):
         for phase in gf.READ_ONLY:
             self.assertFalse(self.classify(phase,{})["authorized_to_click"])

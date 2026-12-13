@@ -349,9 +349,50 @@ def verified_prestart_cancellation(root, path, original):
 
 
 
+def mail_reward_return(root, path, original, read_frame):
+    """A completed reward and return releases other scopes; never certify an empty mailbox."""
+    from supervised_evidence import need, save, seal, verify_record_evidence
+    sidecar = path.with_name("mail-reward-return.json")
+    if not sidecar.exists() and read_frame is None:
+        return False
+    day = path.parent.name
+    need(path == journal_root(root) / day / "mail.json" and original == seal(original)
+         and original["game_day"] == day and original["phase"] == "mail"
+         and original["status"] == "effect_unverified" and original["do_not_retry"] is True
+         and original["source_commit"] == PINS["gf2"][2] and original["game_action_performed"] is None
+         and original["before"] == {"state":"ready"}, "Wrong mail reward scope")
+    actions = [(task, name) for task, name in original["events"] if name != "DotGF2ReadOnly"]
+    need(len(actions) == 4 and [name for _, name in actions] ==
+         ["DotGF2Scope0", "claimAllEmails", "DotGF2CloseReward", "closeClaimAllEmailsPopup"]
+         and actions[0][0] == actions[1][0] < actions[2][0] == actions[3][0],
+         "Need one claim and one reward dismissal")
+    verify_record_evidence(root, original)
+    base = path.parent / "mail-evidence"
+    before, reward, first, last = [base / name for name in ("before.png", "result1.png", "after2.png", "after3.png")]
+    need(not base.is_symlink() and all(not f.is_symlink() and f.is_file() for f in (before, reward, first, last))
+         and original["before_image"]["path"] == before.relative_to(root).as_posix()
+         and original["result_image"]["path"] == reward.relative_to(root).as_posix()
+         and first.read_bytes() == last.read_bytes()
+         and len({original["before_image"]["sha256"], original["result_image"]["sha256"],
+                  hashlib.sha256(last.read_bytes()).hexdigest()}) == 3, "Missing distinct reward and stable mailbox")
+    def ref(f):
+        return {"path":f.relative_to(root).as_posix(), "sha256":hashlib.sha256(f.read_bytes()).hexdigest()}
+    row = {"status":"mail_reward_received_returned","game_day":day,"phase":"mail","no_repeat":True,
+           "mailbox_empty_verified":False,"original":ref(path),"reward":ref(reward),"return_frames":[ref(first),ref(last)]}
+    if sidecar.exists():
+        need(json.loads(sidecar.read_text("utf8")) == seal(row), "Mailbox return evidence changed")
+    else:
+        need(read_frame(reward) == {"state":"reward"} and read_frame(last) == {"state":"ready"},
+             "Need an actual reward followed by the mailbox")
+        save(sidecar, row, exclusive=True)
+    return row["status"]
+
+
 def mail_resolution(root, path, original, *, read_toast=None):
     """Acknowledge an exact native no-claim response; no mailbox input or reward assumed."""
     from supervised_evidence import need, save, seal, verify_record_evidence
+    if original.get("reason") == "Native post-state does not prove empty":
+        return mail_reward_return(root, path, original, read_toast)
     sidecar = path.with_name("mail-unavailable-recovery.json")
     expected = journal_root(root)/path.parent.name/"mail.json"
     if path != expected or (not sidecar.is_file() and read_toast is None):
@@ -387,7 +428,7 @@ def mail_resolution(root, path, original, *, read_toast=None):
         need(read_toast(first)=={"state":"unavailable_or_capacity"},
              "Exact in-game no-claim/stock-capacity toast not recognized")
         save(sidecar,row,exclusive=True)
-    return True
+    return row["status"]
 
 
 def dispatch_no_input_trace(text, task_id):
@@ -693,9 +734,10 @@ def main():
                 def observed(frame):
                     _, _, _, observe=native_session(root,src,frame=frame)
                     return observe("mail")
-                if not mail_resolution(root,path,json.loads(path.read_text("utf8")),read_toast=observed):
+                resolution = mail_resolution(root,path,json.loads(path.read_text("utf8")),read_toast=observed)
+                if not resolution:
                     raise ValueError("No eligible mail resolution")
-            report={"status":"mail_unavailable_response_not_claimed","game_action_performed":False}
+            report={"status":resolution,"game_action_performed":False}
         else:
             if not args.execute or args.frame or args.phase not in ROOT_NODES:
                 raise ValueError("Live native action requires explicit --execute and a supported phase; no replay image")

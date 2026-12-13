@@ -25,7 +25,9 @@ def make_plan(c):
 
  tasks=original.make_plan(dict(c,supplement_policy='approved-ark-operations-v1'))
 
- tasks[0]['params'].update(refresh=True,force_refresh=False,expedite=True,expedite_times=4)
+ # Historical receipts require their original plan. Both execution paths reject expedited tasks.
+ if c.get('reward_review_policy') is None:
+  tasks[0]['params'].update(refresh=True,force_refresh=False,expedite=True,expedite_times=4)
 
  clue_exchange=c.get('infrast',{}).get('clue_exchange',False)
  if type(clue_exchange) is not bool:raise ValueError('infrast.clue_exchange must be a boolean')
@@ -36,6 +38,7 @@ def make_plan(c):
   tasks[1]['params']['reception_clue_exchange']=False
 
  stage=c.get('operations_stage')
+ if stage=='mall' and c.get('direct_credit_shelf'):tasks[2]['params']['visit_friends']=False
  if stage is not None and stage not in STAGES:raise ValueError('Unknown operations stage')
  policy=c.get('reward_review_policy')
  if policy not in (None,REWARD_REVIEW_POLICY):raise ValueError('Unsupported reward review policy')
@@ -276,30 +279,88 @@ def verify_infrast_dispatch(c, plan, start, probe):
     return verify_infrast_overview(c,probe)
 
 
-def run(config,execute=False,home_reviewed=False,resume=None,home_evidence=None,stage_name=None,*,native_home=False,infrast_overview_probe=None):
+def reviewed_page(config, probe, stage):
+    from mumu_guest import Guest, proof, utcnow
+    from supervised_evidence import contained
+    from PIL import Image, ImageChops, ImageStat
+    from io import BytesIO
+    if stage not in ('recruit','mall','final-awards','collect-ready'):
+        raise RuntimeError('Unsupported page')
+    old=proof(ROOT,probe,'arknights',config,utcnow())
+    raw=contained(ROOT,old['frame']['path']).read_bytes()
+    identity, live, observed, size=Guest(ROOT,'arknights',config).capture()
+    if identity!=old['identity'] or list(size)!=old['frame']['raw_size'] or hashlib.sha256(raw).hexdigest()!=old['frame']['sha256']:
+        raise RuntimeError('Guest or reviewed frame changed')
+    def thumb(data):
+        return Image.open(BytesIO(data)).convert('RGB').resize((160,90))
+    if max(ImageStat.Stat(ImageChops.difference(thumb(raw),thumb(live))).mean)>10:
+        raise RuntimeError('Recheck the business page')
+    return {'source':'operator_reviewed_'+stage,'probe':str(probe),'observed_epoch':observed.timestamp(),
+            'live_sha256':hashlib.sha256(live).hexdigest()},live
+
+
+def navigation_only(rows):
+    completed=['RecruitBegin','Recruit-Entry','ToggleSettingsMenu']
+    expected=completed+['RecruitBegin','ReturnButton','Recruit-Entry','ToggleSettingsMenu']*3
+    sequence = []
+    for name in expected:
+        if name == 'Recruit-Entry':
+            sequence.append((20001, 'Recruit'))
+        sequence.extend(((20001, name), (20002, name)))
+    actual = [(row['msg'], row['details']['details'].get('task')) for row in rows
+              if row['msg'] in (20001, 20002) and row['details']['details'].get('task')]
+    if actual != sequence:
+        return False
+    return [r['msg'] for r in rows[-3:]]==[10000,3,5] and not any(r['msg']==20003 for r in rows)
+
+
+def reviewed_guard(stage):
+    own=ledger_path(stage)
+    if stage!='recruit' or not own.exists():
+        return guard(stage)
+    folder, rec=bound_summary(stage=stage)
+    d=folder.parent/'0-Recruit'
+    events=d/'events.jsonl'
+    if (rec['status']!='unknown' or rec['tasks'][0]['status']!='unknown'
+        or base.read_json(d/'worker-state.json')['status']!='unknown'
+        or evidence.sha(d/'task.json')!=rec['tasks'][0]['task_sha256']
+        or evidence.sha(events)!=own.with_suffix('.navigation-review').read_text().strip()
+        or not navigation_only([json.loads(line) for line in events.read_text('utf8').splitlines()])
+        or list(own.parent.glob(ledger_path().name+'*'))
+        or list(own.parent.glob(own.name+'?*'))
+        or list(own.parent.glob(f'arknights-{base.game_day()}.accelerated-*.attempt.json*'))):
+        raise RuntimeError('No proven pre-entry failure')
+    return own.with_name(own.name+'.reviewed-page')
+
+
+def run(config,execute=False,home_reviewed=False,resume=None,home_evidence=None,stage_name=None,*,native_home=False,infrast_overview_probe=None,page_probe=None):
 
  c=base.load_config(config)
  from ark_recruit_refill import read_policy
  c.update(reward_review_policy=REWARD_REVIEW_POLICY,operations_stage=stage_name,
           recruitment_policy=read_policy())
+ if stage_name=='mall' and page_probe:c['direct_credit_shelf']=True
  if stage_name=='infrast':
   c['infrast_entry_policy']=INFRAST_ENTRY_POLICY
  plan=make_plan(c)
 
+ for task in plan:
+  if task['type']=='Recruit' and (task['params'].get('expedite') is not False or task['params'].get('expedite_times')):raise RuntimeError('Expedited recruitment forbidden')
  if not execute:return {'mode':'plan_only','tasks':plan},0
 
  if (stage_name=='infrast') != bool(infrast_overview_probe):
   raise RuntimeError('Infrast requires --infrast-overview-probe from its current reviewed base overview')
  if infrast_overview_probe and (native_home or home_reviewed or home_evidence):
   raise RuntimeError('Use the base overview proof alone for Infrast, not homepage proof')
- if not infrast_overview_probe:
+ if page_probe and (resume or native_home or infrast_overview_probe or home_reviewed or home_evidence):raise RuntimeError("Use page probe alone")
+ if not infrast_overview_probe and not page_probe:
   if native_home and (home_reviewed or home_evidence):raise RuntimeError('Choose native Home or manual evidence, not both')
   if not native_home and not home_reviewed:raise RuntimeError('Verify current Arknights home before --home-reviewed')
  require_scoped_execution(stage_name,resume)
 
  if c.get('ready') is not True:raise RuntimeError('Config not ready')
 
- proof=None if native_home or infrast_overview_probe else home_proof(home_evidence)
+ proof=None if native_home or infrast_overview_probe or page_probe else home_proof(home_evidence)
  overview_frame=None
 
  with base.exclusive_lock(ROOT/'state'/'pipeline.lock'):
@@ -309,6 +370,9 @@ def run(config,execute=False,home_reviewed=False,resume=None,home_evidence=None,
    if not resume:guard(stage_name)
    base.preflight(c,False)
    proof=check_native_home(c)
+  elif page_probe:
+   base.preflight(c,False)
+   proof,overview_frame=reviewed_page(c,page_probe,stage_name)
   elif not infrast_overview_probe:proof=home_proof(home_evidence)
 
   if resume:
@@ -316,7 +380,7 @@ def run(config,execute=False,home_reviewed=False,resume=None,home_evidence=None,
    record,c,plan,start=resume_check(resume,stage=stage_name);folder=Path(resume).resolve().parent;cfg=folder/'config.json';ledger=ledger_path(stage_name)
 
   else:
-   ledger=guard(stage_name);start=0
+   ledger=reviewed_guard(stage_name) if page_probe else guard(stage_name);start=0
 
   overview=verify_infrast_dispatch(c,plan,start,infrast_overview_probe)
   if overview is not None:proof,overview_frame=overview
@@ -347,7 +411,7 @@ def run(config,execute=False,home_reviewed=False,resume=None,home_evidence=None,
 
    base.atomic_json(folder/'summary.json',record);base.atomic_json(ledger,{'run_dir':str(folder),'status':record['status']})
 
-  record["infrast_overview_review" if overview_frame is not None else "home_review"]=proof;save();active=None
+  record["page_review" if page_probe else "infrast_overview_review" if overview_frame is not None else "home_review"]=proof;save();active=None
 
   try:
 
@@ -447,6 +511,16 @@ def check_native_home(c):
 def native_report(summary=None,stage=None):
     from ark_native_evidence import summarize
     loaded=bound_summary(summary,stage)
+    if loaded and stage=='recruit' and summary is None:
+        retry=Path(str(ledger_path(stage))+'.reviewed-page')
+        if retry.exists():
+            folder=Path(base.read_json(retry)['run_dir']).resolve()
+            record=base.read_json(folder/'summary.json')
+            if (folder.parent!=(ROOT/'runs').resolve() or record['day']!=base.game_day()
+                    or record['stage']!=stage or record['game']!='arknights'
+                    or Path(record['run_dir']).resolve()!=folder or record['page_review']['source']!='operator_reviewed_recruit'):
+                raise RuntimeError('Reviewed-page recovery identity changed')
+            loaded=folder/'summary.json',record
     if loaded is None:
         return {"status":"not_attempted","stage":stage,"game_action_performed":False}
     path,record=loaded
@@ -455,6 +529,8 @@ def native_report(summary=None,stage=None):
     if evidence.sha(cfg)!=record.get("config_sha256"):
         raise RuntimeError("Config receipt changed")
     config=base.read_json(cfg)
+    if stage=='mall' and record.get('page_review',{}).get('source')=='operator_reviewed_mall':
+        config['direct_credit_shelf']=True
     plan=make_plan(config)
     if len(plan)!=len(record.get("tasks",[])):
         raise RuntimeError("Plan/receipt length mismatch")
@@ -480,6 +556,8 @@ def bound_worker(config,taskfile,directory):
 
  c=base.load_config(config);task=base.read_json(taskfile)
 
+ if task.get('type')=='Recruit' and (task['params'].get('expedite') is not False or task['params'].get('expedite_times')):
+  raise RuntimeError('Expedited recruitment forbidden')
  if c.get('ready') is not True or task not in make_plan(c):raise RuntimeError('Worker readiness or task allowlist rejected')
 
  stop_check();folder=Path(directory).resolve()
@@ -557,21 +635,53 @@ def record_final_review(summary,stage,paths):
         return validated_final_review(record,folder)
 
 
+def collect_ready(config,probe):
+    from mumu_guest import Guest
+    from PIL import Image
+    from io import BytesIO
+    c=base.load_config(config)
+    if c.get('ready') is not True:
+        raise RuntimeError('Config not ready')
+    with base.exclusive_lock(ROOT/'state'/'pipeline.lock'):
+        stop_check()
+        base.preflight(c,False)
+        _,rec=bound_summary(stage='infrast')
+        if rec['status']!='automation_completed_unverified' or rec['tasks'][0]['status']!='complete':
+            raise RuntimeError('Check prior Infrast worker first')
+        review,live=reviewed_page(c,probe,'collect-ready')
+        frame=Image.open(BytesIO(live)).convert('RGB')
+        if frame.size!=(1920,1080):
+            raise RuntimeError('Unexpected display')
+        band=frame.crop((300,980,455,1014))
+        if sum(b>160 and g>100 and r<95 for r,g,b in (band.get_flattened_data() if hasattr(band,'get_flattened_data') else band.getdata()))<800:
+            raise RuntimeError('Missing blue collect-all hint')
+        path=ROOT/'state'/f'ark-harvest-{base.game_day()}.json'
+        with path.open('x') as out:json.dump(review,out)
+        guest=Guest(ROOT,'arknights',c)
+        guest.adb('shell','input','tap','354','1042')
+        return {'status':'review_required','receipt':str(path)}
+
+
 def main():
 
  p=argparse.ArgumentParser();p.add_argument('--config',default=str(config_path('ark-operations-v2.json')));p.add_argument('--execute',action='store_true');p.add_argument('--home-reviewed',action='store_true');p.add_argument('--worker',action='store_true');p.add_argument('--taskfile');p.add_argument('--directory');p.add_argument('--verify-complete',action='store_true');p.add_argument('--status',action='store_true');p.add_argument('--summary');p.add_argument('--home-evidence');p.add_argument('--resume')
  p.add_argument('--stage',choices=STAGES)
  p.add_argument('--native-home',action='store_true',help='Verify a current logged-in homepage using native Maa Home template, no navigation')
+ p.add_argument('--page-probe')
  p.add_argument('--infrast-overview-probe',help='Fresh MuMu probe of the operator-reviewed base overview (build mode OFF)')
  p.add_argument('--native-home-worker',action='store_true',help=argparse.SUPPRESS)
  p.add_argument('--native-report',action='store_true',help='Read verified native callbacks; no game input or recognition run')
  p.add_argument('--record-final-review',action='store_true',help='Operator attests daily, weekly and mail screens show no claimable rewards')
  for name in FINAL_REWARD_SCREENS:p.add_argument(f'--{name}-evidence')
+ p.add_argument('--collect-ready',action='store_true')
  a=p.parse_args()
 
  try:
 
   if a.execute:require_execution('arknights')
+  if a.collect_ready:
+   if not a.execute or not a.page_probe or a.stage!='infrast':raise RuntimeError('Reviewed harvest panel required')
+   print(collect_ready(a.config,a.page_probe));return 0
   if a.native_home_worker:
    return native_home_worker(a.config,a.taskfile,a.directory)
   if a.native_report:
@@ -597,7 +707,7 @@ def main():
 
   if a.status:print(json.dumps(status(a.summary,a.stage),ensure_ascii=False));return 0
 
-  out,code=run(a.config,a.execute,a.home_reviewed,a.resume,a.home_evidence,a.stage,native_home=a.native_home,infrast_overview_probe=a.infrast_overview_probe);print(json.dumps(out,ensure_ascii=False));return code
+  out,code=run(a.config,a.execute,a.home_reviewed,a.resume,a.home_evidence,a.stage,native_home=a.native_home,infrast_overview_probe=a.infrast_overview_probe,page_probe=a.page_probe);print(json.dumps(out,ensure_ascii=False));return code
 
  except Exception as e:print(json.dumps({'status':'blocked','error':str(e)},ensure_ascii=False));return 2
 

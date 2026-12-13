@@ -108,6 +108,14 @@ class RegionalCloudTests(unittest.TestCase):
             self.assertTrue(entry.startswith("ResourceRecycleClickCollectPrompt"))
             self.assertEqual(value,{"next":[]})
 
+    def test_daily_audit_uses_the_two_regional_ticket_receipts(self):
+        from endfield_cloud_audit import audit
+        with TemporaryDirectory() as directory:
+            for row, expected in (("verified", "verified"), ("missing", "partial")):
+                proof = {"valleyiv":{"status":"verified"}, "wuling":{"status":row}}
+                with patch.object(regions, "reviewed_tickets", return_value=proof):
+                    self.assertEqual(audit(Path(directory), "2026-12-11")["checks"]["regional-tickets"], expected)
+
     def test_unverified_warehouse_or_tickets_prevent_complete(self):
         with TemporaryDirectory() as directory:
             root = Path(directory)

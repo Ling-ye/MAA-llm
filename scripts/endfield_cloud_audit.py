@@ -142,9 +142,15 @@ def audit(root, day):
     state_dir = root / "state"
     refreshes = [c for c in range(4) if (state_dir / f"endfield-cloud-{day}-credit-refresh-{c}.attempt.json").is_file()]
     last_shelf = max(refreshes, default=-1) + 1
+    from endfield_cloud_regions import review as review_regions
+    regional = review_regions(root, day)
     checks = {}
     for row in steps:
         step = row["id"]
+        if step == "regional-tickets":
+            states = {regional["tickets"][region]["status"] for region in ("valleyiv", "wuling")}
+            checks[step] = next(iter(states)) if len(states) == 1 else "partial"
+            continue
         recorded = (state_dir / f"endfield-cloud-{day}-{step}.attempt.json").exists()
         if step in {"launch", "close", "daily-audit"} or (step == "recover-activity-rewards" and not recorded):
             continue
@@ -162,8 +168,6 @@ def audit(root, day):
         except (OSError, ValueError, RuntimeError, TypeError, KeyError) as exc:
             state = "invalid: " + str(exc)
         checks[step] = state
-    from endfield_cloud_regions import review as review_regions
-    regional = review_regions(root, day)
     complete = (regional["verified_complete"] and bool(checks) and
                 all(value == "verified" for value in checks.values()))
     return {"game_day": day, "transport": "cloud", "verified_complete": complete,

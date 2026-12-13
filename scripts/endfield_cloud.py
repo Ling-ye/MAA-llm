@@ -277,6 +277,31 @@ def active_attempt_file(root, day, step):
     return navigation.retry_file(original) if step in navigation.RETRYABLE and navigation_reconciled(root, day, step) else original
 
 
+def independent_credit_timeout(root, day, other, step):
+    if step.startswith("credit-") or other != attempt_file(root, day, "credit-TCreds-0"):
+        return False
+    marker = other.with_suffix(".review")
+    trace_path = other.with_suffix(".trace")
+    if not marker.is_file() or not trace_path.is_file():
+        return False
+    receipt = json.loads(other.read_text("utf8"))
+    if (receipt.get("status") != "failed" or receipt.get("commit") != PINS["endfield"][2]
+            or receipt.get("game_day") != day or receipt.get("step") != "credit-TCreds-0"
+            or receipt.get("controller") != "CloudWeb" or receipt.get("entry") != "CreditShoppingShopping"
+            or marker.read_text("utf8").strip() != navigation.digest(other)):
+        return False
+    run = Path(receipt["run"])
+    if run.resolve().parent != (root/"runs").resolve():
+        return False
+    for key, filename in (("before","before.png"),("after","after.png"),("request","request.json")):
+        if navigation.digest(run/filename) != receipt[key+"_sha256"]:
+            return False
+    a,b = [(run/n).stat().st_mtime for n in ("before.png","after.png")]
+    trace = json.loads(trace_path.read_text("utf8"))
+    navigation.validate_label_click(trace,a,b)
+    return True
+
+
 def prior_attempts(root, day, step):
     # Native PC tasks can overlap multiple cloud phases (in particular daily/maintenance).
     state = root / "state"
@@ -326,7 +351,7 @@ def prior_attempts(root, day, step):
             old.append(coordinated)
     unresolved = []
     for other in state.glob(f"endfield-cloud-{day}-*.attempt.json"):
-        if other in resolved or independent_monitor_failure(root,day,other,step):
+        if other in resolved or independent_credit_timeout(root,day,other,step) or independent_monitor_failure(root,day,other,step):
             continue
         if other != own and json.loads(other.read_text("utf8")).get("status") not in ("visually_verified", "observed"):
             unresolved.append(other)

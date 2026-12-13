@@ -153,8 +153,16 @@ def period(item, now):
     return f"{year}-W{week:02d}"
 
 
+ARK_REVIEW = {
+    "public-recruit": "Check all four slots before and after. Hire ready candidates, use free refresh only, protect Top Operator, no expedite. Record permit and timer changes.",
+    "base": "Review staffing and dorm counts, exhausted operators, pending output and clue capacity separately. Do not repeat a submitted shift.",
+    "credit": "Compare both shelves and credit balances. Record pre-existing sold-out items separately.",
+    "mail": "Confirm no unclaimed attachments. Check daily and weekly rewards on separate pages.",
+}
+
+
 def checklist(game):
-    return [{"id": item, "period": "weekly" if item in WEEKLY else "daily",
+    return [{**({"review": ARK_REVIEW[item]} if game=="arknights" and item in ARK_REVIEW else {}), "id": item, "period": "weekly" if item in WEEKLY else "daily",
              "before_checks": before.split(), "after_checks": after.split(),
              "allowed_skip_reasons": sorted(SKIP.get(item, ())),
              "first_review": list(BEFORE_SWEEP) if item == "breakthrough-sweep" else [],

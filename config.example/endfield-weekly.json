@@ -1,0 +1,121 @@
+{
+  "controller": "CloudWeb",
+  "tasks": [
+    {
+      "name": "ProtocolSpace",
+      "option": {
+        "ProtocolSpaceMode": "ByCount",
+        "ProtocolSpaceObtainMode": "ObtainScaling1",
+        "ProtocolSpaceUseSpMedication": "EndTask",
+        "ProtocolSpaceSuccessCount": "ProtocolSpaceSuccessCountUnlimited",
+        "ProtocolSpaceFailedCount": "ProtocolSpaceFailedCount1",
+        "ProtocolSpaceTab": "OperatorProgression",
+        "ProtocolSpaceLevel": "ProtocolSpaceLevel05",
+        "OperatorProgression": "OperatorEXP",
+        "OperatorEXPRewardsSetOption": "AdvancedCombatRecord",
+        "ProtocolSpaceSchedule": [
+          "ProtocolSpaceScheduleMonday"
+        ]
+      }
+    },
+    {
+      "name": "ProtocolSpace",
+      "option": {
+        "ProtocolSpaceMode": "ByCount",
+        "ProtocolSpaceObtainMode": "ObtainScaling1",
+        "ProtocolSpaceUseSpMedication": "EndTask",
+        "ProtocolSpaceSuccessCount": "ProtocolSpaceSuccessCountUnlimited",
+        "ProtocolSpaceFailedCount": "ProtocolSpaceFailedCount1",
+        "ProtocolSpaceTab": "OperatorProgression",
+        "ProtocolSpaceLevel": "ProtocolSpaceLevel05",
+        "OperatorProgression": "SkillUp",
+        "SkillUpRewardsSetOption": "Protohedron",
+        "ProtocolSpaceSchedule": [
+          "ProtocolSpaceScheduleTuesday"
+        ]
+      }
+    },
+    {
+      "name": "ProtocolSpace",
+      "option": {
+        "ProtocolSpaceMode": "ByCount",
+        "ProtocolSpaceObtainMode": "ObtainScaling1",
+        "ProtocolSpaceUseSpMedication": "EndTask",
+        "ProtocolSpaceSuccessCount": "ProtocolSpaceSuccessCountUnlimited",
+        "ProtocolSpaceFailedCount": "ProtocolSpaceFailedCount1",
+        "ProtocolSpaceTab": "OperatorProgression",
+        "ProtocolSpaceLevel": "ProtocolSpaceLevel05",
+        "OperatorProgression": "T-Creds",
+        "ProtocolSpaceSchedule": [
+          "ProtocolSpaceScheduleWednesday"
+        ]
+      }
+    },
+    {
+      "name": "ProtocolSpace",
+      "option": {
+        "ProtocolSpaceMode": "ByCount",
+        "ProtocolSpaceObtainMode": "ObtainScaling1",
+        "ProtocolSpaceUseSpMedication": "EndTask",
+        "ProtocolSpaceSuccessCount": "ProtocolSpaceSuccessCountUnlimited",
+        "ProtocolSpaceFailedCount": "ProtocolSpaceFailedCount1",
+        "ProtocolSpaceTab": "WeaponProgression",
+        "ProtocolSpaceLevel": "ProtocolSpaceLevel05",
+        "WeaponProgression": "WeaponEXP",
+        "ProtocolSpaceSchedule": [
+          "ProtocolSpaceScheduleThursday"
+        ]
+      }
+    },
+    {
+      "name": "ProtocolSpace",
+      "option": {
+        "ProtocolSpaceMode": "ByCount",
+        "ProtocolSpaceObtainMode": "ObtainScaling1",
+        "ProtocolSpaceUseSpMedication": "EndTask",
+        "ProtocolSpaceSuccessCount": "ProtocolSpaceSuccessCountUnlimited",
+        "ProtocolSpaceFailedCount": "ProtocolSpaceFailedCount1",
+        "ProtocolSpaceTab": "OperatorProgression",
+        "ProtocolSpaceLevel": "ProtocolSpaceLevel05",
+        "OperatorProgression": "Promotions",
+        "PromotionsRewardsSetOption": "Protoset",
+        "ProtocolSpaceSchedule": [
+          "ProtocolSpaceScheduleFriday"
+        ]
+      }
+    },
+    {
+      "name": "ProtocolSpace",
+      "option": {
+        "ProtocolSpaceMode": "ByCount",
+        "ProtocolSpaceObtainMode": "ObtainScaling1",
+        "ProtocolSpaceUseSpMedication": "EndTask",
+        "ProtocolSpaceSuccessCount": "ProtocolSpaceSuccessCountUnlimited",
+        "ProtocolSpaceFailedCount": "ProtocolSpaceFailedCount1",
+        "ProtocolSpaceTab": "WeaponProgression",
+        "ProtocolSpaceLevel": "ProtocolSpaceLevel05",
+        "WeaponProgression": "WeaponTune",
+        "WeaponTuneRewardsSetOption": "HeavyCastDie",
+        "ProtocolSpaceSchedule": [
+          "ProtocolSpaceScheduleSaturday"
+        ]
+      }
+    },
+    {
+      "name": "ProtocolSpace",
+      "option": {
+        "ProtocolSpaceMode": "ByCount",
+        "ProtocolSpaceObtainMode": "ObtainScaling1",
+        "ProtocolSpaceUseSpMedication": "EndTask",
+        "ProtocolSpaceSuccessCount": "ProtocolSpaceSuccessCountUnlimited",
+        "ProtocolSpaceFailedCount": "ProtocolSpaceFailedCount1",
+        "ProtocolSpaceTab": "OperatorProgression",
+        "ProtocolSpaceLevel": "ProtocolSpaceLevel05",
+        "OperatorProgression": "T-Creds",
+        "ProtocolSpaceSchedule": [
+          "ProtocolSpaceScheduleSunday"
+        ]
+      }
+    }
+  ]
+}
