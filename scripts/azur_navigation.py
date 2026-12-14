@@ -286,6 +286,29 @@ def player_map_after_tracking(client, frame):
     return open_map(client)
 
 
+def edge_player_ring(image):
+    """At the chart edge the arrow can pulse inside a concentric golden ring."""
+    import cv2
+    import numpy as np
+    rgb = np.asarray(image.convert("RGB").resize((1280,720)))
+    h,s,v = cv2.split(cv2.cvtColor(rgb,cv2.COLOR_RGB2HSV))
+    mask = ((h>=10)&(h<=37)&(s>=65)&(v>=155)).astype(np.uint8)
+    _,_,stats,centers = cv2.connectedComponentsWithStats(mask)
+    rings, arrows = [], []
+    for (x,y,w,height,size),(cx,cy) in zip(stats[1:],centers[1:]):
+        if not (abs(cx-640)<8 and 85<cy<635 and abs(cy-360)>10):
+            continue
+        if 40<=w<=49 and 40<=height<=49 and 270<=size<=900:
+            rings.append((x+w/2,y+height/2))
+        if 16<=w<=28 and 16<=height<=28 and 110<=size<=500:
+            if (v[y:y+height,x:x+w]>235).sum()>=18:
+                arrows.append((cx,cy))
+    matches = [r for r in rings if sum(math.dist(r,p)<4 for p in arrows)==1]
+    if len(matches)==1:
+        x,y = matches[0]
+        return x*image.width/1280, y*image.height/720
+
+
 def position(client, atlas, *, end_species_tracking=False):
     import numpy as np
 
@@ -332,7 +355,15 @@ def position(client, atlas, *, end_species_tracking=False):
             im=open_map(client)
             marker=player_marker(im,NAV/"map-player-arrow.png")
     if marker is None and not centered(im):
-        im = client.wait(centered, timeout=3, description="centered player arrow")
+        def ready(frame):
+            nonlocal marker
+            if not map_title(frame):
+                return False
+            marker = player_marker(frame, NAV / "map-player-arrow.png")
+            if marker is None and getattr(getattr(client,"watch",None),"survey",False) is True:
+                marker = edge_player_ring(frame)
+            return marker is not None or centered(frame)
+        im = client.wait(ready, timeout=4, description="registered player arrow")
     px, py = marker if marker is not None else (cx, cy)
     match = map_fit(atlas, im)
     if match is None:

@@ -73,9 +73,11 @@ def close_after_share(root, event_id, execute=False):
         previous = read(receipt, None)
         if previous:
             return previous
-        if not event.get("window") or not stops(root)[1].is_file() or (
-            stops(root)[1].read_text("utf-8").strip() != "Rare Kibo candidate at " + event["time"]
-        ):
+        marker = stops(root)[1]
+        content = marker.read_text("utf-8-sig").strip() if marker.is_file() else ""
+        expected = "Rare Kibo candidate at " + event["time"]
+        shared = re.fullmatch(r"user-paused-azur-exploration-\d{4}-\d{2}-\d{2}\s*\n" + re.escape(expected), content)
+        if not event.get("window") or (content != expected and not shared):
             raise RuntimeError("The sighting's window or pause is no longer bound")
         result = _close(event["window"], receipt, {"id": event_id, "shared_at": timestamp()})
         atomic_json(receipt, result)

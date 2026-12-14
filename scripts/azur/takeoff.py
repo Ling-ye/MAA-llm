@@ -52,6 +52,17 @@ def mount_card(frame, template):
     score, slot, point = candidates[0]
     if score <= .11 and candidates[1][0] - score >= .035:
         return slot, point
+    # On a dim wheel the RGB error rises. Require agreement of the shape at
+    # the same pixel and a large margin over every other portrait.
+    if score <= .15 and candidates[1][0] - score >= .20:
+        px,py = (round(p/1.5) for p in point)
+        left,top = round(px-w/2),round(py-h/2)
+        tile = screen[top-2:top+h+3,left-2:left+w+3]
+        scores = cv2.matchTemplate(tile,reference[:,:,:3].copy(),cv2.TM_CCOEFF_NORMED,mask=mask)
+        scores[~np.isfinite(scores)] = -1
+        _,peak,_,(x,y) = cv2.minMaxLoc(scores)
+        if .80<=peak<=1 and abs(x-2)<=1 and abs(y-2)<=1:
+            return slot,point
 
 
 def mount_wheel(frame):

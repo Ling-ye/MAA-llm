@@ -143,6 +143,16 @@ def main(argv=None):
     world.add_argument("--stage", choices=WORLD,
                        help="default: chest, puzzle, challenge, wumi and egg with rare detection throughout")
     world.add_argument("--map", choices=SCENES)
+    world.add_argument("--dual-scan", action="store_true", help="160 m flying survey of both large maps")
+    world.add_argument("--today", action="store_true", help="use today's separate flight ledger, resuming within this game day")
+    world.add_argument("--audit-flight",action="store_true",help="offline replay of both flight tracks")
+    world.add_argument("--events-only",action="store_true",help="retain routine telemetry locally")
+    world.add_argument("--flat-history",action="store_true",help="read the old horizontal survey only")
+    world.add_argument("--city-first", action="store_true", help="visit the city map first on a dual scan")
+    world.add_argument("--resume-airborne", action="store_true",
+                       help="attach to this visually reviewed airborne team with empty companion slots")
+    world.add_argument("--under-exploration-pause", action="store_true",
+                       help="separately authorized dual survey alongside a dated puzzle pause")
     world.add_argument("--id", type=int, help="one community chest, challenge or Wumi site")
     world.add_argument("--limit", type=int, help="max new sites or rare waypoints for a single task and map")
     world.add_argument("--close-on-finish", action="store_true",
@@ -231,6 +241,22 @@ def main(argv=None):
     is_world = args.action == "world"
     definitions = None if is_world else catalog()
     if is_world:
+        if (args.city_first or args.resume_airborne or args.under_exploration_pause or args.audit_flight
+                or args.events_only or args.flat_history or args.today) and not args.dual_scan:
+            parser.error("These survey options require --dual-scan")
+        if args.dual_scan:
+            if args.today and args.flat_history:
+                parser.error("Today's new survey uses ground following only")
+            if args.flat_history and args.execute:
+                parser.error("Historical horizontal survey is read-only")
+            if args.audit_flight and (args.execute or args.start or args.resume_airborne):
+                parser.error("Flight audit never runs a game session")
+            if args.resume_airborne and args.start:
+                parser.error("--resume-airborne requires the existing reviewed window")
+            if args.stage != "rare" or args.map or args.id is not None or args.limit is not None or args.close_on_finish:
+                parser.error("Use world --stage rare --dual-scan without a single-map limit or close request")
+            from azur.sweep import run
+            return run(args)
         stages = [args.stage] if args.stage else list(WORLD[:-1])
     else:
         from azur.daily_return import STAGE as FINAL_RETURN

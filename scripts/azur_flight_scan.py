@@ -86,16 +86,16 @@ def next_adjacent_lane(current, remaining, count, direction=1):
     return min(count - 1, max(0, current - step))
 
 
-def lanes(scene, entry=None):
+def lanes(scene, entry=None, *, spacing=SPACING_M):
     """North/south passes with fixed cross-track spacing and equal margins."""
-    count = math.ceil((scene.east - scene.west) / SPACING_M)
-    margin = ((scene.east - scene.west) - (count - 1) * SPACING_M) / 2
+    count = math.ceil((scene.east - scene.west) / spacing)
+    margin = ((scene.east - scene.west) - (count - 1) * spacing) / 2
     east_first = entry is not None and entry[0] > (scene.west + scene.east) / 2
     south_first = entry is not None and entry[1] < (scene.north + scene.south) / 2
     for i in range(count):
-        x = scene.west + margin + i * SPACING_M
+        x = scene.west + margin + i * spacing
         if east_first:
-            x = scene.east - margin - i * SPACING_M
+            x = scene.east - margin - i * spacing
         start, end = (scene.north, scene.south)
         if bool(i % 2) != south_first:
             start, end = end, start

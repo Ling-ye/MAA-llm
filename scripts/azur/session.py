@@ -29,6 +29,7 @@ class Watch:
         self.latched = False
         self.window = None
         self.verify_patrol_area = False
+        self.survey = False
 
     def fix(self, atlas, xy):
         self.atlas = atlas
@@ -46,6 +47,8 @@ class Watch:
         hit = self.detector.find(np.asarray(frame.convert("RGB")))
         if hit is None:
             return
+        if self.survey and not world(frame):
+            return
         self.latched = True
         stamp = timestamp()
         folder = self.root / "evidence/azur/sightings" / uuid4().hex
@@ -60,6 +63,11 @@ class Watch:
         with suppress(FileExistsError):
             with stop.open("x", encoding="utf-8") as marker:
                 marker.write("Rare Kibo candidate at " + stamp + "\n")
+        if self.survey:
+            import re
+            with stop.open("r+", encoding="utf-8") as marker:
+                if re.fullmatch(r"user-paused-azur-exploration-\d{4}-\d{2}-\d{2}\s*", marker.read().removeprefix("\ufeff")):
+                    marker.write("\nRare Kibo candidate at " + stamp + "\n")
         latest = self.root / "state/azur/latest-sighting.json"
         # Save the actual detection frame before menu transitions or client shutdown.
         # Only advertise a screenshot after the image writer has returned successfully.
@@ -81,7 +89,7 @@ class Watch:
             event["screenshot_error"] = str(exc)
         atomic_json(latest, event)
         try:
-            if event.get("screenshot") and "release_error" not in event:
+            if not self.survey and event.get("screenshot") and "release_error" not in event:
                 event["menu_confirmed"] = pause(frame)
         except (RuntimeError, OSError, ValueError) as exc:
             event["menu_error"] = str(exc)
@@ -222,13 +230,18 @@ def wait_daily_frame(client, *, seconds=30, clock=time.monotonic, sleep=time.sle
 
 @contextmanager
 def connect(world_task, *, start=False, allow_daily_under_exploration_pause=False,
-            verify_patrol_area=False, allow_quest_under_exploration_pause=False, farm=False, farm_under_exploration_pause=False, quest=False):
+            verify_patrol_area=False, allow_quest_under_exploration_pause=False, farm=False, farm_under_exploration_pause=False, quest=False,
+            survey=False, survey_under_exploration_pause=False):
     scoped = allow_daily_under_exploration_pause or allow_quest_under_exploration_pause
     if world_task and scoped:
         raise ValueError("Only the daily and quest workflows can use an explicitly exploration-only pause")
     if farm_under_exploration_pause and not (farm and world_task):
         raise ValueError("Exploration-pause farm scope requires the farm workflow")
-    scoped = scoped or farm_under_exploration_pause
+    if survey and (not world_task or farm or quest):
+        raise ValueError("Flight survey requires the dedicated world session")
+    if survey_under_exploration_pause and not survey:
+        raise ValueError("Only the dedicated survey may use its exploration pause option")
+    scoped = scoped or farm_under_exploration_pause or survey_under_exploration_pause
     root = runtime_root()
     if not os.environ.get("MAA_RUNTIME_ROOT"):
         raise ValueError("Set MAA_RUNTIME_ROOT to the shared game runtime before execution")
@@ -259,6 +272,7 @@ def connect(world_task, *, start=False, allow_daily_under_exploration_pause=Fals
         watch = watch_type(root, FlightIcons(minimap_only=farm or quest)) if world_task or quest else None
         if watch:
             watch.verify_patrol_area = verify_patrol_area
+            watch.survey = survey
         stack.callback(cloud.set_active_cloud_backend, cloud.get_active_cloud_backend())
         monitor = stack.enter_context(coop.PhysicalInputMonitor())
         client = session_type(CloudWindowTakeover(monitor), watch, start=start and not existing,
@@ -285,6 +299,8 @@ def connect(world_task, *, start=False, allow_daily_under_exploration_pause=Fals
                 from .quests.panel import journal_open
                 if not journal_open(client.frame()):
                     entrance(client)
+            elif survey:
+                entrance(client, allow_home=True)
             elif world_task or farm:
                 entrance(client)
             else:

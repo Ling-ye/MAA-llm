@@ -55,7 +55,20 @@ def verify_pair(client, atlas, landing=None, destination=None, *, avoid_patrol_c
     # right in the 1920-wide logical coordinates of the bound cloud backend.
     client.click((1770, center[1]))
     area = (42, 103, 820, 1020)
-    selected = client.wait(lambda im: active in names(im, area), description="active row in the preset list")
+    selected = client.wait(lambda im: len(names(im, area))>=2, description="preset list")
+    for _ in range(3):
+        if active in names(selected, area):
+            break
+        if active not in names(selected, header):
+            raise RuntimeError("Selected preset changed")
+        client.check()
+        w,h = selected.size
+        if not client.maa.post_swipe(round(.33*w),round(.77*h),round(.33*w),round(.23*h),500).wait().succeeded:
+            raise RuntimeError("Could not scroll the preset list")
+        time.sleep(.9)
+        selected = client.frame()
+    if active not in names(selected,area):
+        raise RuntimeError("Active row missing from preset list")
     active_y = names(selected, area)[active][1]*selected.height/1080
 
     def empty_companions(im):
@@ -81,6 +94,34 @@ def verify_pair(client, atlas, landing=None, destination=None, *, avoid_patrol_c
 
 
 class Refresh:
+    @classmethod
+    def airborne(cls, client):
+        """Reattach after an operator check of the current aerial preset. No cached slot guesses."""
+        instance = cls.__new__(cls)
+        instance.client = client
+        instance.read_hud = ok_module("team_portraits").read_team_hud
+        instance.confirmed_switches = 0
+        instance.hp_by_slot = {}
+        instance.label_by_slot = {}
+        instance.patrol = Patrol(time.monotonic()+SWITCH_SECONDS)
+        frame = client.frame()
+        if instance.badge(frame) is None:
+            import numpy as np
+            for im in (frame,client.frame()):
+                hud = observed_hud(im)
+                slots = instance.read_hud(np.asarray(im.convert("RGB"))[:,:,::-1])
+                if not (hud["in_world_hud"] and hud["is_flying"] and
+                        not any(hud[k] for k in ("in_combat","loading","confirm_dialog","hazard_vignette"))
+                        and len(slots)==3 and all(25<v<100 for v in slots)):
+                    raise RuntimeError("Cannot confirm the airborne roster on resume")
+            client.key("1")
+            time.sleep(.45)
+            frame, sample = instance.flight_sample(expected=1)
+        else:
+            frame, sample = instance.flight_sample(frame)
+        instance.flight_sample(client.frame(), expected=sample["leader"])
+        return instance
+
     def __init__(self, client, atlas, landing=None, destination=None, record_takeoff=output, *, avoid_patrol_city=True):
         self.read_hud = ok_module("team_portraits").read_team_hud
         self.client = client
@@ -128,17 +169,26 @@ class Refresh:
     def leader(self, frame):
         badge = self.badge(frame)
         if badge is not None:
+            if getattr(self, "fast_label", False):
+                self.label_by_slot[badge] = health_label(frame)
             return badge
         values = list(self.hp_by_slot.values())
+        if getattr(self, "fast_label", False):
+            slot = self.match_label(frame)
+            if slot is not None:
+                return slot
         if None not in values and len(set(values)) == 2:
             hp = max_hp(frame, values)
             if hp in values:
                 return next(slot for slot, value in self.hp_by_slot.items() if value == hp)
         # When both badges dim, match the small health label to the confirmed
         # on-foot slots. Compression sometimes merges digits even at full HP.
+        return self.match_label(frame)
+
+    def match_label(self, frame):
         label = health_label(frame)
         scores = sorted(((float((label*ref).sum()),slot) for slot,ref in self.label_by_slot.items()),reverse=True)
-        if len(scores) == 2 and scores[0][0] >= .85 and scores[0][0]-scores[1][0] >= .18:
+        if len(scores) >= 2 and scores[0][0] >= .85 and scores[0][0]-scores[1][0] >= .18:
             return scores[0][1]
 
 
