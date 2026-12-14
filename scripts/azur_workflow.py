@@ -144,6 +144,9 @@ def main(argv=None):
                        help="default: chest, puzzle, challenge, wumi and egg with rare detection throughout")
     world.add_argument("--map", choices=SCENES)
     world.add_argument("--dual-scan", action="store_true", help="160 m flying survey of both large maps")
+    world.add_argument("--trial-seconds", type=int, help="stop at a safe flight checkpoint after the given duration")
+    world.add_argument("--reroute-extra-seconds", type=int, default=0,
+                       help="extend a timed dual scan only until a terrain reroute is observed")
     world.add_argument("--today", action="store_true", help="use today's separate flight ledger, resuming within this game day")
     world.add_argument("--audit-flight",action="store_true",help="offline replay of both flight tracks")
     world.add_argument("--events-only",action="store_true",help="retain routine telemetry locally")
@@ -241,10 +244,14 @@ def main(argv=None):
     is_world = args.action == "world"
     definitions = None if is_world else catalog()
     if is_world:
+        if args.reroute_extra_seconds and (args.trial_seconds is None or args.reroute_extra_seconds < 0):
+            parser.error("--reroute-extra-seconds requires a timed survey and a non-negative value")
         if (args.city_first or args.resume_airborne or args.under_exploration_pause or args.audit_flight
-                or args.events_only or args.flat_history or args.today) and not args.dual_scan:
+                or args.events_only or args.flat_history or args.today or args.trial_seconds is not None) and not args.dual_scan:
             parser.error("These survey options require --dual-scan")
         if args.dual_scan:
+            if args.trial_seconds is not None and args.trial_seconds <= 0:
+                parser.error("--trial-seconds must be positive")
             if args.today and args.flat_history:
                 parser.error("Today's new survey uses ground following only")
             if args.flat_history and args.execute:

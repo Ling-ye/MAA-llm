@@ -94,6 +94,43 @@ def verify_pair(client, atlas, landing=None, destination=None, *, avoid_patrol_c
 
 
 class Refresh:
+    def remember_team(self, frame):
+        """Only keep portraits in memory while this connected session owns input."""
+        import numpy as np
+
+        module = ok_module("team_portraits")
+        image = np.asarray(frame.convert("RGB"))[:, :, ::-1]
+        slots = self.read_hud(image)
+        if not all(slots[:2]):
+            return
+        self.team = {i: module.slot_portrait(image, i) for i, value in enumerate(slots) if value}
+        self.owner = self.client.window.hwnd, self.client.window.pid
+
+    def same_team(self, client):
+        import numpy as np
+        from .takeoff import mount_mode
+
+        if client is not self.client or getattr(self, "owner", None) != (
+            client.window.hwnd,
+            client.window.pid,
+        ):
+            return False
+        module = ok_module("team_portraits")
+        for _ in range(2):
+            client.check()
+            frame = client.frame()
+            if mount_mode(frame) not in ("on_foot", "flying", "grounded_mount"):
+                return False
+            image = np.asarray(frame.convert("RGB"))[:, :, ::-1]
+            slots = self.read_hud(image)
+            if {i for i, v in enumerate(slots) if v} != self.team.keys():
+                return False
+            for i, ref in self.team.items():
+                if not module.portrait_score(module.slot_portrait(image, i), ref) >= 0.82:
+                    return False
+            time.sleep(0.15)
+        return True
+
     @classmethod
     def airborne(cls, client):
         """Reattach after an operator check of the current aerial preset. No cached slot guesses."""
@@ -120,6 +157,7 @@ class Refresh:
         else:
             frame, sample = instance.flight_sample(frame)
         instance.flight_sample(client.frame(), expected=sample["leader"])
+        instance.remember_team(frame)
         return instance
 
     def __init__(self, client, atlas, landing=None, destination=None, record_takeoff=output, *, avoid_patrol_city=True):
@@ -154,12 +192,18 @@ class Refresh:
                 frame = client.wait(lambda im: self.badge(im) == target, description="confirmed on-foot leader")
                 self.hp_by_slot[slot] = None
             self.label_by_slot[slot] = health_label(frame)
+        if getattr(getattr(client,"watch",None),"survey",False) is True:
+            self.remember_team(frame)
+        self.ensure_flight(atlas,frame,record_takeoff,avoid_patrol_city)
+        output({"rare_preflight": "verified", "distinct_hp_readouts": None not in self.hp_by_slot.values()
+                and len(set(self.hp_by_slot.values())) == 2})
+
+    def ensure_flight(self, atlas, frame, record_takeoff, avoid_patrol_city=True):
+        client = self.client
         template = runtime_root() / "config" / "azur" / "rare-flight-mount.png"
         recover(client, atlas, frame, record=record_takeoff,
                 template=template if template.is_file() else None, avoid_patrol_city=avoid_patrol_city)
         self.patrol = Patrol(time.monotonic()+SWITCH_SECONDS)
-        output({"rare_preflight": "verified", "distinct_hp_readouts": None not in self.hp_by_slot.values()
-                and len(set(self.hp_by_slot.values())) == 2})
 
     def badge(self, frame):
         import numpy as np

@@ -75,9 +75,11 @@ def node_icon(image, predicted, template_file, *, min_score=.70):
 
 def travel(client, atlas, target, exclude=None, allowed_node=None):
     """Use a named, available in-game teleport, then check its actual landing on the atlas."""
+    survey_node_allowed = getattr(client, "survey_node_allowed", None)
     nodes = sorted(
         (n for n in atlas.map["Teleports"]
          if n["ArrivalMapId"] == atlas.map["Id"] and n["Name"] != exclude
+         and (survey_node_allowed is None or survey_node_allowed(n))
          and (allowed_node is None or allowed_node(n))),
         key=lambda n: math.dist(target, (n["LandingX"], n["LandingY"])),
     )
@@ -298,7 +300,7 @@ def edge_player_ring(image):
     for (x,y,w,height,size),(cx,cy) in zip(stats[1:],centers[1:]):
         if not (abs(cx-640)<8 and 85<cy<635 and abs(cy-360)>10):
             continue
-        if 40<=w<=49 and 40<=height<=49 and 270<=size<=900:
+        if 38<=w<=49 and 38<=height<=49 and abs(w-height)<=3 and 270<=size<=900:
             rings.append((x+w/2,y+height/2))
         if 16<=w<=28 and 16<=height<=28 and 110<=size<=500:
             if (v[y:y+height,x:x+w]>235).sum()>=18:

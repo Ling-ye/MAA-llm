@@ -12,6 +12,7 @@ from project_paths import runtime_root
 from runner import atomic_json, game_day
 from .patrol_area import CITY_CENTER, CITY_MAP, excluded, patrol_travel, segment_allowed
 from .state import read, timestamp
+from .sweep_plan import FlightPlan, probe_reason, recent_failures
 
 
 MAPS = ("100000", CITY_MAP)
@@ -101,6 +102,7 @@ class Survey:
                 self.habitat_mask[p] = True
                 self.night[p] |= bool(flags & 2)
         self.record_count = 0
+        self.plan = FlightPlan(self)
         self.samples = 0
         self.unresolved_samples = 0
         self.anchor = None
@@ -117,6 +119,7 @@ class Survey:
         import numpy as np
 
         event = row["event"]
+        self.plan.remember(row)
         if event in ("obstacle", "climb", "clearance"):
             self.anchor = None
         if event == "height_check":
@@ -212,44 +215,12 @@ class Survey:
         return (float(self.axis[dc[best]] * self.scale), float(self.axis[dr[best]] * self.scale))
 
     def target(self, loc, *, skip=()):
-        """Choose a missing section, continuing to favour actual wild habitat strips."""
-        import numpy as np
-
-        if self.open.sum() < self.total * 0.10 and self.scope != "atlas":
-            return self.fill_target(loc, skip)
-        candidates = []
-        for i, x in enumerate(self.cols):
-            in_strip = self.strip == i
-            rows = np.flatnonzero(self.open[:, in_strip].any(axis=1))
-            if not len(rows):
-                continue
-            for group in np.split(rows, np.where(np.diff(rows) > 1)[0] + 1):
-                lo, hi = group[0], group[-1]
-                unseen = self.open[lo : hi + 1, in_strip] & self.habitat_mask[lo : hi + 1, in_strip]
-                groups = int(unseen.sum())
-                night = int((unseen & self.night[lo : hi + 1, in_strip]).sum())
-                for start, end in ((lo, hi), (hi, lo)):
-                    y = self.axis[start]
-                    direction = 1 if start <= end else -1
-                    y += direction * min(22, (hi - lo) * CELL / 2)
-                    point = self.approach_point(x, y, start, i)
-                    finish = self.approach_point(x, self.axis[end], end, i)
-                    if excluded(self.key, point, CORE_PX):
-                        point = (
-                            point[0],
-                            CITY_CENTER[1] + math.copysign(CORE_PX + 65, point[1] - CITY_CENTER[1]),
-                        )
-                    if any(math.dist(p, point) < 40 * self.scale for p in skip):
-                        continue
-                    score = math.dist(point, loc) / self.scale
-                    if self.scope != "atlas" and any(
-                        math.dist(g["xy"], point) < 105 * self.scale for g in self.gaps
-                    ):
-                        score += 900
-                    # Favour dense groups, but never sacrifice a full pass for a sparse label.
-                    score -= min(SPACING, 9 * groups + 4 * night)
-                    candidates.append(((not groups, score), i, point, finish))
-        return min(candidates)[1:] if candidates else None
+        """Expose the next lane without reserving it."""
+        choice = self.plan.target(loc, skip=skip)
+        if choice:
+            section, start, end = choice
+            return section[0], start, end
+        return None
 
     def fill_target(self, loc, skip):
         """After the main passes, pick one attainable hover point per cluster of missing cells."""
@@ -282,7 +253,7 @@ class Survey:
         point = (float(x[0, col]), float(y[row, 0]))
         return int(self.strip[col]), point, point
 
-    def ingress(self):
+    def ingress(self, avoid=()):
         """Join the largest remaining habitat group when the previous corridor stalled."""
         import numpy as np
 
@@ -298,12 +269,24 @@ class Survey:
         bins, counts = np.unique((points // SPACING).astype(int), axis=0, return_counts=True)
         for i in np.argsort(-counts):
             p = ((bins[i] + 0.5) * SPACING * self.scale).tolist()
+            if any(math.dist(anchor, p)<300*self.scale for anchor in avoid):
+                continue
             if not self.unsafe(p) and not any(math.dist(g["xy"], p) < 130 * self.scale for g in self.gaps):
                 return p
         return None
 
-    def unsafe(self, xy):
-        return any(math.hypot(x - xy[0], y - xy[1]) < r for x, y, r in self.hazards)
+    def add_challenge(self, xy):
+        import numpy as np
+
+        if any(math.dist((x,y), xy) < 5*self.scale for x,y,_ in self.hazards):
+            return
+        radius = 54*self.scale
+        self.hazards.append((*xy, radius))
+        self.interior &= np.hypot(self.axis[None,:]*self.scale-xy[0],
+                                  self.axis[:,None]*self.scale-xy[1]) > radius + 12*self.scale
+
+    def unsafe(self, xy, margin=0):
+        return any(math.hypot(x - xy[0], y - xy[1]) < r + margin for x, y, r in self.hazards)
 
     def route(self, loc, dest):
         from .quests.boss_retreat import avoiding_route, _clear
@@ -350,6 +333,22 @@ def radius_for_fix(row, scale):
     return radius - 5
 
 
+class TrialEnd(Exception):
+    pass
+
+
+def checkpoint(client):
+    deadline = getattr(client, "survey_deadline", None)
+    if isinstance(deadline, (int, float)):
+        extra = getattr(client, "survey_extra", 0)
+        if isinstance(extra, int) and extra > 0 and not client.survey_rerouted:
+            deadline += extra
+        if time.monotonic() < deadline:
+            return
+        client.release()
+        raise TrialEnd
+
+
 class Pilot:
     """A single input owner for navigation, role changes and stop-on-sighting."""
 
@@ -362,6 +361,7 @@ class Pilot:
         self.next_switch = self.last_fix
         self.sent = self.last_report = None
         self.forward = False
+        self.forward_since = None
         self.heading = None
         self.last_turn = 0
         self.switched = 0
@@ -377,6 +377,8 @@ class Pilot:
         self.surface = None
         self.next_descent = 0.0
         self.surface_failures = 0
+        self.probe_at = None
+        self.last_skip = None
 
     def surface_proof(self):
         if not self.surface:
@@ -403,6 +405,8 @@ class Pilot:
             self.client.watch.fix(self.atlas, self.loc)
             field(self.client)
         event.update(xy=self.loc)
+        self.probe_at = self.loc
+        self.last_skip = None
         self.survey.append(event)
         if event["stable_pairs"] >= 2:
             self.surface_failures = 0
@@ -419,7 +423,7 @@ class Pilot:
                 self.step_clear("a" if self.surface_failures % 2 else "d")
             if not climb(self.client, 1.3):
                 self.refresh.flight_sample(self.client.frame())
-            self.next_descent = time.monotonic() + 4
+            self.next_descent = time.monotonic() + 6
             if self.surface_failures >= 9:
                 raise RuntimeError("Several different terrain references remain unconfirmed")
         self.last_fix = self.recovered_at = time.monotonic()
@@ -512,6 +516,7 @@ class Pilot:
             c.check()
             if not c.backend.key_down("w", gw=c.window):
                 raise RuntimeError("Forward key not delivered")
+            self.forward_since = time.monotonic()
         else:
             c.release()
         self.forward = enabled
@@ -567,6 +572,8 @@ class Pilot:
 
         c = self.client
         self.resynced = False
+        if self.forward and time.monotonic() - self.forward_since >= 2.0:
+            self.move(False)
         frame = c.frame()
         frame, sample = self.sample(frame)
         self.last_slot = sample["leader"]
@@ -706,11 +713,53 @@ class Pilot:
         start = self.loc
         wall_time = time.monotonic()
         while True:
+            checkpoint(c)
+            if survey.unsafe(self.loc):
+                self.move(False)
+                raise RuntimeError("Reposition before entering a guarded patrol area")
             if survey.low and not self.surface_proof() and time.monotonic() >= self.next_descent:
-                self.level()
-                last_gain = time.monotonic()
+                decision = probe_reason(survey, self.loc, self.probe_at, self.surface_failures)
+                if decision == "measure":
+                    self.level()
+                    last_gain = time.monotonic()
+                    if survey.plan.stalled():
+                        self.move(False)
+                        c.survey_pending_reroute = (survey.key, survey.plan.previous, self.loc)
+                        survey.append(
+                            dict(
+                                event="obstacle",
+                                reason="no_terrain_gain",
+                                xy=self.loc,
+                                target=dest,
+                                section=survey.plan.previous,
+                                failed_checks=survey.plan.dry_checks,
+                            )
+                        )
+                        return False
+                elif decision != self.last_skip:
+                    survey.append(dict(event="probe_skipped", reason=decision, xy=self.loc))
+                    self.last_skip = decision
             previous, advancing = self.loc, self.forward
             fixed = self.observe()
+            pending = getattr(c, "survey_pending_reroute", None)
+            if fixed and isinstance(pending, tuple):
+                key, section, origin = pending
+                if (
+                    key == survey.key
+                    and section != survey.plan.previous
+                    and math.dist(origin, self.loc) >= 10 * scale
+                ):
+                    survey.append(
+                        dict(
+                            event="reroute_confirmed",
+                            xy=self.loc,
+                            previous=section,
+                            section=survey.plan.previous,
+                        )
+                    )
+                    c.survey_pending_reroute = None
+                    c.survey_rerouted = True
+                    checkpoint(c)
             now = time.monotonic()
             distance = math.dist(self.loc, dest) / scale
             if self.last_report is None or now - self.last_report >= 12:
@@ -797,34 +846,79 @@ class Pilot:
                 return False
             self.move(True)
 
+    def approach(self, entry):
+        from azur_navigation import travel_to_node, WaypointUnavailable
+
+        survey = self.survey
+        c = self.client
+        option = survey.plan.transfer(self.loc, entry, self.atlas.map["Teleports"])
+        if not option:
+            survey.append(dict(event="direct_flight", xy=self.loc, target=entry))
+            return
+        saving, node = option
+        self.move(False)
+        self.surface = self.probe_at = None
+        survey.append(
+            dict(
+                event="landing_reserved",
+                node=node["Name"],
+                xy=self.loc,
+                target=entry,
+                estimated_saving_s=round(saving, 1),
+            )
+        )
+        self.report("shortcut", map=survey.key, node=node["Name"], target=entry)
+        try:
+            landing = travel_to_node(c, self.atlas, node)
+        except WaypointUnavailable:
+            field(c)
+            self.heading = None
+            return
+        self.loc = landing["position"]
+        c.watch.fix(self.atlas, self.loc)
+        self.refresh = prepare_team(c, self.atlas, landing, self.loc, self.report)
+        self.refresh.fast_label = True
+        # Takeoff recovery may have moved to a different verified landing.
+        self.loc = c.watch.last_fix["atlas_xy"]
+        self.last_fix = time.monotonic()
+        self.heading = self.last_slot = self.next_map_sample = None
+        self.surface_failures = self.rejections = 0
+
     def run(self):
-        skip = []
+        plan = self.survey.plan
         try:
             while self.survey.open.any():
-                chosen = self.survey.target(self.loc, skip=skip)
+                checkpoint(self.client)
+                if self.survey.unsafe(self.loc):
+                    raise RuntimeError("Reposition before continuing near a boss")
+                chosen = plan.target(self.loc)
                 if not chosen:
-                    break
-                lane, entry, endpoint = chosen
-                before = int(self.survey.open.sum())
-                if excluded(self.survey.key, endpoint, CORE_PX):
-                    endpoint = (
-                        endpoint[0],
-                        CITY_CENTER[1] + math.copysign(CORE_PX + 65, endpoint[1] - CITY_CENTER[1]),
+                    self.survey.append(
+                        dict(event="strip_pass_end", xy=self.loc, remaining=int(self.survey.open.sum()))
                     )
-                if not self.leg(entry, lane):
-                    self.surface = None
-                    skip.append(entry)
-                elif endpoint != entry and not self.leg(endpoint, lane):
-                    self.surface = None
-                    skip.append(endpoint)
-                if int(self.survey.open.sum()) == before:
-                    skip.append(entry)
-                    if entry != endpoint:
-                        skip.append(endpoint)
-                else:
-                    skip.clear()
-                if len(skip) >= 12:
                     break
+                section, entry, endpoint = chosen
+                lane = section[0]
+                self.survey.append(
+                    dict(event="strip_start", section=section, entry=entry, target=endpoint, xy=self.loc)
+                )
+                before = int(self.survey.open.sum())
+                reached = False
+                try:
+                    self.approach(entry)
+                    reached = self.leg(entry, lane) and (endpoint == entry or self.leg(endpoint, lane))
+                finally:
+                    if not reached:
+                        self.surface = None
+                    self.survey.append(
+                        dict(
+                            event="strip_end",
+                            section=section,
+                            xy=self.loc,
+                            gain=before - int(self.survey.open.sum()),
+                            reached=reached,
+                        )
+                    )
         finally:
             self.client.release()
 
@@ -864,7 +958,37 @@ def leave_home(client):
         client.wait(world, timeout=35, description="world after exit from home")
 
 
-def fly(client, survey, report, *, airborne=False):
+def prepare_team(client, atlas, landing, loc, report):
+    from .rare import Refresh
+    from .takeoff import mount_mode
+
+    key = atlas.map["Id"]
+    start = time.monotonic()
+
+    def takeoff(event):
+        report("takeoff", map=key, detail=event)
+
+    cached = getattr(client, "survey_team", None)
+    frame = field(client)
+    if cached is not None and cached.same_team(client):
+        report(
+            "team_reused",
+            map=key,
+            xy=loc,
+            node=landing["node"] if landing else None,
+            checked_s=round(time.monotonic() - start, 2),
+        )
+        if mount_mode(frame) != "flying":
+            cached.ensure_flight(atlas, client.frame(), takeoff)
+        cached.flight_sample(client.frame())
+        return cached
+    report("formation", map=key, xy=loc, node=landing["node"] if landing else None)
+    refresh = Refresh(client, atlas, landing=landing, destination=loc, record_takeoff=takeoff)
+    client.survey_team = refresh
+    return refresh
+
+
+def fly(client, survey, report, *, airborne=False, escaped=None):
     from .rare import Refresh
 
     key = survey.key
@@ -879,6 +1003,7 @@ def fly(client, survey, report, *, airborne=False):
         if map_title(client.frame()):
             field(client)
         refresh = Refresh.airborne(client)
+        client.survey_team = refresh
         found = minimap_position(atlas, client.frame(), None)
         if found is None:
             loc, _ = position(client, atlas)
@@ -889,12 +1014,50 @@ def fly(client, survey, report, *, airborne=False):
         report("airborne_resume", map=key, xy=loc)
         Pilot(client, atlas, survey, refresh, loc, report).run()
         return
-    if map_fit(atlas, open_map(client)):
+    if escaped is not None:
+        # Reuse the verified retreat landing for formation checks, without a second transfer.
+        landing = escaped
+        loc = landing["position"]
+    elif map_fit(atlas, open_map(client)):
         loc, _ = position(client, atlas)
-        ingress = survey.ingress()
-        if ingress and any(math.dist(loc, g["xy"]) < 100 * survey.scale for g in survey.gaps):
+        # Repeatedly arriving at the same node can return to the same blocked corridor.
+        history = read(runtime_root() / "state/azur/dual-160m/transit.json", {}).get("quest_landings", [])
+        recent = [
+            r
+            for r in history[-3:]
+            if any(n["Name"] == r["node"] and n["ArrivalMapId"] == key for n in atlas.map["Teleports"])
+        ]
+        ingress = survey.ingress([r["position"] for r in recent])
+        if ingress and (
+            survey.unsafe(loc) or any(math.dist(loc, g["xy"]) < 100 * survey.scale for g in survey.gaps)
+        ):
+            option = survey.plan.transfer(loc, ingress, atlas.map["Teleports"])
+            if option is None and not survey.unsafe(loc):
+                ingress = None
+            elif option:
+                from azur_navigation import travel_to_node, WaypointUnavailable
+
+                saving, node = option
+                report("alternative_ingress", map=key, xy=loc, target=ingress, node=node["Name"])
+                survey.append(
+                    dict(
+                        event="landing_reserved",
+                        node=node["Name"],
+                        xy=loc,
+                        target=ingress,
+                        estimated_saving_s=round(saving, 1),
+                    )
+                )
+                try:
+                    landing = travel_to_node(client, atlas, node)
+                except WaypointUnavailable:
+                    field(client)
+                if landing:
+                    loc = landing["position"]
+        if survey.unsafe(loc):
+            ingress = ingress or center
             report("alternative_ingress", map=key, xy=loc, target=ingress)
-            landing = patrol_travel(client, atlas, ingress)
+            landing = patrol_travel(client, atlas, ingress, exclude=recent[-1]["node"] if recent else None)
             loc = landing["position"]
     else:
         landing = patrol_travel(client, atlas, center)
@@ -903,14 +1066,7 @@ def fly(client, survey, report, *, airborne=False):
         landing = patrol_travel(client, atlas, loc)
         loc = landing["position"]
     client.watch.fix(atlas, loc)
-    report("formation", map=key, xy=loc)
-    refresh = Refresh(
-        client,
-        atlas,
-        landing=landing,
-        destination=loc,
-        record_takeoff=lambda event: report("takeoff", map=key, detail=event),
-    )
+    refresh=prepare_team(client,atlas,landing,loc,report)
     from .flight import climb
 
     if not survey.low and not climb(client, 3.0):
@@ -945,30 +1101,78 @@ def recognized_recovery(client, frame, reason):
     return str(reason).startswith(recognized) and mount_mode(frame) in ("flying", "on_foot", "grounded_mount")
 
 
+def record_landings(survey, record):
+    """Track mandatory formation and recovery landings as well as planned shortcuts."""
+
+    def observe(node, position=None):
+        record(node, position)
+        if position is not None:
+            survey.append(dict(event="landing_used", node=node, xy=position))
+
+    return observe
+
+
+def guarded_fly(client, survey, report, airborne, ledger, escaped=None):
+    from .session import Sighting
+    from .sweep_challenge import ChallengeWatch
+
+    guard = ChallengeWatch(client, ledger)
+    client.survey_guard = guard
+    try:
+        fly(client, survey, report, airborne=airborne, escaped=escaped)
+    except (Sighting, InputPaused, CloudDisconnected):
+        raise
+    except RuntimeError:
+        client.release()
+        client.survey_guard = None
+        if not ledger.get("pending_quest_travel"):
+            guard(client.frame(), force=True)
+        raise
+    finally:
+        client.survey_guard = None
+
+
 def patrol_maps(client, surveys, report, args, folder):
     from .quests.completion import waypoint_observer
+    from .sweep_challenge import ChallengeEntered, escape
     from .session import Sighting
     from azp.cloud_session import _resume_screen
 
     transit = folder / "transit.json"
     ledger = read(transit, {})
-    if ledger.get("pending_quest_travel"):
+    if ledger.get("pending_quest_travel") or ledger.get("pending_challenge_exit"):
         raise RuntimeError("Unresolved flight transfer. Check the original landing")
-    client.quest_travel_observer = waypoint_observer(transit, ledger)
+    record = waypoint_observer(transit, ledger)
     airborne = args.resume_airborne
     if not airborne:
         leave_home(client)
     for key, survey in surveys.items():
         if key == CITY_MAP and surveys[MAPS[0]].open.any() and not args.city_first:
             break
+        client.quest_travel_observer = record_landings(survey, record)
+        client.survey_node_allowed = survey.plan.allowed
+        for zone in ledger.get("challenge_zones", []):
+            if zone["map"] == key:
+                survey.add_challenge(zone["xy"])
+        last_escape = None
+        escaped = None
         last_resume = None
         previous_remaining = int(survey.open.sum())
         empty_entries = 0
         while survey.open.any():
             try:
-                fly(client, survey, report, airborne=airborne)
+                checkpoint(client)
+                landing, escaped = escaped, None
+                guarded_fly(client, survey, report, airborne, ledger, landing)
                 airborne = False
                 break
+            except ChallengeEntered:
+                escaped = escape(client, Atlas(NAV, key), survey, transit, ledger, report)
+                if last_escape == survey.samples:
+                    raise RuntimeError("Second challenge escaped without new observations; holding at safe landing")
+                last_escape = survey.samples
+                airborne = False
+                continue
             except (Sighting, InputPaused):
                 raise
             except RuntimeError as exc:
@@ -997,6 +1201,7 @@ def patrol_maps(client, surveys, report, args, folder):
                 if world(frame) or _resume_screen(frame)[0] != "exit_1020":
                     raise
                 last_resume = survey.samples
+                client.survey_team = None
                 report("reconnecting", map=key, reason="exit_1020")
                 client.check()
                 entrance(client, allow_home=True)
@@ -1015,6 +1220,7 @@ def run(args):
     surveys = {}
     for key in maps:
         from .sweep_groups import hints, boss_locations
+        from .sweep_challenge import challenge_locations
 
         records = json.loads((MARKERS / f"markers_{key[:3]}.json").read_text("utf-8-sig"))
         habitats = [r for r in records if (r["t"], r["sub"]) == (5, 3)]
@@ -1027,7 +1233,7 @@ def run(args):
             hints(MARKERS, key, CELL),
             night,
             low=not args.flat_history,
-            bosses=boss_locations(MARKERS, key, records),
+            bosses=boss_locations(MARKERS, key, records) + challenge_locations(records),
             charts=charts,
         )
 
@@ -1053,12 +1259,39 @@ def run(args):
         return dict(status="preview", input_sent=False, **summary()), 0
     if all(not s.open.any() for s in surveys.values()):
         return dict(status="finished", input_sent=False, **summary()), 0
+    transfers = read(charts / "transit.json", {})
+    if transfers.get("pending_quest_travel") or transfers.get("pending_challenge_exit"):
+        return dict(status="partial", reason="Unresolved survey travel or challenge exit", input_sent=False, **summary()), 2
     path = folder / "progress.json"
     import os
     from uuid import uuid4
 
     run_id = uuid4().hex
     stream = folder / "events.jsonl"
+    if stream.exists():
+        with stream.open(encoding="utf8") as log:
+            history = [json.loads(line) for line in log]
+        catalog = json.loads((NAV / "maps.json").read_text("utf-8-sig"))
+        for event in history:
+            key = event.get("map")
+            if (
+                key in surveys
+                and event["phase"] in ("formation", "team_reused")
+                and event.get("xy")
+                and "node" not in event
+            ):
+                region = next(m for m in catalog["Maps"] if m["Id"] == key)
+                nodes = [
+                    n
+                    for n in region["Teleports"]
+                    if n["ArrivalMapId"] == key
+                    and math.dist(event["xy"], (n["LandingX"], n["LandingY"])) < 30
+                ]
+                if len(nodes) == 1:
+                    event["node"] = nodes[0]["Name"]
+        for key, name in recent_failures(history):
+            if key in surveys:
+                surveys[key].plan.bad_landings.add(name)
 
     def report(phase, **data):
         row = dict(phase=phase, time=timestamp(), run=run_id, pid=os.getpid(), **data, **summary())
@@ -1074,7 +1307,19 @@ def run(args):
             True, start=args.start, survey=True, survey_under_exploration_pause=args.under_exploration_pause
         ) as client:
             try:
+                client.survey_deadline = time.monotonic() + args.trial_seconds if args.trial_seconds else None
+                client.survey_extra = args.reroute_extra_seconds
+                client.survey_rerouted = False
+                client.survey_pending_reroute = None
+                report("survey_started", trial_seconds=args.trial_seconds, reroute_extra_seconds=client.survey_extra)
                 patrol_maps(client, surveys, report, args, charts)
+            except TrialEnd:
+                from .sweep_hover import stop_and_verify
+
+                client.release()
+                hover = stop_and_verify(client.frame(), client.frame, lambda: client.key("s"))
+                report("trial_stopped", hover=hover, rerouted=client.survey_rerouted)
+                return dict(status="trial_stopped", hover=hover, **summary()), 2
             finally:
                 client.release()
     except Sighting:

@@ -30,6 +30,7 @@ class Watch:
         self.window = None
         self.verify_patrol_area = False
         self.survey = False
+        self.hover = None
 
     def fix(self, atlas, xy):
         self.atlas = atlas
@@ -59,6 +60,12 @@ class Watch:
             release()
         except (OSError, RuntimeError) as exc:
             event["release_error"] = str(exc)
+        if self.survey and self.hover is not None and "release_error" not in event:
+            try:
+                event["hover"] = self.hover(frame)
+            except Exception as exc:
+                # The sighting and STOP must survive even if the post-stop check fails.
+                event["hover"] = {"status":"unconfirmed","reason":str(exc)}
         stop.parent.mkdir(parents=True, exist_ok=True)
         with suppress(FileExistsError):
             with stop.open("x", encoding="utf-8") as marker:
@@ -128,9 +135,23 @@ class Session(Cloud):
             # World already applies its established sighting pause gate.
             self.sightings = None
             watch.window = self.bound
+            if getattr(watch,"survey",False) is True:
+                watch.hover = self.hover_on_sighting
         self.held = set()
         self.buttons = {}
         self.challenge_screen = None
+        self.survey_guard = None
+
+    def hover_on_sighting(self, frame):
+        from .sweep_hover import stop_and_verify
+
+        def brake():
+            self.check()
+            if not self.raw.key_press("s", hold=.08, gw=self.bound):
+                raise RuntimeError("Flight brake was not delivered")
+
+        # Reading through Session.frame would recursively dispatch the latched alert.
+        return stop_and_verify(frame, lambda: Cloud.frame(self), brake)
 
     def release(self):
         # Release only this session's keys and only to its original window.
@@ -168,6 +189,8 @@ class Session(Cloud):
         im = super().frame()
         if self.watch:
             self.watch.observe(im, self.release, self.pause)
+        if getattr(self, "survey_guard", None) is not None:
+            self.survey_guard(im)
         return im
 
     def post(self, hwnd, msg, value, param):
