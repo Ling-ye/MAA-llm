@@ -9,7 +9,7 @@ from runner import atomic_json, exclusive_lock
 from .state import frame_file, read
 
 
-SOURCES = {"field_exclamation", "community_minimap_candidate"}
+SOURCES = {"field_exclamation", "community_minimap_candidate", "field_special_marker"}
 ALERTS = "state/azur/rare-alerts"
 SAMPLE_SECONDS = 0.75
 SAME_MARK_SECONDS = 4

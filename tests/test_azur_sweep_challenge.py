@@ -15,6 +15,18 @@ from azur.session import Sighting
 
 
 class ChallengeTests(unittest.TestCase):
+    def test_safety_move_excludes_recent_and_unsafe_when_all_used(self):
+        from azur.sweep import safe_reposition
+        nodes = [dict(Name=n+"·星脉节点",ArrivalMapId=self.s.key,LandingX=x,LandingY=1000)
+                 for n,x in zip("ABCD",[1000,2000,3000,4000])]
+        self.s.add_challenge([3000,1000])
+        self.atlas.map["Teleports"]=nodes
+        self.s.plan.used_nodes.update(n["Name"] for n in nodes)
+        with patch("azur_navigation.travel_to_node") as submit:
+            safe_reposition(self.client,self.atlas,self.s,[1000,1000],[dict(node=n["Name"]) for n in nodes[:2]])
+        submit.assert_called_once_with(self.client,self.atlas,nodes[3])
+        self.assertFalse(self.client.survey_node_allowed(nodes[3]))
+
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)

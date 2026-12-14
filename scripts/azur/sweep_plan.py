@@ -163,7 +163,10 @@ def probe_reason(survey, loc, prior, failed):
     x, y = (v / survey.scale for v in loc)
     if prior is not None:
         distance = math.dist(prior, loc) / survey.scale
-        if distance < (44 if failed else 22):
+        # Proof still expires after 55 m or 12 s. Transit beyond it gets no credit.
+        filling = survey.scope != "atlas" and survey.open.sum() < survey.total * .10
+        spacing = (44 if failed else 22) if filling else (105 if failed else 75)
+        if distance < spacing:
             return "same_site"
     xs = np.flatnonzero(abs(survey.axis - x) <= 80)
     ys = np.flatnonzero(abs(survey.axis - y) <= 80)

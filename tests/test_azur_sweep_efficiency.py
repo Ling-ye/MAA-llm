@@ -155,7 +155,11 @@ class EfficiencyTests(unittest.TestCase):
         p = [1200, 1200]
         self.assertEqual(probe_reason(s, p, None, 0), "measure")
         self.assertEqual(probe_reason(s, p, [1230, 1200], 1), "same_site")
-        self.assertEqual(probe_reason(s, p, [1320, 1200], 0), "measure")
+        self.assertEqual(probe_reason(s, p, [1320, 1200], 0), "same_site")
+        at_80m = [p[0] + 80 * s.scale, p[1]]
+        self.assertEqual(probe_reason(s, p, at_80m, 0), "measure")
+        self.assertEqual(probe_reason(s, p, at_80m, 1), "same_site")
+        self.assertEqual(probe_reason(s, p, [p[0] + 106 * s.scale, p[1]], 1), "measure")
         s.open[:] = False
         self.assertEqual(probe_reason(s, p, None, 0), "covered")
         self.assertEqual(s.samples, 0)
@@ -168,6 +172,32 @@ class EfficiencyTests(unittest.TestCase):
         pilot.record_switch({"xy": pilot.loc, "event": "sample"})
         self.assertEqual(s.samples, 0)
         self.assertIn("height_unverified", s.track.read_text("utf8"))
+
+    def test_failed_ground_check_does_not_trigger_an_automatic_ascent(self):
+        pilot = Pilot(Mock(), Mock(), self.area, Mock(), [1200, 1200], Mock())
+        pilot.fix = Mock(return_value=10)
+        with (
+            patch(
+                "azur.sweep_height.probe", return_value=(Mock(), dict(event="height_check", stable_pairs=0))
+            ),
+            patch("azur.flight.climb") as climb,
+        ):
+            pilot.level()
+            climb.assert_not_called()
+        self.assertIsNone(pilot.surface_proof())
+
+    def test_short_clearance_follows_only_confirmed_surface(self):
+        pilot = Pilot(Mock(), Mock(), self.area, Mock(), [1200, 1200], Mock())
+        pilot.fix = Mock(return_value=10)
+        with (
+            patch(
+                "azur.sweep_height.probe", return_value=(Mock(), dict(event="height_check", stable_pairs=2))
+            ),
+            patch("azur.flight.climb", return_value=True) as climb,
+        ):
+            pilot.level()
+            climb.assert_called_once_with(pilot.client, 0.6)
+        self.assertIsNotNone(pilot.surface_proof())
 
     def test_changed_session_or_portrait_invalidates_reuse(self):
         import numpy as np

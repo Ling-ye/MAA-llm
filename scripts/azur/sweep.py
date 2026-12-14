@@ -399,20 +399,23 @@ class Pilot:
         self.surface = None
         if self.survey.unsafe(self.loc):
             raise RuntimeError("Reposition before descending near a boss")
-        frame, event = probe(self.client, attempts=6 if not self.switched else 4)
+        frame, event = probe(
+            self.client, attempts=6 if not self.switched else 4, cruising=self.probe_at is not None
+        )
         if not self.fix(frame):
             self.loc, _ = position(self.client, self.atlas)
             self.client.watch.fix(self.atlas, self.loc)
             field(self.client)
-        event.update(xy=self.loc)
+        event.update(xy=self.loc, clearance_s=0.6 if event["stable_pairs"] >= 2 else 0.0)
         self.probe_at = self.loc
         self.last_skip = None
         self.survey.append(event)
         if event["stable_pairs"] >= 2:
             self.surface_failures = 0
             # Leave clearance for rocks without repeatedly climbing above the tree line.
-            if not climb(self.client, 1.45):
+            if not climb(self.client, event["clearance_s"]):
                 self.refresh.flight_sample(self.client.frame())
+                return
             self.surface = dict(event, at=time.monotonic())
         else:
             self.surface_failures += 1
@@ -421,9 +424,8 @@ class Pilot:
             if self.surface_failures % 3 == 0:
                 self.survey.append(dict(event="obstacle", xy=self.loc, reason="surface_unconfirmed"))
                 self.step_clear("a" if self.surface_failures % 2 else "d")
-            if not climb(self.client, 1.3):
-                self.refresh.flight_sample(self.client.frame())
-            self.next_descent = time.monotonic() + 6
+            # Failed texture matching alone is not evidence of an obstacle.
+            self.next_descent = time.monotonic() + 10
             if self.surface_failures >= 9:
                 raise RuntimeError("Several different terrain references remain unconfirmed")
         self.last_fix = self.recovered_at = time.monotonic()
@@ -460,7 +462,7 @@ class Pilot:
         self.heading = None
         self.last_fix = time.monotonic()
         self.recovered_at = self.last_fix
-        self.next_descent = self.last_fix + 3
+        self.next_descent = self.last_fix + 8
         self.rejections = 0
 
     def step_clear(self, key):
@@ -814,7 +816,7 @@ class Pilot:
                 if not climb(c, min(2.4, 1.1 * rises)):
                     self.refresh.flight_sample(c.frame())
                 last_gain = time.monotonic()
-                self.next_descent = last_gain + 3
+                self.next_descent = last_gain + 8
                 self.last_fix = last_gain
                 self.heading = None
                 continue
@@ -988,6 +990,23 @@ def prepare_team(client, atlas, landing, loc, report):
     return refresh
 
 
+def safe_reposition(client, atlas, survey, target, recent):
+    exclude = recent[-1]["node"] if recent else None
+    if any(survey.plan.allowed(n) and n["Name"] != exclude for n in atlas.map["Teleports"]):
+        return patrol_travel(client, atlas, target, exclude=exclude)
+    # Safety relocation must remain possible after all normal shortcuts were used.
+    avoid = {r["node"] for r in recent}
+    normal = client.survey_node_allowed
+    client.survey_node_allowed = lambda n: (
+        n["Name"] not in avoid and n["Name"].endswith(("星脉节点", "简易节点"))
+        and survey.plan.safe_node(n)
+    )
+    try:
+        return patrol_travel(client, atlas, target, exclude=exclude)
+    finally:
+        client.survey_node_allowed = normal
+
+
 def fly(client, survey, report, *, airborne=False, escaped=None):
     from .rare import Refresh
 
@@ -1057,7 +1076,7 @@ def fly(client, survey, report, *, airborne=False, escaped=None):
         if survey.unsafe(loc):
             ingress = ingress or center
             report("alternative_ingress", map=key, xy=loc, target=ingress)
-            landing = patrol_travel(client, atlas, ingress, exclude=recent[-1]["node"] if recent else None)
+            landing = safe_reposition(client, atlas, survey, ingress, recent)
             loc = landing["position"]
     else:
         landing = patrol_travel(client, atlas, center)

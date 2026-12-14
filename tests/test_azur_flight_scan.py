@@ -351,6 +351,26 @@ class OfflineIconTests(unittest.TestCase):
         self.assertEqual(hit["source"], "community_minimap_candidate")
         self.assertLess(math.dist(hit["bbox"][:2], (120, 74)), 3)
 
+    @unittest.skipUnless((MARKERS / MAP_ICON).is_file(), "requires the community map sprite")
+    def test_distance_marker_in_world_and_minimap_only_isolation(self):
+        import numpy as np
+        from PIL import Image, ImageDraw
+
+        frame = Image.new("RGBA", (1280, 720), (40, 68, 50, 255))
+        with Image.open(map_icon_file()) as im:
+            sprite = im.convert("RGBA").resize((23, 27), Image.Resampling.LANCZOS)
+        frame.alpha_composite(sprite, (510, 318))
+        detector = FlightIcons()
+        self.assertIsNone(detector.find(np.asarray(frame.convert("RGB"))))
+        ImageDraw.Draw(frame).text((510, 352), "73m", fill="white")
+        for width in (1280, 1920):
+            rgb = np.asarray(frame.convert("RGB").resize((width, width * 9 // 16)))
+            with self.subTest(width=width):
+                result = detector.find(rgb)
+                self.assertEqual(result["source"], "field_special_marker")
+                self.assertLess(math.dist(result["bbox"][:2], [v * width / 1280 for v in (510, 318)]), 4)
+                self.assertIsNone(FlightIcons(minimap_only=True).find(rgb))
+
     def test_guide_compressed_at_different_scales_and_without_its_annotation_ring(self):
         import numpy as np
         from PIL import Image

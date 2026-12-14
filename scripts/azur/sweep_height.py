@@ -133,7 +133,7 @@ def stable_tracks(before, after, settled):
     return True
 
 
-def probe(client, *, attempts=9):
+def probe(client, *, attempts=9, cruising=False):
     """Count at most one settled pair per independent descent command."""
 
     interrupted = False
@@ -171,9 +171,8 @@ def probe(client, *, attempts=9):
             break
         probes += 1
         interrupted = False
-        # Recover the previous 1.45 s clearance first. Shorter following
-        # pulses reduce sliding against a slope during the two confirmations.
-        duration = 0.78 if streak else (2.10 if not i else 0.90 if i < 3 else 1.9)
+        initial = 1.05 if cruising else 2.10
+        duration = 0.78 if streak else (initial if not i else 0.90 if i < 3 else 1.9)
         if not client.backend.key_down("ctrl", gw=client.window):
             raise RuntimeError("Descent key was not delivered")
         try:

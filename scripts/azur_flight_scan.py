@@ -282,8 +282,67 @@ class SpecialIcon:
         return best
 
 
+def field_marker(rgb, templates):
+    """The tracked world marker uses the special sprite over a distance label."""
+    import cv2
+    import numpy as np
+
+    h, w = rgb.shape[:2]
+    frame = cv2.resize(rgb, (1280, 720)) if (w, h) != (1280, 720) else rgb
+    blue = cv2.inRange(cv2.cvtColor(frame, cv2.COLOR_RGB2HSV), (101, 40, 160), (148, 200, 255))
+    contours = cv2.findContours(blue, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)[0]
+    best = None
+    for contour in contours:
+        x, y, bw, bh = cv2.boundingRect(contour)
+        if not (7 <= bw <= 21 and 10 <= bh <= 34):
+            continue
+        cx, base = x + bw // 2, y + bh
+        if not (20 <= cx <= 1260 and 30 <= base <= 688) or (cx - 95) ** 2 + (base - 90) ** 2 < 75**2:
+            continue
+        if cv2.countNonZero(blue[y:base, x : x + bw]) < 48:
+            continue
+        # Compression can merge the lower edge with the blue highlight.
+        foot = frame[base - 3 : base + 10, cx - 8 : cx + 8].astype(np.int16)
+        warm = (foot[:, :, 0] > 157) & (foot[:, :, 1] > 85) & (foot[:, :, 0] - foot[:, :, 2] > 30)
+        if np.count_nonzero(warm) < 4:
+            continue
+        roi = frame[base - 30 : base + 13, cx - 20 : cx + 20]
+        for tile, mask in templates:
+            th, tw = tile.shape[:2]
+            scores = cv2.matchTemplate(roi, tile, cv2.TM_SQDIFF_NORMED, mask=mask)
+            scores[~np.isfinite(scores)] = 1
+            error, _, (u, v), _ = cv2.minMaxLoc(scores)
+            if error > 0.085:
+                continue
+            left, top = cx - 20 + u, base - 30 + v
+            if abs(left + tw / 2 - cx) > 5 or not 2 <= top + th - base <= 11:
+                continue
+            patch = frame[top : top + th, left : left + tw]
+            score = float(cv2.matchTemplate(patch, tile, cv2.TM_CCOEFF_NORMED, mask=mask)[0, 0])
+            threshold = 0.60 if np.count_nonzero(warm) < 12 else 0.52
+            if not np.isfinite(score) or score < threshold or (best and score <= best["score"]):
+                continue
+            # Require a narrow line of pale strokes below the sprite, not a bright background.
+            line = frame[top + th + 4 : top + th + 22, cx - 18 : cx + 18]
+            strokes = (line.min(axis=2) > 145) & (np.ptp(line, axis=2) < 68)
+            cols = np.flatnonzero(strokes.sum(axis=0) >= 2)
+            if not (18 <= strokes.sum() <= 180 and len(cols) >= 9 and cols[0] < 16 and cols[-1] > 20):
+                continue
+            best = dict(
+                source="field_special_marker",
+                score=round(score, 3),
+                bbox=[
+                    round(left * w / 1280),
+                    round(top * h / 720),
+                    round((left + tw) * w / 1280),
+                    round((top + th) * h / 720),
+                ],
+            )
+    return best
+
+
 class FlightIcons:
-    """Use the field prompt anywhere, and the community special marker inside the minimap."""
+    """Recognize field prompts, distance markers and minimap icons in their respective contexts."""
 
     def __init__(self, *, minimap_only=False):
         import numpy as np
@@ -291,18 +350,30 @@ class FlightIcons:
 
         self.field = None if minimap_only else SpecialIcon(guide_file())
         self.map_templates = []
+        self.tracking_templates = []
         with Image.open(map_icon_file()) as image:
             sprite = image.convert("RGBA")
             for h in (12, 16, 20, 24, 30, 36):
-                tile = np.array(sprite.resize((round(h * sprite.width / sprite.height), h),
-                                              Image.Resampling.LANCZOS))
+                tile = np.array(
+                    sprite.resize((round(h * sprite.width / sprite.height), h), Image.Resampling.LANCZOS)
+                )
                 self.map_templates.append((tile[:, :, :3].copy(), (tile[:, :, 3] > 220).astype("uint8")))
+            if not minimap_only:
+                for h in range(23, 30):
+                    tile = np.array(
+                        sprite.resize((round(h * sprite.width / sprite.height), h), Image.Resampling.LANCZOS)
+                    )
+                    self.tracking_templates.append(
+                        (tile[:, :, :3].copy(), (tile[:, :, 3] > 210).astype("uint8"))
+                    )
 
     def find(self, rgb):
         import cv2
         import numpy as np
 
         hit = self.field.find(rgb) if self.field is not None else None
+        if hit is None and self.tracking_templates:
+            hit = field_marker(rgb, self.tracking_templates)
         if hit is not None:
             return hit
         # Same HUD geometry as azur_navigation.minimap_position (1920 x 1080 reference).

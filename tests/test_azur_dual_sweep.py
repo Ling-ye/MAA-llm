@@ -291,6 +291,40 @@ class DualSurveyTests(unittest.TestCase):
         self.assertTrue(stop.read_text("utf8").startswith(original + "\nRare Kibo candidate"))
         self.assertTrue(watcher.latched)
 
+    def test_tracked_marker_latches_hover_and_records_alert(self):
+        from PIL import Image
+
+        watcher = Watch(self.root, Mock())
+        watcher.survey = True
+        watcher.detector.find.return_value = dict(
+            source="field_special_marker", bbox=[350, 320, 373, 347], score=0.75
+        )
+        calls = []
+
+        def hover(frame):
+            calls.append("brake")
+            return dict(status="hover_confirmed")
+
+        watcher.hover = hover
+        frame = Image.new("RGB", (1280, 720))
+
+        def save(im, path):
+            path.parent.mkdir(parents=True, exist_ok=True)
+            im.save(path)
+
+        with (
+            patch("azur.session.world", return_value=True),
+            patch("azur.session.frame_file", save),
+            patch("azur.rare_alerts.frame_file", save),
+            self.assertRaises(Sighting),
+        ):
+            watcher.observe(frame, lambda: calls.append("release"), Mock())
+        event = json.loads((self.root / "state/azur/latest-sighting.json").read_text("utf8"))
+        self.assertEqual(calls, ["release", "brake"])
+        self.assertEqual(event["hover"]["status"], "hover_confirmed")
+        self.assertIn("rare_alert_id", event)
+        self.assertNotIn("minimap_icon_projection", event)
+
     def test_city_bypass_preserves_the_whole_grid_and_old_teleport_buffer(self):
         x, y = CITY_CENTER
         inner_landmark = (x + 225, y)
