@@ -191,6 +191,35 @@ class Session(Cloud):
         return sent
 
 
+def wait_daily_frame(client, *, seconds=30, clock=time.monotonic, sleep=time.sleep):
+    """Do not send login input until the original client is rendering in this session."""
+    from gf2_locked import process_session
+    from scheduled_window_probe import check_window
+    from subprocess import TimeoutExpired
+
+    pid, hwnd = client.window.pid, client.window.hwnd
+    if not pid or not hwnd or process_session(pid) != process_session(os.getpid()):
+        raise RuntimeError("CloudShell is not in the caller's Windows session")
+    deadline = clock() + seconds
+    while clock() < deadline:
+        client.check()
+        try:
+            ready = check_window("azur", pid)
+        except TimeoutExpired:
+            ready = False
+        client.check()
+        if (client.window.pid, client.window.hwnd) != (pid, hwnd):
+            raise RuntimeError("CloudShell changed during the startup frame check")
+        if ready and clock() < deadline:
+            # The actual controller can still be blank after a successful independent probe.
+            frame = client.frame()
+            client.check()
+            if any(hi - lo >= 8 for lo, hi in frame.getextrema()) and clock() < deadline:
+                return
+        sleep(0.5)
+    raise RuntimeError("No readable AZP CloudShell frame; no game-entry input sent")
+
+
 @contextmanager
 def connect(world_task, *, start=False, allow_daily_under_exploration_pause=False,
             verify_patrol_area=False, allow_quest_under_exploration_pause=False, farm=False, farm_under_exploration_pause=False, quest=False):
@@ -205,6 +234,12 @@ def connect(world_task, *, start=False, allow_daily_under_exploration_pause=Fals
         raise ValueError("Set MAA_RUNTIME_ROOT to the shared game runtime before execution")
     with exclusive_lock(root / "state/azur-kibo.lock"), ExitStack() as stack:
         check_input_pause(*stops(root), allow_daily_under_exploration_pause=scoped)
+        daily = not (world_task or quest or farm)
+        existing = []
+        if daily and start:
+            # Recheck under the game lock. Never launch a second shell over an unreadable one.
+            from scheduled_daily import inventories, route_ready
+            existing = route_ready("azur", inventories())
         fork = Path(os.environ.get("AZP_ROOT", ""))
         if not fork.is_absolute() or not (fork / "azp/kibo_wheel.py").is_file():
             raise ValueError("Set AZP_ROOT to the installed azp-cli cloud fork with badge recognition")
@@ -226,7 +261,7 @@ def connect(world_task, *, start=False, allow_daily_under_exploration_pause=Fals
             watch.verify_patrol_area = verify_patrol_area
         stack.callback(cloud.set_active_cloud_backend, cloud.get_active_cloud_backend())
         monitor = stack.enter_context(coop.PhysicalInputMonitor())
-        client = session_type(CloudWindowTakeover(monitor), watch, start=start,
+        client = session_type(CloudWindowTakeover(monitor), watch, start=start and not existing,
                          allow_daily_under_exploration_pause=scoped)
         if quest:
             from .rare_alerts import EncounterAlerts
@@ -239,6 +274,10 @@ def connect(world_task, *, start=False, allow_daily_under_exploration_pause=Fals
             _capture_fn=lambda window: client.frame())
         cloud.set_active_cloud_backend(client.backend)
         stack.callback(client.release)
+        if daily:
+            if existing and client.window.pid != existing[0]["pid"]:
+                raise RuntimeError("Preflight CloudShell process changed before binding")
+            wait_daily_frame(client)
         if farm or quest:
             stack.enter_context(client.monitoring())
         if start:

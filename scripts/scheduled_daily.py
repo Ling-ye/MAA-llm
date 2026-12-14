@@ -26,7 +26,7 @@ MANUAL_CHECKLIST = {
     "gf2": ("按 docs/MUMU-DAILY.md 每日补办三项检查免费箱、浇水单项和开放期的 KF-1-5 勋章，分别记录领取终态与实际扣券。",),
     "endfield": ("登录后用 workflow.py step --game endfield --step regional-tickets --mode execute --home-evidence <当前帧> 核对四号谷地与武陵余额、上限和溢出。",
                  "通过 MaaEnd 分别核查两区尾款、五仓转交、两区回收、两处监测；最后执行 regional-audit。"),
-    "azur": ("开场调用 azur_workflow.py daily --stage character-experience：严格 >200，结晶萃取最高档自动战斗，三倍仅领一次，报告基因突变。",
+    "azur": ("开场调用 azur_workflow.py daily --stage character-experience。蓝原无窗口且预检通过时加 --start，锁屏或断开时仍须核验原会话和实时画面。严格 >200，结晶萃取最高档自动战斗，三倍仅领一次，报告基因突变。",
              "每天执行 home-shop，从栗栗花小铺首行扫到末页，按现有家园币买尽所有可购种子；逐项报告包数、到账粒数、总价及未购原因。",
              "独立核对三处家园收获和两条产线。补跑用 daily --stage home-workshop --stage home-shop --finish-activity；报告灵角摆饰当日排产数量、缺口及日周活跃五档。",
              "大地图找奇波蛋：手动巡查，独立记录已查区域、未覆盖区域和确认拾取数。",
@@ -154,7 +154,11 @@ def check_cloud_launch():
 
 
 def check_endfield_cloud_launch():
-    """An authorized, retained same-user desktop may try CloudWeb without foreground input."""
+    check_background_cloud_launch()
+
+
+def check_background_cloud_launch():
+    """Check the caller's own desktop before a background CloudShell launch."""
     from gf2_locked import guest_host_session, process_session
     from project_paths import settings
     from workflow import active_wts_desktops, windows_game_processes, windows_sessions
@@ -164,22 +168,34 @@ def check_endfield_cloud_launch():
         return
 
     def retained():
-        _, caller, shell = windows_sessions()
+        console, caller, shell = windows_sessions()
+        if caller in (0, 0xffffffff) or not shell:
+            return None
         state = guest_host_session()
-        return ((caller, shell) if caller not in (0, 0xffffffff) and shell
-                and state == {"id": caller, "connection_state": 4, "state": "disconnected"}
-                and not active_wts_desktops() and process_session(shell) == caller else None)
+        if state == {"id": caller, "connection_state": 4, "state": "disconnected"}:
+            if active_wts_desktops():
+                return None
+        elif state == {"id": caller, "connection_state": 0, "state": "locked"}:
+            # WTS keeps a locked console or RDP session active, unlike a disconnected one.
+            expected = [(caller, 0 if caller == console else 2)]
+            if active_wts_desktops() != expected:
+                raise RuntimeError("Cannot verify a single locked cloud desktop")
+        else:
+            return None
+        if process_session(shell) != caller:
+            return None
+        return caller, shell, state["state"]
 
     desktop = retained()
     if desktop is None:
         check_cloud_launch()
         return
-    caller, shell = desktop
+    caller, shell, _ = desktop
     # The inventory also verifies the desktop shell belongs to the current user.
     view = windows_game_processes(caller, shell, cloud=True)
     if (view["SessionId"] != caller or view["ShellVisible"] is not True
             or retained() != desktop):
-        raise RuntimeError("The retained CloudWeb desktop is not stable or its shell cannot be verified")
+        raise RuntimeError("The retained cloud desktop is not stable or its shell cannot be verified")
 
 
 def route_ready(game, host, *, guests=None, launch=None, window=None):
@@ -199,8 +215,7 @@ def route_ready(game, host, *, guests=None, launch=None, window=None):
         if game == "endfield" and (conflicts := endfield_conflicts(host)):
             raise RuntimeError("Endfield already has a conflicting client or worker: " + ", ".join(conflicts))
         if not hits:
-            check_launch = launch or (check_endfield_cloud_launch if game == "endfield" else check_cloud_launch)
-            check_launch()
+            (launch or check_background_cloud_launch)()
         elif len(hits) != 1 or not window(game, hits[0]["pid"]):
             raise RuntimeError("The dedicated cloud window has no verifiable current frame")
     return hits

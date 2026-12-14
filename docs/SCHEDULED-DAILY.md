@@ -20,8 +20,11 @@ The ordered route and maximum three attempts are in `config.example/scheduled-da
    `preflight` previews this selection. Only `next` or `wait` reserves it.
 2. MuMu checks its configured instance and serial, using ADB for a running
    Android guest. Each cloud game checks its own CloudShell and needs a readable
-   client frame to reuse it. Opening a new cloud window requires an active user
-   desktop. A cloud game that cannot proceed is listed in `waiting` while the
+   client frame to reuse it. Both cloud routes accept a verified original desktop. With the local
+   `cloud_desktop` profile set to `verified-rdp`, a locked console, a locked
+   RDP session or a disconnected original session can launch under the same
+   user after the shell and session checks. Do not start a second shell when
+   an existing window cannot produce a frame. A cloud game that cannot proceed is listed in `waiting` while the
    batch checks the other games. Reconcile existing game receipts before acting
    on a reselected game. STOP and active automation workers still take precedence.
 3. If `next` returns `waiting` with no eligible game, run
@@ -32,7 +35,10 @@ The ordered route and maximum three attempts are in `config.example/scheduled-da
    `parallel_in_progress`. Check the original workers and each remaining
    game's receipts before resuming interrupted supervision. Keep an explicit
    exploration pause in place when using Blue's scoped daily option.
-   If the waiting process itself is in a different user session,
+   Pass the same profile to the AZP runner. For a cold daily start, include
+   `--start` on the first authorized stage. Wait for a readable window and
+   actual game recognition before continuing. A lock alone does not require
+   reconnecting. If the waiting process itself is in a different user session,
    rerun `next` from the restored desktop with the same runtime and config.
 4. Capture progress, remaining resource and reward dispositions before exiting.
    Use the selected game's verified cleanup. To close a reviewed idle client,
