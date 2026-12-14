@@ -805,14 +805,18 @@ def home_checklist(rows):
     return result
 
 
+def home_verified(rows):
+    scopes = rows.get("harvest", {}).get("scopes", {})
+    return {
+        **{k: scopes.get(k, {}).get("status") in {"collected", "nothing_available"} for k in ("building", "ranch")},
+        "crop": rows.get("home-crop-harvest", {}).get("status") in {"verified", "nothing_available"},
+        "mill": rows.get(MILL, {}).get("status") in {"verified", "skipped_busy"},
+        "workshop": rows.get(WORKSHOP, {}).get("status") == "verified",
+    }
+
+
 def home_complete(rows):
-    scopes=rows.get("harvest",{}).get("scopes",{})
-    return (all(scopes.get(k,{}).get("status") in {"collected","nothing_available"} for k in ("building","ranch"))
-            and rows.get("home-crop-harvest",{}).get("status") in {"verified","nothing_available"}
-            and rows.get(MILL,{}).get("status") in {"verified","skipped_busy"}
-            and rows.get(WORKSHOP,{}).get("status")=="verified")
-
-
+    return all(home_verified(rows).values())
 
 
 def reconcile_queue_images(plan, before_frame, after_frame):

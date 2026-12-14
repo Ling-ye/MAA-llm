@@ -49,6 +49,27 @@ class ScheduledDailyTests(unittest.TestCase):
         (self.root / "report.json").write_text(json.dumps(data), encoding="utf-8")
         return data
 
+    def test_ad_hoc_table_escapes_cells_and_does_not_imply_exit(self):
+        from game_report import review_rows, table
+        item = {"item": "临时任务", "detail": "查 A|B\n奖励", "completed": "领取一档",
+                "unfinished": "第二档", "reason": "尚未解锁"}
+        lines = table(review_rows([item])).splitlines()
+        self.assertEqual(len(lines), 3)
+        self.assertIn(r"查 A\|B 奖励 | 领取一档 | 第二档 | 尚未解锁", lines[-1])
+        self.assertNotIn("已核实退出", lines[-1])
+        with self.assertRaisesRegex(ValueError, "reason"):
+            review_rows([{**item, "reason": ""}])
+
+    def test_outstanding_review_row_downgrades_success_and_survives_delivery(self):
+        self.step("next")
+        items = [{"item": "公招", "detail": "检查四槽", "completed": "三槽已在招募",
+                  "unfinished": "第四槽", "reason": "标签未核实"}]
+        self.review("arknights", checklist=items)
+        message = self.step("record", "arknights", "report.json", True)[0]
+        self.assertIn("部分完成", message["report"])
+        self.assertIn("| 公招 | 检查四槽 | 三槽已在招募 | 第四槽 | 标签未核实 |", message["report"])
+        self.assertEqual(message, self.step("next")[0])
+
     def test_existing_batch_keeps_serial_selection_and_per_game_delivery(self):
         state = self.root / "state/scheduled-daily" / (DAY + ".json")
         state.parent.mkdir(parents=True)
@@ -58,7 +79,8 @@ class ScheduledDailyTests(unittest.TestCase):
             self.assertEqual(ready["game"], game)
             if game == "azur":
                 self.assertTrue(any("大地图找奇波蛋" in line for line in ready["manual_checklist"]))
-                self.assertIn("character-experience", ready["manual_checklist"][0])
+                self.assertIn("weapon-dungeon", ready["manual_checklist"][0])
+                self.assertEqual(ready["weapon_dungeon"]["tier"], 5)
                 self.assertNotIn("--execute", ready["plan"])
             elif game == "endfield":
                 self.assertIn("regional-tickets", ready["manual_checklist"][0])
@@ -77,6 +99,9 @@ class ScheduledDailyTests(unittest.TestCase):
             recorded = self.step("record", game, "report.json", True)[0]
             self.assertEqual(recorded["status"], "report_pending")
             self.assertIn("0/240 AP", recorded["report"])
+            self.assertIn("已核实退出", recorded["report"])
+            self.assertTrue(recorded["report"].startswith("| 说明执行项 | 执行具体内容 | 完成项 | 未完成项 | 未完成原因 |"))
+            self.assertTrue(all(line.count("|") == 6 for line in recorded["report"].splitlines()))
             if game == "endfield":
                 self.assertIn("仓储已验收 0/3", recorded["report"])
                 self.assertIn("仓储已验收 0/2", recorded["report"])
@@ -108,10 +133,11 @@ class ScheduledDailyTests(unittest.TestCase):
         self.assertEqual(self.step("record", "azur", "report.json", True,
                                    observed=[{"game": "azur"}])[0]["status"], "handoff_blocked")
         az = self.step("record", "azur", "report.json", True, observed=[{"game": "endfield"}])[0]
-        self.assertIn("经验本：本轮未确认完成", az["report"])
-        self.assertIn("基因突变：未确认", az["report"])
-        self.assertIn("生产建筑：未确认收齐", az["report"])
-        self.assertIn("作坊商品：未确认完成", az["report"])
+        self.assertIn("武器副本", az["report"])
+        self.assertIn("本轮未确认完成", az["report"])
+        self.assertIn("奇波因子突变 | 领奖后监测 | — | 未确认", az["report"])
+        self.assertIn("生产建筑 | 家园日常 | — | 待完成或核实 | 未确认收齐", az["report"])
+        self.assertIn("作坊商品 | 家园日常 | — | 待完成或核实 | 未确认完成", az["report"])
         with self.assertRaisesRegex(ValueError, "selected game"):
             self.step("record", "azur", "report.json", True)
         self.assertEqual(self.step("next")[0]["game"], "azur")
@@ -124,18 +150,20 @@ class ScheduledDailyTests(unittest.TestCase):
         self.assertEqual([results[g]["evidence"]["status"] for g in ("endfield", "azur")],
                          ["partial", "partial"])
 
-    def test_azur_xp_receipt_requires_same_day_and_matching_original(self):
+    def test_azur_weapon_receipt_requires_same_day_and_matching_original(self):
+        from azur.weapons import preview
         row={"status":"verified","claims":1,"reward_multiplier":3,"mutation":"occurred",
+             "stage":preview(DAY)["target"],"tier":5,"stamina_before":201,"natural_stamina_cost":120,
              "evidence":str(self.root / "xp")}
         original=Path(row["evidence"]) / "receipt.json"
         original.parent.mkdir()
-        original.write_text(json.dumps({"task":"character-experience", **row}),encoding="utf-8")
+        original.write_text(json.dumps({"task":"weapon-dungeon", **row}),encoding="utf-8")
         os.utime(original,(NOW.timestamp(),NOW.timestamp()))
         state = self.root / "state/azur" / f"daily-{DAY}.json"
         state.parent.mkdir(parents=True)
         track = {"status":"nothing_available","time":NOW.isoformat(),"claimable_activity_chests_cleared":True,
                  "visible_claim_actions_remaining":0,"activity_chests":{f"chest-{i}":"claimed" for i in range(5)}}
-        state.write_text(json.dumps({"character-experience":row,"daily-activity":track,"weekly-activity":track,
+        state.write_text(json.dumps({"weapon-dungeon":row,"daily-activity":track,"weekly-activity":track,
             "harvest":{"scopes":{"building":{"status":"collected"},"ranch":{"status":"collected"}}},
             "home-crop-harvest":{"status":"nothing_available"},
             "home-mill":{"status":"verified","recipe":"派派粉","quantity":400},
@@ -144,8 +172,12 @@ class ScheduledDailyTests(unittest.TestCase):
         data=self.review("azur")
         checked=batch.facts(self.root,data,"azur",DAY,NOW,3)
         self.assertEqual(checked["status"],"complete")
-        self.assertIn("已观察到基因突变",checked["experience_checklist"]["mutation"])
-        original.write_text(json.dumps({"task":"character-experience", **row, "mutation":"unknown"}),encoding="utf-8")
+        self.assertIn("已观察到奇波因子突变",checked["weapon_checklist"]["mutation"])
+        rendered = batch.report("蓝原", checked)
+        self.assertIn("已观察到奇波因子突变", rendered)
+        self.assertNotIn("已核实退出", rendered)
+        self.assertIn(preview(DAY)["target"]+" 第五级", rendered)
+        original.write_text(json.dumps({"task":"weapon-dungeon", **row, "mutation":"unknown"}),encoding="utf-8")
         os.utime(original,(NOW.timestamp(),NOW.timestamp()))
         with self.assertRaisesRegex(ValueError,"does not match"):
             batch.facts(self.root,data,"azur",DAY,NOW,3)

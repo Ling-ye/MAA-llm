@@ -269,30 +269,31 @@ def reconcile_recycle(root, src, step, result_image):
     return verify_visual(root,step,after,"MaaEnd completed the remote pickup and OCR confirmed the same region's full recycling reminder cleared; quantity not verified.",facts,locked=True,recycle_effect_verified=True)
 
 
-def checklist_lines(checks, tickets):
+def checklist_rows(checks, tickets):
     names = {"valleyiv":"四号谷地","wuling":"武陵","monitoring":"环境监测"}
     labels = {"elastic-sell":"卖出","elastic-buy":"购入","tail":"尾款","transfer":"仓储节点",
               "recycle":"远程回收","environment-monitoring":"郊外与界石","ticket-balance":"调度券"}
     good = {"verified","verified_on_previous_route"}
-    output = []
+    depots = {"OriginiumSciencePark": "源石研究园", "OriginLodespring": "矿脉源区",
+              "PowerPlateau": "供能高地", "WulingCity": "武陵城", "TestArea": "试验区"}
     for region, rows in checks.items():
-        report = []
-        for step,status in rows.items():
-            family = step.split("-",1)[0]
-            if family == "transfer":
-                continue
-            name = labels.get(step,labels.get(family,step))
-            if step == "ticket-balance" and region in tickets:
-                report.append(f"{name} {tickets[region]}")
+        done, missing, reasons = [], [], []
+        warehouse = [status for step, status in rows.items() if step.startswith("transfer-")]
+        for step, status in rows.items():
+            family, _, key = step.partition("-")
+            name = depots.get(key, key) if family == "transfer" else labels.get(step, labels.get(family, step))
+            if status in good:
+                done.append(f"{name} {tickets[region]}" if step == "ticket-balance" and region in tickets else name)
             else:
-                state = ("已验收" if status in good else "未核实" if status == "missing"
-                         else "受限" if status == "recorded_limited" else "未通过")
-                report.append(f"{name}{state}")
-        depots = [status for step,status in rows.items() if step.startswith("transfer-")]
-        if depots:
-            report.append(f"仓储已验收 {sum(status in good for status in depots)}/{len(depots)}")
-        output.append(f"{names[region]}："+"，".join(report))
-    return output
+                missing.append(name)
+                why = {"missing": "缺少回执", "recorded_limited": "受限", "invalid": "回执无效"}.get(status, "未通过验收")
+                if why not in reasons:
+                    reasons.append(why)
+        detail = "地区日常" if warehouse else "郊外与界石"
+        if warehouse:
+            detail += f"，仓储已验收 {sum(s in good for s in warehouse)}/{len(warehouse)}"
+        yield names[region], detail, "、".join(done), "、".join(missing), "、".join(reasons)
+
 
 RECYCLE_MARKER = "有回收站资源达到储存上限"
 

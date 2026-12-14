@@ -18,7 +18,7 @@ def catalog():
     # Game modules can import azur_cloud, which itself imports this package.
     from . import (
         daily_tasks as daily,
-        experience,
+        weapons,
         home_crops,
         home_food,
         home_production as production,
@@ -34,9 +34,9 @@ def catalog():
         return True
 
     def commission(client, frame):
-        if not experience.commission(frame):
+        if not weapons.commission(frame):
             return False
-        experience.leave_commission(client)
+        weapons.leave_commission(client)
         return True
 
     def close_station(key, client, frame, *, management_only=False):
@@ -72,17 +72,7 @@ def catalog():
 
     stages = (
         DailyStage(
-            experience.STAGE,
-            experience.run_xp,
-            commission,
-            lambda: {
-                "stage": experience.NAME,
-                "training": "角色和灵子共用经验道具",
-                "natural_stamina_above": experience.THRESHOLD,
-                "multiplier": experience.MULTIPLIER,
-                "maximum_claims_per_game_day": 1,
-                "mutation": "occurred / not_occurred / unknown; no automatic mutation choice",
-            },
+            weapons.STAGE, weapons.run_weapon, commission, weapons.preview,
         ),
         DailyStage(
             "harvest",

@@ -24,7 +24,7 @@ class AzurWorkflowTest(unittest.TestCase):
                 return {"status":"verified"}
             return run
         with patch.object(azur_workflow,"Journal",return_value=Mock(rows={})), \
-             patch("azur.experience.run_xp",side_effect=step("character-experience")), \
+             patch("azur.weapons.run_weapon",side_effect=step("weapon-dungeon")), \
              patch("azur.daily_tasks.harvest",side_effect=step("harvest")), \
              patch("azur.home_crops.crop_harvest",side_effect=step("home-crop-harvest")), \
              patch("azur.home_production.produce_order",side_effect=lambda c,j,p:step(p.key)()), \
@@ -38,7 +38,7 @@ class AzurWorkflowTest(unittest.TestCase):
              patch("azur.home_food.fill_bobo_trough",side_effect=step("home-feed-bobo")), \
              patch("azur.daily_tasks.activity",side_effect=lambda c,j,k,**kwargs:step(k)()):
             out = azur_workflow.run_daily(Mock(), DAILY)
-        self.assertEqual(order,["character-experience","harvest","home-crop-harvest","home-mill","home-workshop","free-gift","home-shop","home-refill-seeds",
+        self.assertEqual(order,["weapon-dungeon","harvest","home-crop-harvest","home-mill","home-workshop","free-gift","home-shop","home-refill-seeds",
                                 "home-seed-priority","home-cook-bobo","home-feed-bobo","daily-activity",
                                 "weekly-activity","travelogue","return-morphole"])
         self.assertEqual(list(out),order)
@@ -82,7 +82,7 @@ class AzurWorkflowTest(unittest.TestCase):
         cook.assert_not_called()
 
     def test_same_reward_or_unrelated_unknown_blocks_activity_recovery(self):
-        for key in ("daily-activity", "weekly-activity", "home-shop", "character-experience"):
+        for key in ("daily-activity", "weekly-activity", "home-shop", "weapon-dungeon"):
             ledger = Mock(rows={"home-refill-seeds": {"status": "pending"},
                                 key: {"status": "unknown"}})
             with self.subTest(key=key), patch.object(azur_workflow, "Journal", return_value=ledger), \

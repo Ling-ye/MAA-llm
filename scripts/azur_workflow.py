@@ -52,6 +52,7 @@ def run_daily(client, stages, *, startup=None, definitions=None, activity_only=F
         if halted or (pending and not (shop_after_refill or workshop_after_refill or
                 recover_activity and pending <= SEPARATE_ACTIVITY_PENDING)):
             results[stage] = {
+                **(journal.rows[stage] if stage in pending else {}),
                 "status": "skipped",
                 "reason": halted or "An earlier daily transaction is unresolved; no new input",
             }
@@ -76,6 +77,8 @@ def run_daily(client, stages, *, startup=None, definitions=None, activity_only=F
                 results[stage] = {"status": "blocked", "reason": halted}
                 continue
             results[stage] = capability.run(client, journal)
+            if results[stage].get("mutation_open"):
+                halted = "奇波因子突变界面待处理，保留现场"
         except (InputPaused, Sighting, CloudDisconnected):
             raise
         except (OSError, RuntimeError, ValueError) as exc:
@@ -157,6 +160,9 @@ def main(argv=None):
         from azur.activity_status import activity_checks
         result = status(runtime_root())
         result["activity_checks"] = activity_checks(result["daily"])
+        from azur.weapons import STAGE, checklist
+        if STAGE in result["daily"]:
+            result["weapon_checklist"] = checklist(result["daily"][STAGE], result["game_day"])
         return result, 0
     if args.action == "record-home-queue":
         from azur.home_production import record_home_queue
@@ -297,12 +303,19 @@ def main(argv=None):
         ok = all(r["status"] in ("verified", "queued", "nothing_available", "scanned", "route_traversed", "skipped_busy")
                  for r in results.values())
         ok = ok and (closing is None or closing["status"] == "closed")
+        ok = ok and not any(row.get("mutation_open") for row in results.values())
         report = {"status": "finished" if ok else "partial", "stages": results}
         if startup is not None:
             report["startup"] = startup
-            from azur.experience import STAGE, checklist
+            from azur.weapons import STAGE, checklist
             if STAGE in results:
-                report["experience_checklist"] = checklist(results[STAGE])
+                from game_report import table, weapon_rows
+                check = checklist(results[STAGE])
+                report["weapon_checklist"] = check
+                report["weapon_report"] = table(weapon_rows(check))
+                if not (check["verified"] or check["skipped"]):
+                    ok = False
+                    report["status"] = "partial"
             from azur.home_production import home_checklist
             if any(step in results for step in ("harvest","home-crop-harvest","home-mill","home-workshop")):
                 report["home_checklist"] = home_checklist(results)

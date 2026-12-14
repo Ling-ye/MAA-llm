@@ -30,7 +30,7 @@ def plan():
         "daily": list(stages),
         "final_reward_checks": [k for k, v in stages.items() if v.final_reward],
         "world": list(WORLD),
-        "experience": stages["character-experience"].describe(),
+        "weapon_dungeon": stages["weapon-dungeon"].describe(),
         "home_production": {
             "mill_priority": mill["priority"],
             "mill_total": mill["quantity"],

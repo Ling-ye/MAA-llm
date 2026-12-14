@@ -11,6 +11,7 @@ import subprocess
 import sys
 import time
 
+from game_report import HEADER, report, review_rows
 from project_paths import PROJECT, config_path, runtime_root
 from runner import atomic_json, exclusive_lock, game_day
 
@@ -26,7 +27,7 @@ MANUAL_CHECKLIST = {
     "gf2": ("按 docs/MUMU-DAILY.md 每日补办三项检查免费箱、浇水单项和开放期的 KF-1-5 勋章，分别记录领取终态与实际扣券。",),
     "endfield": ("登录后用 workflow.py step --game endfield --step regional-tickets --mode execute --home-evidence <当前帧> 核对四号谷地与武陵余额、上限和溢出。",
                  "通过 MaaEnd 分别核查两区尾款、五仓转交、两区回收、两处监测；最后执行 regional-audit。"),
-    "azur": ("开场调用 azur_workflow.py daily --stage character-experience。蓝原无窗口且预检通过时加 --start，锁屏或断开时仍须核验原会话和实时画面。严格 >200，结晶萃取最高档自动战斗，三倍仅领一次，报告基因突变。",
+    "azur": ("开场调用 azur_workflow.py daily --stage weapon-dungeon。蓝原无窗口且预检通过时加 --start，锁屏或断开时仍须核验原会话和实时画面。严格 >200，只打当天武备获取目标，确认选中第五级后自动战斗，手动三倍仅领一次。单列奇波因子突变。",
              "每天执行 home-shop，从栗栗花小铺首行扫到末页，按现有家园币买尽所有可购种子；逐项报告包数、到账粒数、总价及未购原因。",
              "独立核对三处家园收获和两条产线。补跑用 daily --stage home-workshop --stage home-shop --finish-activity；报告灵角摆饰当日排产数量、缺口及日周活跃五档。",
              "大地图找奇波蛋：手动巡查，独立记录已查区域、未覆盖区域和确认拾取数。",
@@ -292,23 +293,31 @@ def facts(root, record, game, day, timestamp, max_attempts):
         raise ValueError("Unknown stamina cannot be represented as verified")
     if status == "complete" and (activity["status"] != "claimed_all" or stamina_value is None or not actions):
         raise ValueError("Complete requires actions, observed stamina and claimed daily activity rewards")
-    progress_proof = proof(record["progress_evidence"]) if actions or status != "blocked" else None
+    items = review_rows(record["checklist"]) if "checklist" in record else []
+    completed = any(row[2] for row in items)
+    progress_proof = proof(record["progress_evidence"]) if actions or completed or status != "blocked" else None
     stable = {"status": status, "attempts": attempts, "actions": actions, "progress": progress,
               "progress_evidence": progress_proof, "activity_rewards": stable_activity,
               "stamina": stable_stamina, "reviewed_at": reviewed.isoformat()}
+    if items:
+        stable["checklist"] = record["checklist"]
+        if status == "complete" and any(row[3] for row in items):
+            stable["status"] = "partial"
     if game == "azur":
-        from azur.experience import STAGE, checklist
+        from azur.weapons import STAGE, LEGACY, checklist, legacy_spent
         ledger = root / "state" / "azur" / f"daily-{day}.json"
         azul = read(ledger) if ledger.is_file() else {}
         row = azul.get(STAGE, {})
-        if row.get("status") == "verified":
+        if not row and legacy_spent(azul.get(LEGACY, {})):
+            row = {"reason": "legacy_claim", "mutation": "not_applicable"}
+        if row.get("status") == "verified" or row.get("mutation") in ("occurred", "not_occurred"):
             receipt = Path(row["evidence"]) / "receipt.json"
             sealed = proof(receipt)
             if read(local_file(root, sealed["path"])) != {"task": STAGE, **row}:
-                raise ValueError("Azur XP result does not match its original receipt")
-            stable["experience_evidence"] = sealed
-        stable["experience_checklist"] = checklist(row)
-        from azur.home_production import home_checklist, home_complete
+                raise ValueError("Azur weapon result does not match its original receipt")
+            stable["weapon_evidence"] = sealed
+        weapon = stable["weapon_checklist"] = checklist(row, day)
+        from azur.home_production import home_checklist, home_verified
         from azur.activity_status import activity_checks
         tracks = activity_checks(azul)
         stable["activity_checks"] = tracks
@@ -323,8 +332,9 @@ def facts(root, record, game, day, timestamp, max_attempts):
                                                or stable["activity_rewards"]["status"]!="claimed_all"):
             stable["status"] = "partial"
         stable["home_checklist"] = home_checklist(azul)
-        if stable["status"] == "complete" and (row.get("status") not in ("verified", "nothing_available")
-                                               or not home_complete(azul)):
+        stable["home_verified"] = home_verified(azul)
+        if stable["status"] == "complete" and (weapon["mutation_open"] or not (weapon["verified"] or weapon["skipped"])
+                                               or not all(stable["home_verified"].values())):
             stable["status"] = "partial"
     if game == "endfield":
         from endfield_cloud_regions import review as review_regions
@@ -338,34 +348,13 @@ def facts(root, record, game, day, timestamp, max_attempts):
     return stable
 
 
-def report(label, evidence):
-    stamina = evidence["stamina"]
-    capacity = f'/{stamina["max"]}' if stamina["max"] is not None else ""
-    value = "未核实" if stamina["remaining"] is None else f'{stamina["remaining"]}{capacity} {stamina["unit"]}'
-    rewards = {"claimed_all": "已领齐", "not_claimed_all": "未领齐", "unknown": "未核实"}
-    statuses = {"complete": "完成", "partial": "部分完成", "blocked": "阻塞跳过"}
-    activity = evidence["activity_rewards"]
-    actions = "；".join(evidence["actions"]) or "没有已确认的操作"
-    xp = evidence.get("experience_checklist")
-    experience = f'经验本：{xp["experience"]}\n基因突变：{xp["mutation"]}\n' if xp else ""
-    home = evidence.get("home_checklist")
-    homeline = f'家园：{"；".join(home.values())}\n' if home else ""
-    if "activity_checks" in evidence:
-        from azur.activity_status import track_line
-        tracks = evidence["activity_checks"]
-        homeline += track_line("日活", tracks["daily-activity"])+"\n"+track_line("周活", tracks["weekly-activity"])+"\n"
-    regional = ""
-    if "regional_checks" in evidence:
-        from endfield_cloud_regions import checklist_lines
-        regional = "\n".join(checklist_lines(evidence["regional_checks"],evidence["ticket_balances"]))+"\n"
-    return (f'{label}｜{statuses[evidence["status"]]}（{evidence["attempts"]} 次尝试）\n'
-            f'已做：{actions}\n进度：{evidence["progress"]}\n{experience}{homeline}{regional}剩余体力：{value}\n'
-            f'每日活跃奖励：{rewards[activity["status"]]}（{activity["detail"]}）\n游戏：已核实退出')
-
-
-def route_plan(game, hits, policy):
+def route_plan(game, hits, policy, day=None):
     result = {**policy["games"][ORDER.index(game)], "attempt_limit": policy["max_attempts"],
               "plan": PLAN[game], "close_route": CLOSE[game], "existing_client": hits}
+    if game == "azur":
+        from azur.weapons import preview
+        result.pop("character_experience", None)
+        result["weapon_dungeon"] = preview(day)
     if game in MANUAL_CHECKLIST:
         result["manual_checklist"] = list(MANUAL_CHECKLIST[game])
     return result
@@ -426,7 +415,11 @@ def step(args, root, policy, *, observe=inventories, ready=route_ready, targets=
             return {"status": "report_acknowledged", "game": args.game}, 0
         if args.action in ("preflight", "next", "wait"):
             if pending:
-                return {"status": "report_pending", "game": pending, "report": results[pending]["report"]}, 0
+                entry = results[pending]
+                rendered = entry["report"]
+                if not rendered.startswith(HEADER) and "evidence" in entry:
+                    rendered = report(policy["games"][ORDER.index(pending)]["label"], entry["evidence"])
+                return {"status": "report_pending", "game": pending, "report": rendered}, 0
             remaining = [game for game in ORDER if game not in results]
             if not remaining:
                 return {"status": "batch_complete"}, 0
@@ -449,7 +442,7 @@ def step(args, root, policy, *, observe=inventories, ready=route_ready, targets=
                 except OBSERVATION_ERRORS as exc:
                     waiting[game] = str(exc)
                     continue
-                plans.append(route_plan(game, hits, policy))
+                plans.append(route_plan(game, hits, policy, day))
                 if not can_pair:
                     break
             if not plans:
@@ -480,6 +473,7 @@ def step(args, root, policy, *, observe=inventories, ready=route_ready, targets=
         if review.suffix.lower() != ".json" or not 0 < review.stat().st_size <= 64 * 1024:
             raise ValueError("Report review must be a local JSON file up to 64 KiB")
         evidence = facts(root, read(review), game, day, now, policy["max_attempts"])
+        evidence["exit_verified"] = True
         results[game] = {"reported": False, "evidence": evidence,
                          "report": report(policy["games"][ORDER.index(game)]["label"], evidence)}
         data.pop("selected", None)

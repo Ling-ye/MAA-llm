@@ -10,18 +10,21 @@
       "game": "azur",
       "label": "蓝色星原",
       "transport": "cloudshell",
-      "character_experience": {
+      "weapon_dungeon": {
+        "stage": "weapon-dungeon",
+        "category": "武备获取",
+        "rotation_start": "2026-12-14",
+        "rotation": ["苍雷之卫", "烈炎之佑", "长风之护", "厚岩之盾", "常青之庇",
+                     "湍流之守", "严寒之屏", "日月之捍", "急炽之御", "丘薮之陲"],
         "stamina_operator": ">",
         "stamina_threshold": 200,
-        "stage": "character-experience",
-        "commission": "结晶萃取",
-        "experience_targets": ["角色", "灵子"],
-        "record_mutation_outcome": true,
-        "tier": "highest_unlocked",
+        "tier": 5,
+        "base_cost": 40,
         "combat": "in_game_auto",
         "reward_multiplier": 3,
         "max_claims_per_game_day": 1,
-        "allow_refill": false
+        "allow_refill": false,
+        "record_mutation_outcome": true
       }
     }
   ]

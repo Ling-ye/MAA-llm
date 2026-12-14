@@ -5,6 +5,8 @@ description: 在 Windows 的指定 MuMu 实例中准备、监督和核验官服�
 
 # 明日方舟日常
 
+每次用户要求运行游戏，最终结论都用[五列清单](../../../docs/RUNBOOK.md#游戏任务的最终汇报)。按「说明执行项、执行具体内容、完成项、未完成项、未完成原因」逐项汇报，定时、临时、单项、补跑、失败和中断都适用。
+
 以本文件向上三级的目录为仓库根目录，保留完整仓库。先读 [运行说明](../../../docs/RUNBOOK.md) 与 [恢复说明](../../../docs/RECOVERY.md)。只在当前游戏和阶段已获授权时执行。
 
 默认只走 MuMu；先读 [MuMu 路由与固定清单](../../../docs/MUMU-DAILY.md) 和 [证据命令](../../../docs/MUMU-EVIDENCE.md)。用 `python scripts/mumu_daily.py plan --game arknights` 及 `status` 检查计划、同账号旧账和当前状态。此入口不接管游戏输入，也不会替代受限 MAA 任务的现有门禁。
