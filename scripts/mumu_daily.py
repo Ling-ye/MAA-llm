@@ -31,19 +31,20 @@ ITEMS = {
         "sanity-event-stage": (
             "explicit_stage_and_window_authorized exact_current_open_stage auto_deploy natural_sanity_only prior_sanity_runs_reviewed",
             "same_stage_clear exact_completed_count sanity_delta_verified"),
+        "recruit-ready-hire": ("completed_candidates_only no_expedite_no_cancellation",
+                               "no_completed_candidate_left"),
         "public-recruit": ("operations_v2 high_priority_tags_protected refresh_policy_reviewed expedite_limit_reviewed",
                            "recruitment_slots_verified refresh_and_expedite_delta_verified"),
         **{f"recruit-refill-slot-{slot}": ("same_slot_current_tags_reviewed", "same_slot_timer_and_cost_verified")
            for slot in range(1, 5)},
         "base": ("operations_v2 full_facility_rotation money_trade_drone_only",
                  "rotation_verified collection_verified drone_delta_verified"),
+        "reception": ("no_clue_gift_or_discard all_seven_before_start", "exchange_active_verified"),
         "credit-claim": ("operations_v2 free_credit_collection_only", "credit_collection_verified"),
         "credit": ("operations_v2 recruitment_priority blacklist_respected no_forced_purchase",
                    "credit_delta_verified selected_items_verified"),
         "friend-visit": ("existing_friend_only no_social_changes", "friend_visit_verified"),
         "mail": ("mailbox_free_attachments_only", "mailbox_no_claimable_attachments"),
-        "recruit-ready-hire": ("completed_candidates_only no_expedite_no_cancellation",
-                               "no_completed_candidate_left"),
         "daily-rewards": ("daily_award_only no_originite", "daily_progress_and_claims_verified"),
         "weekly-rewards": ("weekly_award_only no_originite", "weekly_progress_and_claims_verified"),
         "close": ("configured_guest_app_only relevant_maa_worker_only", "guest_package_stopped helper_absent"),
@@ -69,6 +70,8 @@ ITEMS = {
         "dispatch-stored-puzzle": ("stored_puzzle_first_option no_consumables inventory_room_verified",
                                    "stored_puzzle_change_verified stamina_change_verified paid_balance_unchanged"),
         "dispatch-production": ("free_production_only no_other_dispatch_action", "production_rewards_verified"),
+        "targeted-study": ("current_targeted_stage sweep_available natural_stamina_only no_refill",
+                           "targeted_order_complete"),
         "breakthrough-sweep": ("highest_sweepable_tier natural_or_levelup_stamina_only no_refill",
                                "exact_tier_and_sweep_number rewards_and_stamina_delta"),
         "event-material": ("active_reviewed_event highest_reviewed_sweepable_stage existing_special_keys_only no_refill",
@@ -118,6 +121,7 @@ BEFORE_SWEEP = ("dispatch-stored-puzzle", "dispatch-production")
 SKIP = {
     **{f"recruit-refill-slot-{slot}": {"top_senior_hold", "already_running", "no_permit"}
        for slot in range(1, 5)},
+    "reception": {"missing_clues"},
     "sanity-tl9": {"stage_closed", "auto_deploy_unavailable", "no_eligible_resource"},
     "sanity-event-stage": {"stage_closed", "auto_deploy_unavailable", "no_eligible_resource"},
     "event-material": {"event_closed", "no_eligible_resource", "stage_unavailable"},
@@ -143,9 +147,8 @@ def game_day(now):
 def period(item, now):
     if key_format(item):
         return "activities"
-    # GF2's recipe archive shows a 05:00 CN reset for drinks, not the
-    # generic 04:00 game-day boundary used for other items.
-    if item == "tea":
+    # Keep targeted study and drink evidence in the same 05:00 CN cycle.
+    if item in ("tea", "targeted-study"):
         return (now.astimezone(TZ) - dt.timedelta(hours=5)).date().isoformat()
     day = game_day(now)
     if item not in WEEKLY:
@@ -155,6 +158,8 @@ def period(item, now):
 
 
 ARK_REVIEW = {
+    "recruit-ready-hire": "Review all four slots first. Use the reviewed Recruit page. An earlier attempt is not proof that no candidates remain.",
+    "reception": "Check clues 1-7 separately. Record missing numbers or active countdown. Never give away or discard clues.",
     "public-recruit": "Check all four slots before and after. Hire ready candidates, use free refresh only, protect Top Operator, no expedite. Record permit and timer changes.",
     "base": "Review staffing and dorm counts, exhausted operators, pending output and clue capacity separately. Do not repeat a submitted shift.",
     "credit": "Compare both shelves and credit balances. Record pre-existing sold-out items separately.",
@@ -168,6 +173,9 @@ def checklist(game):
              "allowed_skip_reasons": sorted(SKIP.get(item, ())),
              "first_review": list(BEFORE_SWEEP) if item == "breakthrough-sweep" else [],
              **({"optional_explicit_scope": True} if item == "sanity-event-stage" else {}),
+             **({"reset_cn": "05:00", "before_roles": ["primary", "orders", "stage"],
+                 "after_roles": ["primary", "balance", "reward"], "goal": 2, "cost_per_run": 30}
+                if item == "targeted-study" else {}),
              **({"reset_cn": "05:00", "before_roles": ["primary", "confirm"],
                  "after_roles": ["primary", "drink_effect"]} if item == "tea" else {}),
              **({"before_roles": ["primary", "recipe"], "after_roles": ["primary", "meal_effect"],
@@ -281,7 +289,9 @@ def gf2_daily_completion(root, now, *, bind=None):
     day = game_day(now)
     rows, blockers, follow_up, pending = [], [], [], []
     reward_progress = None
-    required = (*GF2_DAILY_REQUIRED, *GF2_WEEKLY_CHECKS)
+    from gf2_cycle import AUTONOMOUS, selected_profile
+    priority = ("targeted-study",) if selected_profile()["profile"] == AUTONOMOUS else ()
+    required = (*priority, *GF2_DAILY_REQUIRED, *GF2_WEEKLY_CHECKS)
     for item in current_items(root, "gf2", now):
         required_item = item in required
         row = {"id": item, "period": period(item, now), "required": required_item,
@@ -324,6 +334,8 @@ def gf2_daily_completion(root, now, *, bind=None):
                             follow_up.append(item)
                     else:
                         all_true(facts, item_checks("gf2", item)[1])
+                        if item == "targeted-study":
+                            need(facts.get("order_progress") == "2/2", "Targeted study order incomplete")
                         if item == "daily-rewards":
                             reward_progress = gf2_reward_result(facts)
         except (Blocked, OSError, ValueError, TypeError, KeyError, AttributeError) as exc:
@@ -463,6 +475,29 @@ def specific_review(item, stage, data, record):
     before = record["before"]["facts"] if record and stage == "verify" else None
     if (slot := slot_number(item)) is not None:
         recruit_refill_review(slot, stage, data, record)
+    if item == "targeted-study":
+        if stage == "reserve":
+            progress = f.get("order_progress")
+            runs = {"0/2": 2, "1/2": 1}.get(progress)
+            xy = f.get("confirm_xy")
+            need(runs and {"orders", "stage"} <= data["screens"].keys()
+                 and isinstance(f.get("stage"), str) and f["stage"].startswith("定向·")
+                 and integer(f.get("runs")) and f["runs"] == runs
+                 and integer(f.get("cost_per_run")) and f["cost_per_run"] == 30
+                 and integer(f.get("quoted_total")) and f["quoted_total"] == 30 * runs
+                 and integer(f.get("stamina"), 30 * runs) and f.get("refill_or_purchase") is False
+                 and isinstance(xy, list) and len(xy) == 2 and all(integer(v) for v in xy),
+                 "Review the remaining targeted study order, stage, exact natural cost and confirmation")
+        else:
+            need(f.get("order_progress") == "2/2", "Targeted study order incomplete")
+            if before:
+                need({"reward", "balance"} <= data["screens"].keys() and f.get("stage") == before["stage"]
+                     and integer(f.get("runs")) and f["runs"] == before["runs"]
+                     and integer(f.get("stamina")) and f.get("refill_or_purchase") is False
+                     and before["stamina"] - f["stamina"] == before["quoted_total"],
+                     "Review the same targeted stage, reward, count and stamina debit")
+    if item == "reception" and stage in ("verify", "observe"):
+        need(integer(f.get("exchange_remaining_seconds"), 1), "active clue exchange timer required")
     if item == "tea":
         tea_period = period(item, stamp(data["at"]))
         need(all(period(item, stamp(shot["captured_at"])) == tea_period for shot in data["screens"].values()),
@@ -640,6 +675,12 @@ def mutate(root, game, item, action, review, reason, now, *, authorize=require_e
             from gf2_cycle import AUTONOMOUS, require_cycle_preparation, selected_profile
             if selected_profile()["profile"] == AUTONOMOUS:
                 require_cycle_preparation(root, now, obs.get("guest_identity"), full=False)
+        if item == "targeted-study":
+            need(obs.get("guest_identity") and all(period(item, stamp(s["captured_at"])) == period(item, now)
+                 for s in obs["screens"].values()), "Need same-period targeted study guest proof")
+            if action == "reserve":
+                from gf2_cycle import require_cycle_preparation
+                require_cycle_preparation(root, now, obs["guest_identity"])
         if action == "reserve":
             if game == "gf2":
                 from mumu_guest import guard_native_overlap, guard_replay
@@ -685,7 +726,7 @@ def mutate(root, game, item, action, review, reason, now, *, authorize=require_e
         elif action == "verify":
             need(previous and previous["status"] == "reserved", "no matching reservation; never create success retroactively")
             start = previous["before"]
-            need(start["binding"] == obs["binding"] and (item == "tea" or key_format(item) or start["day"] == obs["day"]),
+            need(start["binding"] == obs["binding"] and (item in ("tea", "targeted-study") or key_format(item) or start["day"] == obs["day"]),
                  "reservation context changed")
             if start.get("guest_identity"):
                 need(start["guest_identity"] == obs.get("guest_identity"),
@@ -718,6 +759,11 @@ def mutate(root, game, item, action, review, reason, now, *, authorize=require_e
                 allowed = set(SKIP.get(item, ()))
                 need(outcome == "ineligible" and review.get("reason") in allowed, "unapproved skip or unknown state")
                 all_true(facts, "exact_ineligibility_visually_confirmed")
+                if item == "reception":
+                    missing = facts.get("missing_clues")
+                    need(isinstance(missing, list) and missing and
+                         all(type(n) is int and 1 <= n <= 7 for n in missing) and len(set(missing)) == len(missing),
+                         "record distinct missing clue numbers 1-7")
                 if refill_slot is not None:
                     recruit_refill_skip(refill_slot, review["reason"], obs)
                 if item == "cooking" and review["reason"] == "no_eligible_free_recipe":

@@ -94,6 +94,104 @@ class RegionalCloudTests(unittest.TestCase):
                 self.assertEqual(report["status"], "page_reached" if outcomes[-1] else "failed")
                 self.assertFalse(report["daily_task_submitted"])
 
+    def test_regional_audit_includes_each_gift_and_all_depots(self):
+        spec = regions.plan()
+        self.assertEqual(len(spec["groups"]["gifts"]), 7)
+        self.assertEqual(sum(k.startswith("transfer-") for k in spec["commands"]), 5)
+        with TemporaryDirectory() as directory, patch("endfield_cloud_audit.checked_step",
+                side_effect=lambda r,d,s: "recorded_limited" if s=="gift-frontiers_watch" else "verified"):
+            audit = regions.review(Path(directory), "2026-12-14")
+            self.assertFalse(audit["verified_complete"])
+            rows = list(regions.checklist_rows(audit["checks"], {}))
+            self.assertIn("前沿瞭望", rows[-1][3])
+            self.assertIn("6/7", rows[-1][1])
+
+    def test_cloud_monitor_fallback_is_scoped_and_not_a_completion(self):
+        import endfield_cloud_navigation as nav
+        patch = nav.monitoring_patch()
+        self.assertNotIn("TeleportButton", patch)
+        failures = [name+"QuickTeleportSelect" for name in nav.MONITOR_ROUTES[:-1]] + [nav.MONITOR_ANCHOR]
+        trace = [("",1,"Node.Action.Succeeded",{"name":n})
+                 for n in failures + [route+"Failed" for route in nav.MONITOR_ROUTES]]
+        trace.extend(("",1,"Node.PipelineNode.Failed",{"name":n})
+                     for n in failures + ["GoToCloudrestEcoSite","EnvironmentMonitoringLoop"])
+        self.assertTrue(nav.monitoring_stopped_at_map(trace))
+        self.assertFalse(nav.monitoring_stopped_at_map(trace[1:]))
+        self.assertFalse(nav.monitoring_stopped_at_map(trace + [("",1,"Node.Action.Succeeded",{"name":"WaterlampQuickTeleport"})]))
+        for name in failures:
+            target, = [k for k in patch[name]["next"] if k.startswith("DotMonitor")]
+            self.assertEqual(patch[target]["max_hit"],1)
+            self.assertEqual(patch[target]["all_of"][-1]["expected"],["^传送$"])
+
+    def test_partial_monitoring_selects_only_affected_cards(self):
+        import endfield_cloud_navigation as nav
+        chosen = nav.restrict_monitor_cards(["Waterlamp","WitheredBranches"])
+        self.assertEqual(chosen["OutskirtsMonitoringTerminalLoop"]["next"],
+                         ["[JumpBack]WaterlampJob","EnvironmentMonitoringTerminalFinish"])
+        self.assertNotIn("BambooWaterChimes",str(chosen))
+        with self.assertRaises(ValueError):
+            nav.restrict_monitor_cards(["Unknown"])
+        self.assertEqual(nav.monitoring_patch()["DotMonitorWaterlamp"]["all_of"][2]["roi"], [975,45,150,38])
+
+    def test_elastic_debit_requires_itemized_prices(self):
+        from endfield_mxu_basic import check_elastic_purchase
+        item = dict(quantity=3, balance_before=40, balance_after=10,
+                    purchases=[dict(item="sample", quantity=3, unit_price=10)])
+        check_elastic_purchase(item)
+        for diff in (dict(quantity=2),dict(balance_after=11),dict(purchases=[])):
+            with self.assertRaises(ValueError):
+                check_elastic_purchase(dict(item,**diff))
+
+    def test_cloud_region_switch_only_shrinks_the_recognized_target(self):
+        patch, = regions.region_switch_patch().values()
+        self.assertEqual(set(patch), {"target_offset"})
+        dx,dy,dw,dh = patch["target_offset"]
+        self.assertTrue(20 < dx < dx+30+dw <= 30)
+        self.assertTrue(20 < dy < dy+30+dh <= 30)
+
+    def test_held_order_never_releases_depots_or_any_submitted_control(self):
+        from supervised_evidence import save, sha
+        import os
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            state = root/"state"
+            state.mkdir()
+            day, node = "2030-01-01", "OriginiumSciencePark"
+            journal = state/"reservation.json"
+            before, after = root/"a.png", root/"b.png"
+            for p in (before,after):
+                Image.new("RGB",(1280,720)).save(p)
+            def image(path):
+                return {"path":str(path), "sha256":sha(path.read_bytes())}
+            record = {"status":"manual_pack_reserved","transport":"cloud","events":[{"action":"reserve"}],
+                      "latest":{"order_state":"ready_to_pack","evidence":image(before)}}
+            save(journal,record)
+            os.utime(journal,(10,10))
+            def held(step):
+                return regions.pack_held_before_input(root,day,node,journal,record,step)
+            self.assertFalse(held("elastic-buy"))
+            save(state/f"endfield-cloud-held-{day}-{node}.json", dict(status="approval_denied_before_launch",
+                 game_day=day,node=node,after=image(after),same_unsubmitted_pack_reviewed=True,
+                 journal_sha256=sha(journal.read_bytes())))
+            with patch("endfield_valley_transfer.check_frame",return_value=record["latest"]), patch("endfield_valley_transfer.ready"):
+                self.assertTrue(held("elastic-buy"))
+                self.assertFalse(held("transfer-"+node))
+                self.assertFalse(held("transfer-TestArea"))
+                self.assertFalse(held("credit-claim"))
+                (state/f"endfield-cloud-depot-{day}-{node}-manual_pack_reserved.json").touch()
+                self.assertFalse(held("elastic-sell"))
+
+    def test_failed_monitor_is_not_completed_by_unbound_review(self):
+        from endfield_cloud_audit import verified_monitor_review
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            ledger = root/"maps.attempt.json"
+            ledger.write_text("{}")
+            self.assertFalse(verified_monitor_review(root,"2030-01-01",ledger,{"status":"failed"}))
+            ledger.with_suffix(".supervised.json").write_text("{}")
+            with self.assertRaises(ValueError):
+                verified_monitor_review(root,"2030-01-01",ledger,{"status":"failed"})
+
     def test_wrong_page_and_unreadable_cap_do_not_pass(self):
         with self.assertRaises(ValueError):
             regions.read_tickets("valleyiv", lambda *_:None)

@@ -85,6 +85,118 @@ RELEVANT = {"Tasker.Task.Starting", "Tasker.Task.Failed", "Tasker.Task.Succeeded
             "Node.Action.Starting", "Node.Action.Succeeded", "Node.Action.Failed", "Node.PipelineNode.Failed"}
 
 
+MONITOR_ROUTES = ("ObservantSableChestedFowlbeast", "Waterlamp", "XiraniteNexus",
+                  "BambooWaterChimes", "WitheredBranches", "CloudrestEcoSite")
+MONITOR_ANCHOR = "__ScenePrivateMapWulingMarkerStoneEnterWorldWulingMarkerStoneRestrictedArea"
+
+
+def monitoring_patch():
+    """The cloud latency icon can cover the right edge of the white button template."""
+    def confirm(next_nodes):
+        return {"recognition":"And", "all_of":[
+            "__TeleportMapAny",
+            {"recognition":"OCR", "roi":[20, 7, 245, 41], "expected":["武陵"]},
+            {"recognition":"OCR", "roi":[975, 45, 150, 38], "expected":["^协议传送点$"]},
+            {"recognition":"OCR", "roi":[1154, 646, 61, 30], "expected":["^传送$"]}],
+            "box_index":3, "action":"Click", "max_hit":1, "post_delay":600,
+            "pre_wait_freezes":{"time":150,"target":[1040,638,170,48]}, "next":next_nodes}
+    result = {}
+    for route in MONITOR_ROUTES:
+        native = route + "QuickTeleport"
+        fallback = "DotMonitor" + route
+        result[native+"Select"] = {"next":[native, fallback]}
+        result[fallback] = confirm([native+"Done","[JumpBack]SceneWaitLoadingExit"])
+    result[MONITOR_ANCHOR] = {"next":["[JumpBack]__ScenePrivateMapTeleportChoose",
+        "[JumpBack]__ScenePrivateMapMarkerPanelClose", "__ScenePrivateMapTeleportConfirm",
+        "__ScenePrivateMapTeleportAnchorLocked", "DotMonitorRestricted", "__ScenePrivateMapTeleportSuccess"]}
+    result["DotMonitorRestricted"] = confirm(["[JumpBack]SceneWaitLoadingExit",
+        "[JumpBack]__ScenePrivateMapTeleportTutorialConfirm", "[JumpBack]__ScenePrivateMapTeleportTutorialNext",
+        "__ScenePrivateMapTeleportSuccess"])
+    result["__ScenePrivateMapAnyEnterMapOverview"] = {"next":[
+        "__ScenePrivateMapDijiangEnterMapOverview","__ScenePrivateMapOtherAreaEnterMapOverview",
+        "DotMonitorAreaOverview"]}
+    result["DotMonitorAreaOverview"] = {
+        "recognition":"And", "all_of":["__TeleportMapAny",
+            {"recognition":"OCR","roi":[20,7,245,41],"expected":["武陵"]},
+            {"recognition":"OCR","roi":[1035,632,140,52],"expected":["^地区总览$"]}],
+        "box_index":2, "action":"Click", "max_hit":1, "post_wait_freezes":400,
+        "next":["__ScenePrivateMapAnyEnterMapOverviewSuccess"]}
+    return result
+
+
+def maps_file(original):
+    return original.with_name(original.name.replace(".attempt.json", ".maps.attempt.json"))
+
+
+def pending_map_cards(root, original, day, commit):
+    """Only confirmed failures before reaching the photography step."""
+    marker = validate(root, original, day, commit, step=MONITORING)
+    if not monitoring_stopped_at_map(marker["trace"]):
+        raise ValueError("Unproven previous monitoring failure")
+    prior = retry_file(original)
+    run = artifacts(root, prior, day, commit, MONITORING)
+    row = json.loads(prior.read_text("utf8"))
+    if row.get("recovery") != {"monitor_original_sha256":digest(original),
+                               "trace_sha256":digest(proof_file(original))}:
+        raise ValueError("Original route review changed")
+    nodes = run/"regional-nodes.jsonl"
+    names = [json.loads(line)["node"] for line in nodes.read_text("utf8").splitlines()]
+    before, after = [(run/name).stat().st_mtime for name in ("before.png","after.png")]
+    pending = []
+    for route in MONITOR_ROUTES:
+        if names.count(route+"Failed") != 1 or names.count(route+"Job") != 1:
+            continue
+        if route+"TakePhoto" in names or any(route in name and "Photo" in name for name in names):
+            continue
+        node = route+"QuickTeleportSelect"
+        if route == "BambooWaterChimes" and names.count(route+"QuickTeleportDone") == 1:
+            # Navigation failed at the approach, before the camera was opened.
+            node = "GoToBambooWaterChimesMove"
+        elif any(name in names for name in ("DotMonitor"+route,route+"QuickTeleport",route+"QuickTeleportDone")):
+            continue
+        elif route == "CloudrestEcoSite" and node not in names:
+            if "DotMonitorRestricted" in names:
+                continue
+            node = "__ScenePrivateMapAnyEnterMapOverview"
+        elif names.count(node) != 1:
+            continue
+        errors = [p for p in (root/"cache/endfield-cloud/debug/on_error").glob("*_"+node+".png")
+                  if before <= p.stat().st_mtime <= after]
+        if len(errors) == 1:
+            pending.append(route)
+    if not pending:
+        raise ValueError("No terminal per-card map timeouts")
+    return {"maps_original":digest(prior), "nodes_sha256":digest(nodes), "routes":pending}
+
+
+def restrict_monitor_cards(routes):
+    if not routes or not set(routes) <= set(MONITOR_ROUTES):
+        raise ValueError("Unknown monitoring route")
+    return {label+"MonitoringTerminalLoop": {
+        "next":["[JumpBack]"+route+"Job" for route in choices if route in routes]
+                + ["EnvironmentMonitoringTerminalFinish"]}
+        for label, choices in (("Outskirts",MONITOR_ROUTES[:3]), ("MarkerStone",MONITOR_ROUTES[3:]))}
+
+
+def monitoring_stopped_at_map(trace):
+    # All six route failures must precede recording. A partial success cannot be replayed.
+    actions = [d.get("name","") for _,_,event,d in trace if event == "Node.Action.Succeeded"]
+    failed = [d.get("name") for _,_,event,d in trace if event == "Node.PipelineNode.Failed"]
+    expected = [r+"QuickTeleportSelect" for r in MONITOR_ROUTES[:-1]] + [MONITOR_ANCHOR]
+    if failed != expected + ["GoToCloudrestEcoSite", "EnvironmentMonitoringLoop"]:
+        return False
+    if any(actions.count(k) != 1 for k in expected + [r+"Failed" for r in MONITOR_ROUTES]):
+        return False
+    allowed = {"", "OutskirtsMonitoringTerminal","OutskirtsMonitoringTerminalLoop",
+               "MarkerStoneMonitoringTerminal","MarkerStoneMonitoringTerminalLoop","__ScenePrivateNextTrue"}
+    for name in MONITOR_ROUTES:
+        allowed.update([name+"Job",name+"Execute",name+"Failed","GoTo"+name+"Mission","Track"+name,
+                        name+"TrackOrGoTo",name+"InQuickTeleportMap",name+"QuickTeleportSelect"])
+    allowed.add("GoToCloudrestEcoSite")
+    return all(name in allowed or name.startswith(("SceneEnter", "__ScenePrivate", "__SceneImage",
+               "SceneAnyEnterWorld", "SceneMapZoomOut", "EnvironmentMonitoring")) for name in actions)
+
+
 def teleport_patch():
     def ocr(roi, text):
         return {"recognition": "OCR", "roi": roi, "expected": [text]}

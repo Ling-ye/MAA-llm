@@ -100,4 +100,4 @@ PC 端先用 [终末地生命周期脚本](../../../docs/ENDFIELD-PC-LIFECYCLE.m
 
 ## 两区地区日常独立验收
 
-使用 `endfield_cloud.py regional-plan`、`regional-tickets` 和 `regional-audit`；详见 [CloudWeb 地区日常](../../../docs/SOURCE-CLOUD.md#两区地区日常的固定入口)。分别核对四号谷地、武陵的调度券余额和上限、两区尾款和五仓、两区远程回收，以及郊外/界石两处监测。不能因日活 100 或客户端已退出而省略。仓储以订单监督账本预约、由固定 MaaEnd 节点提交已核对的装箱或白色快速转交，再逐单验收；不调用带接取/运送回退的整条送货脚本。
+使用 `endfield_cloud.py regional-plan`、`regional-tickets` 和 `regional-audit`；详见 [CloudWeb 地区日常](../../../docs/SOURCE-CLOUD.md#两区地区日常的固定入口)。分别核对四号谷地、武陵的调度券余额和上限、两区尾款和五仓、两区远程回收、弹性卖出与买入、七种谷地礼物，以及城郊和首墩两处监测。核对单项原回执和提交状态，按源码运行说明处理已明确的监测导航失败。不能因日活 100 或客户端已退出而省略。仓储以订单监督账本预约、由固定 MaaEnd 节点提交已核对的装箱或白色快速转交，再逐单验收；不调用带接取/运送回退的整条送货脚本。

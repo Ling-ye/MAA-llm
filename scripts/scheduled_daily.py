@@ -24,9 +24,20 @@ PLAN = {
     "azur": "python scripts/azur_workflow.py plan",
 }
 MANUAL_CHECKLIST = {
-    "gf2": ("按 docs/MUMU-DAILY.md 每日补办三项检查免费箱、浇水单项和开放期的 KF-1-5 勋章，分别记录领取终态与实际扣券。",),
+    "arknights": (
+        "公招聘用先核四槽。只从已复核的公招页用 --stage recruit --page-probe 交接。已失败时按 docs/MUMU-DAILY.md 复核导航日志，禁止盲重跑。",
+        "公招补槽单列四槽计时和许可变化。只用免费刷新，不加急、不动计时和六星槽。",
+        "基建核对换班、收取、订单和无人机。已提交的只复核，新增待办另列。",
+        "会客室单查 1–7 号，缺号列明，齐全才开交流并验收倒计时，不送不丢。",
+        "信用领取和信用购物分别核对已领取状态、余额变化和新增售罄商品。已提交不重复购物。"),
+    "gf2": ("先核免费饮品和餐品。优先定向精研 2 次，每次 30 点。按每日订单只补缺次，见 2/2 再开自主循环。标准同调消耗全部放在后面，禁补体。",
+            "确认循环结束并核对奖励后复读体力。够一场时用已授权的最高可自律突破关消耗余量，不补体，不重放已提交的批次。",
+            "收尾记录每日目标完成数和总数。体力非零时记录下一场最低消耗和报价证据。活跃领满不能代替逐项核对。",
+            "按 docs/MUMU-DAILY.md 每日补办三项检查免费箱、浇水单项和开放期的 KF-1-5 勋章，分别记录领取终态与实际扣券。",),
     "endfield": ("登录后用 workflow.py step --game endfield --step regional-tickets --mode execute --home-evidence <当前帧> 核对四号谷地与武陵余额、上限和溢出。",
-                 "通过 MaaEnd 分别核查两区尾款、五仓转交、两区回收、两处监测；最后执行 regional-audit。"),
+                 "先按地区留存尾款凭证。五仓逐单走原监督账本，按预约、报价和白色快速转交分别验收，不重装已有报价。",
+                 "分别核对两区弹性卖出 AutoSell 和弹性买入 AutoStockpile 的价格、数量、余额差。谷地礼物逐种核折扣、库存、余额与到账，仅精确 -80% 可买，其他折扣只记录未购。",
+                 "两区回收和两处环境监测单独验收。监测每处核三张卡。单项终止后继续检查独立项目，最后执行 regional-audit。"),
     "azur": ("开场调用 azur_workflow.py daily --stage weapon-dungeon。蓝原无窗口且预检通过时加 --start，锁屏或断开时仍须核验原会话和实时画面。严格 >200，只打当天武备获取目标，确认选中第五级后自动战斗，手动三倍仅领一次。单列奇波因子突变。",
              "每天执行 home-shop，从栗栗花小铺首行扫到末页，按现有家园币买尽所有可购种子；逐项报告包数、到账粒数、总价及未购原因。",
              "独立核对三处家园收获和两条产线。补跑用 daily --stage home-workshop --stage home-shop --finish-activity；报告灵角摆饰当日排产数量、缺口及日周活跃五档。",
@@ -303,6 +314,31 @@ def facts(root, record, game, day, timestamp, max_attempts):
         stable["checklist"] = record["checklist"]
         if status == "complete" and any(row[3] for row in items):
             stable["status"] = "partial"
+    if game == "gf2":
+        orders = record.get("daily_orders")
+        gaps = []
+        if orders is None:
+            gaps.append("每日目标数未核实")
+        else:
+            done, total = orders["completed"], orders["total"]
+            if type(done) is not int or type(total) is not int or not 0 <= done <= total or total < 1:
+                raise ValueError("Invalid GF2 daily order counts")
+            stable["daily_orders"] = {"completed": done, "total": total, "evidence": proof(orders["evidence"])}
+            if done < total:
+                gaps.append(f"每日目标 {done}/{total}")
+        if stamina_value:
+            cost = stamina.get("next_cost")
+            if cost is None:
+                gaps.append("剩余体力能否再开一场未核实")
+            elif type(cost) is not int or cost <= 0:
+                raise ValueError("Invalid GF2 next stage cost")
+            else:
+                stable_stamina.update(next_cost=cost, cost_evidence=proof(stamina["cost_evidence"]))
+                if stamina_value >= cost:
+                    gaps.append(f"体力仍够自律，剩余 {stamina_value}，单次 {cost}")
+        if gaps and stable["status"] == "complete":
+            stable["status"] = "partial"
+            stable["progress"] = "、".join(gaps) + "。" + progress
     if game == "azur":
         from azur.weapons import STAGE, LEGACY, checklist, legacy_spent
         ledger = root / "state" / "azur" / f"daily-{day}.json"

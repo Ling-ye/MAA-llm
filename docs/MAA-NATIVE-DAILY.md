@@ -26,7 +26,7 @@
 
 ## 明日方舟的实际入口
 
-- 收到已授权的执行请求后，在正常首页使用 `ark_operations_v2.py --stage recruit|mall|final-awards --execute --native-home`（每次只选一个阶段）。`--native-home` 只匹配已固定的 MAA 首页模板，在实际动作预留前完成，模板失败不发送日常动作。
+- 收到已授权的执行请求后，公招优先从已核四槽页使用 `ark_operations_v2.py --stage recruit --execute --page-probe <probe JSON>`，遇到首页误入设置按[导航复核](MUMU-DAILY.md#主题首页误入界面配置时)处理。信用和领奖可以在正常首页使用 `ark_operations_v2.py --stage mall|final-awards --execute --native-home`（每次只选一个阶段）。`--native-home` 只匹配已固定的 MAA 首页模板，在实际动作预留前完成，模板失败不发送日常动作。
 - **基建从总览进入。** 部分主题下 MAA 把主页入口匹配成界面设置，`Infrast-Entry` 随后失败、贸易站尚未运行。先在专用 MuMu ADB 中打开基建主地图，画面必须可见「进驻总览」入口与「建造模式 OFF」，不点进入进驻名单或建造模式。运行 `python scripts/mumu_guest.py probe --game arknights`，目视复核这张截图后，60 秒内执行 `python scripts/ark_operations_v2.py --stage infrast --execute --infrast-overview-probe <probe JSON>`（选返回的 `probe` 路径，不是 PNG）。脚本重新对同一设备、前台进程和总览控件取证，交给原生 MAA 做后续识别和执行；不使用首页模板启动本阶段。历史失败或未知账本保留，不重跑。
 - 新基建原生任务同时禁用线索交流和自动赠送分支。固定版 MaaCore 在满仓且启用交流时，可能不顾关闭自动赠送而快速传递重复线索。会客室另行在明确不送不丢的路径核对；缺线索报告实际缺项。
 - 基建实机取证的图像解码使用 Pillow；预览、历史回执和其余无图像依赖的 MAA 入口不需要安装它。

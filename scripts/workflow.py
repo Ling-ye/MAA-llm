@@ -17,6 +17,7 @@ GF_NATIVE_PHASES = ("mail", "dispatch", "dispatch-production", "daily-rewards", 
 GF_NATIVE = {f"native-{phase}":{"id":f"native-{phase}","adapter":"gf2-native","phase":phase}
              for phase in GF_NATIVE_PHASES}
 GF_PROFILE_STEPS = {step["id"]:step for step in (
+    {"id":"targeted-study","adapter":"gf2-ledger"},
     {"id":"autonomous-cycle","adapter":"gf2-cycle","phase":"cycle"},
     {"id":"dorm-recreation-rewards","adapter":"gf2-cycle","phase":"dorm"},
 )}
@@ -423,7 +424,8 @@ def main(argv=None):
                 result["dorm_reward"] = "dorm-recreation-rewards"
                 if choice["profile"] == AUTONOMOUS:
                     result["cycle_core"] = "autonomous-cycle"
-                    result["steps"] = [s for s in result["steps"] if s["id"] != "breakthrough-sweep"]
+                    remainder = [s for s in result["steps"] if s["id"] == "breakthrough-sweep"]
+                    result["steps"] = [s for s in result["steps"] if s["id"] not in {"breakthrough-sweep","targeted-study"}]
                     # Build the same order even with a user's older local workflow JSON.
                     steps = result["steps"]
                     preparation = {s["id"]:s for s in steps if s["id"] in {"tea","cooking"}}
@@ -433,9 +435,10 @@ def main(argv=None):
                     insert = steps.index(tea)
                     steps.remove(tea)
                     steps.remove(meal)
-                    cycle_step = GF_PROFILE_STEPS["autonomous-cycle"]
-                    steps[insert:insert] = [tea, meal, {**cycle_step,
-                        "command":step_command("gf2",cycle_step,a,"preview")}]
+                    priority = [GF_PROFILE_STEPS[name] for name in ("targeted-study", "autonomous-cycle")]
+                    steps[insert:insert] = [tea, meal, *[
+                        {**entry, "command":step_command("gf2",entry,a,"preview")} for entry in priority],
+                        *remainder]
                     result["cycle_core_requires_verified_settings"] = True
                 result["native_alternatives"] = [{**s,"command":step_command("gf2",s,a,"preview")}
                                                   for s in GF_NATIVE.values()]

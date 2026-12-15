@@ -505,6 +505,10 @@ def gesture(root, guest, action, receipt, xy, *, reviewed, navigation, item, aut
             if before.get("guest_identity"):
                 need(before["guest_identity"] == expected["identity"],
                      "guest identity changed since item reservation")
+            if item == "targeted-study":
+                need(action == "tap" and list(xy) == before["facts"]["confirm_xy"] and
+                     before["guest_proof"]["sha256"] == sha(contained(root, receipt).read_bytes()),
+                     "Use the exact reserved targeted study confirmation once")
             if key_format(item):
                 activity_end = stamp(before["facts"]["window_end"])
                 need((material_batch or (action == "tap" and list(xy) == before["facts"]["entry_tap_xy"])) and

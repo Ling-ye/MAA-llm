@@ -28,15 +28,15 @@ description: 在 Windows 的指定 MuMu 实例中准备、监督和核验官服�
 2. 配置缺失时按 [README](../../../README.md) 初始化。用 scripts/maa_source.py 的 arknights 固定提交构建 MaaCore 和 Python 绑定。默认预览，执行需显式 --execute；不覆盖原安装。
 3. 准备启动用 python scripts/prepare_game.py --game arknights，获授权后加 --execute。核对官方服、MuMu 实例和 loopback ADB serial；检查真实进程、登录与当前画面。
 4. TL-9 已关闭。没有用户新增的精确关卡授权、适配和当前可代理证据时跳过战斗，不运行曾指定 TL-9 的基础战斗命令，不耗理智；非战斗阶段独立核验。不自动换关。
-5. 分阶段预览和执行；公招、信用、领奖用首页证据。基建从专用 MuMu 切到可见「进驻总览」入口、建造模式 OFF 的基建主地图，运行 `python scripts/mumu_guest.py probe --game arknights`。目视复核后 60 秒内运行 `python scripts/ark_operations_v2.py --stage infrast --execute --infrast-overview-probe <probe JSON>`，不是以首页 PNG 执行。不要重跑当日已经提交且未核实的基建。确认邮件、日常、周常无可领取档后，为 final-awards 使用 `--record-final-review --summary <执行摘要> --daily-evidence <日常 PNG> --weekly-evidence <周常 PNG> --mail-evidence <邮箱 PNG>`。有未核实的页时不记完成。
+5. 分阶段预览和执行；公招优先核对四槽后用 `--page-probe`，信用可核对信用交易所后直接进入，领奖用首页证据。基建从专用 MuMu 切到可见「进驻总览」入口、建造模式 OFF 的基建主地图，运行 `python scripts/mumu_guest.py probe --game arknights`。目视复核后 60 秒内运行 `python scripts/ark_operations_v2.py --stage infrast --execute --infrast-overview-probe <probe JSON>`，不是以首页 PNG 执行。不要重跑当日已经提交且未核实的基建。确认邮件、日常、周常无可领取档后，为 final-awards 使用 `--record-final-review --summary <执行摘要> --daily-evidence <日常 PNG> --weekly-evidence <周常 PNG> --mail-evidence <邮箱 PNG>`。有未核实的页时不记完成。
 6. 按任务/配置/版本、taskid+uuid 完整回调、SHA 和 worker 状态核验。无并行公招操作时执行下方四槽必做公招，再核验实际奖励页与资源；PNG 格式或回调完成不等于视觉验收。
 7. 全部要求通过后用 scripts/finish-game.ps1 预览并关闭精确对应游戏/MAA，验证进程消失。仅在另有授权且无其他游戏/下载时处理模拟器。
 
 ## 资源范围
 
 - 禁止源石、付费货币、理智药、抽卡和额外循环。
-- v2 加急阶段的旧保护配置不变：高级资深、资深、支援机械，`force_refresh=false`。补槽阶段按下方规则处理 3、4、5 星，不再刷新或加急。
-- times=4 是新招募上限，不是四张加急许可硬上限。v6.22.0 忽略 expedite_times；无外部并发招募时最多原有四槽加新四次。实际消耗需从资源差值确认。
+- 当前 v2 禁用加急。先核完四槽，普通 3/4/5 星 9 小时，缺四星保底时仅用免费联络，保护高级资深槽。
+- times=4 是新招募上限。核对四槽剩余时间、招聘许可及免费联络差值，不用按钮回调推算人数。
 - Normal 全设施换班收菜；无人机只加速 Money 贸易站；不补货、不加工/训练/更换助手。新基建计划关闭两种原生线索交流和赠送开关；会客室另走不送不丢的核对，凑齐 7 种后启动。已在交流则不重开，缺线索记录缺项；以实机「交流中」或倒计时验收。
 - 信用优先招聘许可，排除碳、家具、加急许可，不越过黑名单强制购买。
 
@@ -63,6 +63,6 @@ description: 在 Windows 的指定 MuMu 实例中准备、监督和核验官服�
 
 ## MAA 原生识别与回执（优先于重复逐张读图）
 
-- 固定入口：ark_operations_v2.py --stage recruit / infrast / mall / final-awards；基建用总览 probe，其他阶段实际执行优先 --execute --native-home。它仅在已启动的专用 MuMu ADB 上让固定 v6.22.0 的 Home 模板停止节点确认首页，未正向识别时不提交任何日常；不是登录器。手动 --home-reviewed --home-evidence 仍仅用于确实查明为什么原生模板失效的情况。
+- 固定入口：ark_operations_v2.py --stage recruit / infrast / mall / final-awards；基建用总览 probe，公招从复核后的四槽页用 --execute --page-probe，首页误入设置时按 [导航复核](../../../docs/MUMU-DAILY.md#主题首页误入界面配置时) 处理。已有基建、信用提交只复核，单列会客室线索编号或交流倒计时。其余首页入口用 --execute --native-home。它仅在已启动的专用 MuMu ADB 上让固定 v6.22.0 的 Home 模板停止节点确认首页，未正向识别时不提交任何日常；不是登录器。手动 --home-reviewed --home-evidence 仍仅用于确实查明为什么原生模板失效的情况。
 - ark_operations_v2.py --native-report --stage <阶段> 只读同日已绑定回执，不访问游戏。直接读公招 OCR 保底/保护事件、基建设施与无人机/订单事件、信用购物及领奖的原生节点；回调次数不能换算道具数量，不能凭一次 Hire 按钮事件或泛用 Stop 判断四槽均完成。邮箱仅在 MailWithoutAward 原生模板正匹配时确认首页信箱无附件提示；若没有正节点，及日/周各档未给出独立终态的情况下，保留相应边界和监督复核，不把 MAA 返回成功当作已经领完。
 - 战斗仍由 MAA Fight 自动导航、战斗和统计；必须沿用已经明确授权的活动关卡/时间窗，代理资格和自然理智未证实时不得用另一关或补体。公开招募保留既有 3–5 星、6 星保护；基建和信用购物继续使用既有参数和预算，不因切换证据链扩大范围。

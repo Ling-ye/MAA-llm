@@ -82,6 +82,21 @@ def interactive_window(hwnd):
     if u.GetForegroundWindow() != hwnd or not u.GetCursorPos(ctypes.byref(point)):
         raise RuntimeError("The original interactive game window is not in the foreground")
 
+def check_elastic_purchase(item):
+    purchases = item.get("purchases", [])
+    if not isinstance(purchases, list):
+        raise ValueError("Supply an itemized purchase list")
+    units = spent = 0
+    for row in purchases:
+        if not isinstance(row, dict) or not row.get("item") or any(
+                type(row.get(k)) is not int or row[k] <= 0 for k in ("unit_price", "quantity")):
+            raise ValueError("Review each elastic purchase price and quantity")
+        units += row["quantity"]
+        spent += row["quantity"] * row["unit_price"]
+    if units != item["quantity"] or item["balance_before"] - item["balance_after"] != spent:
+        raise ValueError("Elastic quantity or regional ticket debit does not reconcile")
+
+
 def check_native_review(root, phase, proof, today, *, fresh=True):
     from endfield_extra_audit import png
     if (proof.get("phase"),proof.get("game_day"),proof.get("visually_reviewed")) != (phase,today,True):
@@ -100,7 +115,8 @@ def check_native_review(root, phase, proof, today, *, fresh=True):
     if phase == "environment-monitoring":
         for role in roles:
             cards=facts.get(role)
-            if not isinstance(cards,list) or not cards or not all(
+            if not isinstance(cards,list) or len(cards) != 3 or len({card.get("name") for card in cards
+                    if isinstance(card,dict) and isinstance(card.get("name"),str)}) != 3 or not all(
                     isinstance(c,dict) and c.get("name") and c.get("outcome") in ("newly_recorded","already_recorded")
                     for c in cards):
                 raise ValueError("Review every displayed monitoring card at both terminals")
@@ -113,6 +129,8 @@ def check_native_review(root, phase, proof, today, *, fresh=True):
                     any(type(item.get(k)) is not int or item[k]<0 for k in ("balance_before","balance_after","quantity")) or
                     ((item["quantity"]>0) != (item["outcome"]=="traded"))):
                 raise ValueError("Review both regional balances, quantities and outcomes")
+            if phase == "elastic-buy" and proof.get("controller") == "CloudWeb":
+                check_elastic_purchase(item)
     elif not all(facts.get(k) for k in ("morale","reception","manufacturing","growth")):
         raise ValueError("Review each base facility, including any capacity-limited outcome")
 

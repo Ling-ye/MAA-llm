@@ -49,6 +49,25 @@ class ScheduledDailyTests(unittest.TestCase):
         (self.root / "report.json").write_text(json.dumps(data), encoding="utf-8")
         return data
 
+    def test_gf2_activity_rewards_do_not_prove_stamina_or_orders_complete(self):
+        def checked(remaining, cost, done):
+            stamina = dict(remaining=remaining, unit="AP", evidence="proof.json",
+                           next_cost=cost, cost_evidence="proof.json")
+            orders = dict(completed=done, total=13, evidence="proof.json")
+            return batch.facts(self.root, self.review("gf2", stamina=stamina, daily_orders=orders),
+                               "gf2", DAY, NOW, 3)
+        self.assertEqual(checked(0, None, 13)["status"], "complete")
+        self.assertEqual(checked(19, 20, 13)["status"], "complete")
+        self.assertEqual(checked(20, 20, 13)["status"], "partial")
+        self.assertEqual(checked(227, None, 13)["status"], "partial")
+        self.assertEqual(checked(0, None, 10)["status"], "partial")
+        self.assertEqual(batch.facts(self.root, self.review("gf2"), "gf2", DAY, NOW, 3)["status"], "partial")
+        for invalid in (True, -1, 0):
+            with self.assertRaises(ValueError):
+                checked(1, invalid, 13)
+        with self.assertRaises(ValueError):
+            checked(0, None, 14)
+
     def test_ad_hoc_table_escapes_cells_and_does_not_imply_exit(self):
         from game_report import review_rows, table
         item = {"item": "临时任务", "detail": "查 A|B\n奖励", "completed": "领取一档",
@@ -86,10 +105,13 @@ class ScheduledDailyTests(unittest.TestCase):
                 self.assertIn("regional-tickets", ready["manual_checklist"][0])
             elif game == "gf2":
                 checklist = " ".join(ready["manual_checklist"])
-                for item in ("免费箱", "浇水单项", "KF-1-5"):
+                for item in ("免费箱", "浇水单项", "KF-1-5", "自主循环", "定向精研 2 次", "体力", "每日目标"):
                     self.assertIn(item, checklist)
             else:
-                self.assertNotIn("manual_checklist", ready)
+                self.assertEqual(game, "arknights")
+                checklist = " ".join(ready["manual_checklist"])
+                for item in ("公招聘用", "--page-probe", "公招补槽", "基建", "会客室", "信用领取", "信用购物"):
+                    self.assertIn(item, checklist)
             self.review(game)
             blocked = self.step("record", game, "report.json", True,
                                 observed=[{"game": game}])

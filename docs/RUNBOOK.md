@@ -45,13 +45,13 @@
 python scripts/runner.py
 python scripts/runner.py --execute --stage-reviewed --stage-evidence scripts/evidence/<已核验TL-9页面>.png
 python scripts/ark_operations_v2.py
-python scripts/ark_operations_v2.py --stage recruit --execute --home-reviewed --home-evidence scripts/evidence/<五分钟内主页>.png
+python scripts/ark_operations_v2.py --stage recruit --execute --page-probe <刚核验的四槽页探针JSON>
 ~~~
 
-启动模拟器需要另外添加 --launch-emulator。runner 仅做基础任务、TL-9、允许的好友访问和奖励；公招加急/换班/信用购物使用 v2；独立监督补槽是公招必做环节，不要求整轮加急已完成；无并行公招操作时，按方舟 Skill 核对当前空槽后即可执行。禁止把旧 operations、accelerated、补打战斗拼成另一次日常。
+启动模拟器需要另外添加 --launch-emulator。runner 仅做基础任务、TL-9、允许的好友访问和奖励；公招、换班、信用购物使用 v2。逐槽核对是公招必做环节，禁止加急；无并行公招操作时，按方舟 Skill 核对当前空槽后即可执行。禁止把旧 operations、accelerated、补打战斗拼成另一次日常。
 
 v2 固定顺序：Recruit → Infrast(mode=0 全设施集合) → Mall → Award。整批入口只预览；实机分阶段执行，基建在 [已核对的基建总览](MAA-NATIVE-DAILY.md#明日方舟的实际入口) 用 `--infrast-overview-probe` 交给 MAA，不再从主题首页启动。
-v2 加急阶段至多 4 次新招募、3/4 星九小时、标签刷新和加急开启；保护高级资深、资深和支援机械，force_refresh=false。v6.22.0 的 expedite_times 不能作为硬上限：在无外部并发招募的前提下，原有最多 4 槽加最多 4 次新招募，最多 8 次成功加急；实际消耗由资源前后值确认。
+公招先核四槽及待聘标签。普通招募至多补 4 槽，3/4/5 星九小时，只用免费联络，跳过高级资深槽，不加急。首页误入设置按[导航复核](MUMU-DAILY.md#主题首页误入界面配置时)处理。执行后以四槽倒计时和许可差额验收。
 
 无人机只用于 Money 贸易站，不补货、不加工/训练/换助手。新原生基建执行都关闭自动交流与赠送；另行在不送不丢的路径凑齐 7 种才启动交流，缺线索单列，已在交流不重开。信用购物优先招聘许可，排除碳、家具、加急许可，不启用满信用强制购物。奖励任务不抽卡、不采矿、不领取源石相关奖励。
 

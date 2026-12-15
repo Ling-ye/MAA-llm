@@ -68,7 +68,8 @@ def profile(name):
         return {"profile": name, "name": "非自主循环自动化", "core": "现有逐项日常", "supplements": supplements}
     if name == AUTONOMOUS:
         return {"profile": name, "name": "自主循环自动化", "core": "自主循环：完成已核准的游戏内任务",
-                "supplements": supplements, "before_start": list(CYCLE_PREPARATION), "on_unknown": "不重发、不再走旧体力流程"}
+                "supplements": [*supplements, "结算后核对每日目标和自然体力，已确认有余量才用游戏内自律，不补体"],
+                "before_start": [*CYCLE_PREPARATION, "targeted-study"], "on_unknown": "不重发、不再走旧体力流程"}
     raise ValueError("Unknown GF2 profile")
 
 
@@ -257,6 +258,19 @@ def require_cycle_preparation(root, now, ident, *, read=None, full=True):
         approved.append(at)
 
 
+def require_targeted_study(root, now, ident):
+    from mumu_daily import load_record
+    from supervised_evidence import need, stamp
+    row = load_record(root, "gf2", "targeted-study", now) or {}
+    view = row.get("after" if row.get("status") == "verified" else "observation", {})
+    facts = view.get("facts", {})
+    need(row.get("status") in ("verified", "observed_already_done") and ident
+         and view.get("guest_identity") == ident and facts.get("order_progress") == "2/2"
+         and facts.get("targeted_order_complete") is True
+         and stamp(view["at"]) <= now and cycle_game_day(stamp(view["at"])) == cycle_game_day(now),
+         "Verify today's targeted study 2/2 on this guest before starting the cycle")
+
+
 def cancel_prestart(root, ident, check, tasker, observe, old_observe, utcnow, day, save):
     """Cancel exactly the untouched drink/meal warning; keep the original receipt and evidence."""
     from mumu_guest import checked_png
@@ -343,6 +357,7 @@ def run_scope(root, phase, ident, check, tasker, observe, utcnow, day, save):
                 "game_action_performed":False}
     if phase == "cycle":
         require_cycle_preparation(root, utcnow(), ident)
+        require_targeted_study(root, utcnow(), ident)
     before = observe(phase)
     if before["state"] != "ready":
         return {"status":"observed_only","facts":before,"game_action_performed":False}

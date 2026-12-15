@@ -41,7 +41,10 @@ def match_regional_navigation(actual, reference):
 
 
 def groups():
-    return json.loads((PROJECT / "config.example/endfield-regional.json").read_text("utf8"))
+    from endfield_extras import policy
+    spec = json.loads((PROJECT / "config.example/endfield-regional.json").read_text("utf8"))
+    spec["gifts"] = ["gift-" + key for key in policy()["gifts"]]
+    return spec
 
 
 def plan():
@@ -51,6 +54,9 @@ def plan():
         if step.startswith("transfer-"):
             commands[step] = {"native":"regional-depot-submit","supervised":"order journal: reserve, pack, quote, reserve transfer, verify",
                               "verification":"published order and deposit; never pending tail payment"}
+        elif step.startswith(("tail-", "gift-")):
+            commands[step] = {"native":"run", "verify":"verify", "no_action":"observe",
+                              "requires_review":True}
         elif step.startswith("recycle-"):
             commands[step] = {"native":"regional-recycle", "verify":"regional-recycle-verify"}
         else:
@@ -84,10 +90,17 @@ def review(root, day):
         if key in tickets:
             group['ticket-balance'] = tickets[key]['status']
         checks[key] = group
-    accepted = {"verified", "verified_on_previous_route"}
+    accepted = {"verified", "verified_on_previous_route", "verified_supervised"}
     return {"checks": checks, "tickets": tickets, "verified_complete": bool(checks) and all(
         value in accepted for group in checks.values() for value in group.values())}
 
+
+
+def region_switch_patch():
+    # CloudShell's edge widget can expand over the left of the 30px switch.
+    # Keep template recognition and click its lower-right interior.
+    return {"__ScenePrivateMenuRegionalDevelopmentAnyEnterMenuRegionalDevelopmentRegionChange":
+            {"target_offset": [23,23,-26,-26]}}
 
 
 def inspection_overrides(page):
@@ -270,18 +283,21 @@ def reconcile_recycle(root, src, step, result_image):
 
 
 def checklist_rows(checks, tickets):
-    names = {"valleyiv":"四号谷地","wuling":"武陵","monitoring":"环境监测"}
+    from endfield_extras import policy
+    names = {"valleyiv":"四号谷地","wuling":"武陵","monitoring":"环境监测","gifts":"谷地打折礼物"}
     labels = {"elastic-sell":"卖出","elastic-buy":"购入","tail":"尾款","transfer":"仓储节点",
-              "recycle":"远程回收","environment-monitoring":"郊外与界石","ticket-balance":"调度券"}
-    good = {"verified","verified_on_previous_route"}
+              "recycle":"远程回收","environment-monitoring":"城郊与首墩","ticket-balance":"调度券"}
+    good = {"verified","verified_on_previous_route","verified_supervised"}
     depots = {"OriginiumSciencePark": "源石研究园", "OriginLodespring": "矿脉源区",
-              "PowerPlateau": "供能高地", "WulingCity": "武陵城", "TestArea": "试验区"}
+              "PowerPlateau": "供能高地", "WulingCity": "武陵城", "TestArea": "试验园区"}
     for region, rows in checks.items():
         done, missing, reasons = [], [], []
         warehouse = [status for step, status in rows.items() if step.startswith("transfer-")]
         for step, status in rows.items():
             family, _, key = step.partition("-")
             name = depots.get(key, key) if family == "transfer" else labels.get(step, labels.get(family, step))
+            if family == "gift":
+                name = policy()["gifts"][key][0]
             if status in good:
                 done.append(f"{name} {tickets[region]}" if step == "ticket-balance" and region in tickets else name)
             else:
@@ -289,7 +305,9 @@ def checklist_rows(checks, tickets):
                 why = {"missing": "缺少回执", "recorded_limited": "受限", "invalid": "回执无效"}.get(status, "未通过验收")
                 if why not in reasons:
                     reasons.append(why)
-        detail = "地区日常" if warehouse else "郊外与界石"
+        detail = "地区日常" if warehouse else "城郊与首墩"
+        if region == "gifts":
+            detail = f"逐种核对折扣、库存与可购数量，已验收 {len(done)}/{len(rows)}"
         if warehouse:
             detail += f"，仓储已验收 {sum(s in good for s in warehouse)}/{len(warehouse)}"
         yield names[region], detail, "、".join(done), "、".join(missing), "、".join(reasons)
@@ -367,7 +385,7 @@ def submit_depot(root, src, node, frame):
     from endfield_mxu_basic import match_review
     from endfield_extra_audit import sha
     from endfield_valley_transfer import day, now, path, read_record, check_frame, ready
-    from supervised_evidence import verify_record_evidence
+    from supervised_evidence import contained, verify_record_evidence
     from maa_source import PINS, catalog
     from runner import atomic_json
     moment = now()
@@ -378,11 +396,15 @@ def submit_depot(root, src, node, frame):
         raise ValueError("Review and reserve the exact CloudWeb order and the intended phase first")
     review = check_frame(root,record["latest"],node,moment,fresh=True,transport="cloud")
     ready(review)
-    if sha(frame) != review["evidence"]["sha256"] or frame.resolve() != Path(review["evidence"]["path"]).resolve():
+    frame = contained(root, frame)
+    if sha(frame) != review["evidence"]["sha256"] or frame != contained(root, review["evidence"]["path"]):
         raise ValueError("Use the exact reserved image")
     # Ignore only this phase's already verified reservation, never another open order.
     if [item for item in prior_attempts(root,day(moment),"transfer-"+node) if item != journal]:
         raise ValueError("An unrelated game input is not settled")
+    from endfield_cloud_audit import checked_step
+    if checked_step(root,day(moment),"tail-"+review["region"]) != "verified":
+        raise ValueError("Missing verified regional tail review")
     stage = record["status"]
     entry, override = DEPOT_SUBMIT[stage]
     attempt = root/"state"/f"endfield-cloud-depot-{day(moment)}-{node}-{stage}.json"
@@ -406,7 +428,8 @@ def submit_depot(root, src, node, frame):
         request = {"controller":"CloudWeb","game_day":day(moment),"commit":PINS["endfield"][2],
                    "node":node,"reservation_sha256":sha(journal),"entry":start,"override":p}
         atomic_json(run/"request.json",request)
-        receipt = {**request,"status":"submitting","run":str(run),"before_sha256":sha(before)}
+        receipt = {**request,"status":"submitting","run":str(run),"before_sha256":sha(before),
+                   "request_sha256":sha(run/"request.json")}
         with attempt.open("x",encoding="utf8") as stream:
             json.dump(receipt,stream,ensure_ascii=False)
         job = None
@@ -430,13 +453,55 @@ def submit_depot(root, src, node, frame):
     return receipt
 
 
+def pack_held_before_input(root, day, node, journal, record, step):
+    """A reviewed external rejection holds the original depot, not a separate shop."""
+    from endfield_valley_transfer import check_frame, now, ready
+    from supervised_evidence import contained, seal, sha, verify_record_evidence
+    from endfield_extras import policy
+    if step not in {"elastic-sell", "elastic-buy", *("gift-"+key for key in policy()["gifts"])}:
+        return False
+    if (record.get("transport") != "cloud" or record.get("status") != "manual_pack_reserved"
+            or [event["action"] for event in record["events"]] != ["reserve"]
+            or record["latest"].get("order_state") != "ready_to_pack"
+            or any((root/"state").glob(f"endfield-cloud-depot-{day}-{node}-*"))):
+        return False
+    marker = root/"state"/f"endfield-cloud-held-{day}-{node}.json"
+    if not marker.is_file():
+        return False
+    audit = json.loads(marker.read_text("utf8"))
+    if (seal(audit) != audit or audit.get("status") != "approval_denied_before_launch"
+            or audit.get("journal_sha256") != sha(journal.read_bytes())
+            or audit.get("node") != node or audit.get("game_day") != day
+            or audit.get("same_unsubmitted_pack_reviewed") is not True):
+        return False
+    review = check_frame(root,record["latest"],node,now(),transport="cloud")
+    ready(review)
+    verify_record_evidence(root,audit)
+    before = contained(root,review["evidence"]["path"])
+    after = contained(root,audit["after"]["path"])
+    if after.stat().st_mtime <= journal.stat().st_mtime or before == after:
+        return False
+    from PIL import Image, ImageChops, ImageStat
+    with Image.open(before) as a, Image.open(after) as b:
+        if a.size != (1280,720) or b.size != a.size:
+            return False
+        # The moving fill gauge is not the numeric capacity. Compare the actual
+        # stock grid, selected amount, capacity and unsubmitted control separately.
+        for area in ((34,104,414,600),(1044,55,1277,159),(178,612,291,647),(1030,607,1280,688)):
+            diff = ImageChops.difference(a.crop(area).convert("RGB"), b.crop(area).convert("RGB"))
+            if max(ImageStat.Stat(diff).mean) > 3:
+                return False
+    return True
+
+
 def independent_monitor_failure(root, day, candidate, step):
     """A terminal pinned camera-route failure can't be replayed as a transaction."""
     from endfield_extra_audit import sha, within
     from maa_source import PINS
-    if (step not in {"elastic-sell","elastic-buy","recycle-valleyiv","recycle-wuling",
-                     "tail-valleyiv","tail-wuling"}
-            or candidate.name != f"endfield-cloud-{day}-environment-monitoring.attempt.json"):
+    import endfield_cloud_navigation as nav
+    original = root/"state"/f"endfield-cloud-{day}-environment-monitoring.attempt.json"
+    if (candidate.name not in {p.name for p in (original,nav.retry_file(original),nav.maps_file(original))}
+            or step == nav.MONITORING or not any(step in group for group in groups().values())):
         return False
     try:
         row = json.loads(candidate.read_text("utf8"))

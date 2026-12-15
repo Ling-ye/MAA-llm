@@ -25,6 +25,8 @@
 - screens 是角色→证据对象，必须含 primary，可另加 log、reward、deployment 等。各对象含 path（运行脚本目录内 evidence/ 的真实 PNG）、sha256、captured_at（带时区 ISO8601）。画面须五分钟内、可解码且 16:9；强制核验后置帧在预约之后、哈希不同。禁止用相同图片冒充两个证据角色。哈希只验证字节，不验证像素或语义。
 - facts 放 plan 列出的精确布尔字段和所需实测值。预约须 current_exact_item_eligible；已完成观察须 prior_completion_visually_confirmed；不适用观察须 exact_ineligibility_visually_confirmed。保留所有前后值和相关截图，别编造未知费用、人力或奖励。关闭不是“各项均完成”。
 
+明日方舟会客室单列 `reception`。缺线索时用 `observe` 的 `ineligible` 和 `reason: missing_clues`，在 `facts.missing_clues` 记录缺少的编号，如 `[5]`。交流中用对应的观察或验收证据记录 `exchange_remaining_seconds`，必须是正整数。会客室进驻、库存满、赠送按钮均不能证明已开启交流。
+
 明日方舟收尾：`recruit-ready-hire` 检查四槽不剩已完成待聘候选人，不能用补招计时抵扣；`mail` 单独检查没有可领取附件；`daily-rewards` 和 `weekly-rewards` 各提供对应标签页的最新画面，分别核对可领档已清、已领档及锁定档。周常是每次收尾核对，不是每周只检查一次；锁定档如实报告，不计已领。开始领前核对现有账本，只有明确还有可领才预约，已领完可用观察；MAA 文本回调不是任何页面的现场验收。
 
 少前 2 补充字段：

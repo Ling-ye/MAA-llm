@@ -41,6 +41,40 @@ def validate_currency(proof, evidence_sha256, *, batch=None):
         raise ValueError("Natural sanity must be below the reviewed single reward cost")
 
 
+def verified_monitor_review(root, day, file, report):
+    from endfield_mxu_basic import check_native_review
+    from supervised_evidence import seal, stamp
+    sidecar = file.with_suffix(".supervised.json")
+    if report["status"] != "failed" or not sidecar.exists():
+        return False
+    review = json.loads(sidecar.read_text("utf8"))
+    if (review != seal(review) or review.get("native_attempt_sha256") != sha(file)
+            or review.get("native_status") != "failed" or review.get("status") != "supervised_review"
+            or review.get("controller") != "CloudWeb" or review.get("supervised_cards") != ["水竹铃","栖云生态点"]):
+        raise ValueError("Missing independent monitoring evidence or original failure")
+    run = within(report["run"],root/"runs")
+    for key,name in (("request_sha256","request.json"),("before_sha256","before.png"),("after_sha256","after.png")):
+        if sha(run/name) != report.get(key):
+            raise ValueError("Monitoring run changed")
+    reviewed = stamp(review["reviewed_at"])
+    from runner import game_day
+    shots = review["screens"]
+    if (game_day(reviewed) != day or set(shots) != {"outskirts","marker_stone","water_photo",
+            "water_reward","eco_photo","eco_reward"} or len({s["sha256"] for s in shots.values()}) != 6):
+        raise ValueError("Need two terminal images and two distinct photo and reward pairs")
+    check_native_review(root, "environment-monitoring", review, day, fresh=False)
+    times = {k: Path(s["path"]).stat().st_mtime for k,s in shots.items()}
+    if not all(0 <= reviewed.timestamp()-times[k] <= 300 for k in ("outskirts","marker_stone")):
+        raise ValueError("Terminal screenshots were stale at review")
+    for prefix in ("water","eco"):
+        if not ((run/"after.png").stat().st_mtime < times[prefix+"_photo"] < times[prefix+"_reward"]
+                < min(times["outskirts"],times["marker_stone"])):
+            raise ValueError("Photo follow-up evidence out of order")
+    if not set(review["supervised_cards"]) <= {c["name"] for c in review["facts"]["marker_stone"]}:
+        raise ValueError("Missing supervised terminal cards")
+    return True
+
+
 def checked_step(root, day, step, *, include_post_fight=True, receipt=None):
     if step.startswith("transfer-"):
         import endfield_valley_transfer as valley
@@ -65,8 +99,21 @@ def checked_step(root, day, step, *, include_post_fight=True, receipt=None):
     if (report["step"], report["game_day"], report["controller"]) != (step, day, "CloudWeb"):
         raise ValueError("Receipt scope mismatch")
     status = report["status"]
+    if step == "environment-monitoring" and file != attempt_file(root, day, step):
+        import endfield_cloud_navigation as nav
+        original = attempt_file(root,day,step)
+        marker = nav.validate(root,original,day,PINS["endfield"][2],step=step)
+        if file == nav.maps_file(original):
+            if report.get("recovery") != nav.pending_map_cards(root, original, day, PINS["endfield"][2]):
+                raise ValueError("Monitoring card selection changed")
+            if verified_monitor_review(root,day,file,report):
+                return "verified_supervised"
+        elif (file != nav.retry_file(original) or not nav.monitoring_stopped_at_map(marker["trace"])
+                or report.get("recovery") != {"monitor_original_sha256":sha(original),
+                    "trace_sha256":sha(nav.proof_file(original))}):
+            raise ValueError("Monitoring recovery receipt does not match the prior map failure")
     if status not in ("visually_verified", "observed"):
-        if status == "failed" and step in {"inventory", "environment-monitoring"} and navigation_reconciled(root, day, step):
+        if status == "failed" and file == attempt_file(root,day,step) and step in {"inventory", "environment-monitoring"} and navigation_reconciled(root, day, step):
             return {"inventory": "inventory_sync_failed_before_combat",
                     "environment-monitoring": "partial_water_chimes_unrecorded"}[step]
         return status
@@ -112,6 +159,9 @@ def checked_step(root, day, step, *, include_post_fight=True, receipt=None):
         if outcome not in OUTCOMES[extra["phase"]] or ((outcome in NO_ACTION) != (status == "observed")):
             raise ValueError("Invalid phase outcome")
         verify_record_evidence(root, extra)
+        if extra["phase"] == "gifts" and outcome == "purchased":
+            from endfield_extras import verify_mxu_effect
+            verify_mxu_effect(extra, outcome, extra["result_review"], proof)
         if outcome in CREDIT_LIMITED or (extra["phase"] == "gifts" and outcome == "purchased"
                 and extra["review"]["stock"] > extra["review"]["quantity"]):
             return "recorded_limited"
@@ -169,6 +219,6 @@ def audit(root, day):
             state = "invalid: " + str(exc)
         checks[step] = state
     complete = (regional["verified_complete"] and bool(checks) and
-                all(value == "verified" for value in checks.values()))
+                all(value in {"verified","verified_supervised"} for value in checks.values()))
     return {"game_day": day, "transport": "cloud", "verified_complete": complete,
             "status": "verified_complete" if complete else "partial", "checks": checks, "regional": regional}

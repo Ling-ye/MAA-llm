@@ -128,6 +128,21 @@ class ExtraTests(unittest.TestCase):
     def test_review_wrong_resolution(self):
         self.png.write_bytes(b"\x89PNG\r\n\x1a\n"+b"\0"*8+struct.pack("!II",1920,1080))
         with self.assertRaises(ValueError):e.evidence(self.png,root=self.root)
+    def test_confirm_one_reviewed_cloud_gift_guarded_by_dialog(self):
+        p=self.plan()
+        v=self.review(p,screen="purchase_dialog",exact_product_dialog_reviewed=True)
+        _,entry,patch=e.cloud_extra_request("gift-breeze_of_kjersch",v)
+        self.assertEqual(patch[entry]["next"],["AutoStockStapleQuantityControlConfirmBuy"])
+        control=patch[patch[entry]["next"][0]]
+        self.assertEqual(control["max_hit"],1)
+        self.assertEqual(control["next"],["DotGiftReceipt"])
+        self.assertIn("^1000000$",str(control))
+        self.assertIn("^60000$",str(patch["DotGiftTotal"]))
+        self.assertIn("AutoStockStapleGoodsBreezeOfKjersch",str(control))
+        for changes in (dict(discount="-70%"),dict(quantity=5),dict(exact_product_dialog_reviewed=False)):
+            with self.assertRaises(ValueError):
+                e.cloud_extra_request("gift-breeze_of_kjersch",dict(v,**changes))
+
     def test_gift_limits_and_currency(self):
         p=self.plan()
         for kw in [{"quantity":11},{"unit_price":0},{"currency":"paid"},{"discount":"0%"},{"quantity":True},

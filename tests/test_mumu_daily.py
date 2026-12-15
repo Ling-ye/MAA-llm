@@ -590,6 +590,43 @@ class MuMuDailyTests(unittest.TestCase):
         self.call("breakthrough-sweep", "reserve", self.review("breakthrough-sweep", seconds=3), seconds=3)
         self.assertIsNone(m.load_record(self.root,"gf2","dispatch-collect",self.now))
 
+    def test_targeted_study_same_guest_proof_is_not_replayed(self):
+        from gf2_cycle import require_targeted_study
+        item = "targeted-study"
+        guest = {"pid": 8}
+        raw = self.review(item, order_progress="2/2")
+        raw["observation"] = "already_done"
+        with self.assertRaises(m.Blocked):
+            self.call(item, "observe", raw)
+        with patch.object(m, "frame", return_value=dict(guest_identity=guest, at=self.now.isoformat(),
+                screens=raw["screens"], facts=raw["facts"], binding=self.binding, day=m.game_day(self.now))):
+            self.call(item, "observe", raw)
+            with self.assertRaises(m.Blocked):
+                self.call(item, "observe", raw)
+        require_targeted_study(self.root, self.now, guest)
+        next_day = self.now.replace(hour=21)
+        with self.assertRaises(m.Blocked):
+            require_targeted_study(self.root, next_day, guest)
+        self.assertEqual(m.period(item, next_day-dt.timedelta(seconds=1)), m.period(item, self.now))
+
+    def test_targeted_study_only_missing_runs_and_exact_cost(self):
+        item = "targeted-study"
+        for n in (1, 2):
+            facts = dict(order_progress=f"{2-n}/2", stage="定向·测试VII", runs=n, cost_per_run=30,
+                         quoted_total=30*n, stamina=60, refill_or_purchase=False, confirm_xy=[1,2])
+            data = dict(facts=facts, screens={"orders":{}, "stage":{}})
+            m.specific_review(item, "reserve", data, None)
+            for bad in (dict(order_progress="2/2"), dict(runs=3-n), dict(runs=True), dict(quoted_total=0),
+                        dict(cost_per_run=29), dict(stamina=29), dict(refill_or_purchase=True)):
+                with self.assertRaises(m.Blocked):
+                    m.specific_review(item, "reserve", dict(data, facts={**facts, **bad}), None)
+            result = dict(facts=dict(facts, order_progress="2/2", stamina=60-30*n),
+                          screens={"balance":{}, "reward":{}})
+            m.specific_review(item, "verify", result, {"before":data})
+            result["facts"]["stamina"] += 1
+            with self.assertRaises(m.Blocked):
+                m.specific_review(item, "verify", result, {"before":data})
+
     def test_weekly_free_only_exact_box_and_actual_reset(self):
         item = "weekly-free-box"
         fields = dict(location=["商城","品质甄选","臻品礼包","主题精选"], product="周周乐补给箱",

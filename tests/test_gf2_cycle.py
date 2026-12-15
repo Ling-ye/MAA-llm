@@ -29,6 +29,33 @@ class CycleTests(unittest.TestCase):
             self.assertIn("班组补给领取", items)
             self.assertIn("调度收益领取", items)
 
+    def test_targeted_order_precedes_cycle_and_remainder(self):
+        with patch("builtins.print") as output:
+            self.assertEqual(workflow.main(["plan", "--game", "gf2", "--gf2-profile", "autonomous"]), 0)
+        plan = json.loads(output.call_args.args[0])
+        order = [s["id"] for s in plan["steps"]]
+        i = order.index("tea")
+        self.assertEqual(order[i:i+5], ["tea", "cooking", "targeted-study", "autonomous-cycle", "breakthrough-sweep"])
+        self.assertEqual(plan["daily_profile"]["before_start"], order[i:i+3])
+
+    def test_targeted_order_gate_requires_same_guest_and_day(self):
+        from supervised_evidence import Blocked
+        now = dt.datetime(2026, 12, 15, 9, tzinfo=dt.timezone.utc)
+        guest = {"pid": 1}
+        view = dict(at=now.isoformat(), guest_identity=guest,
+                    facts=dict(order_progress="2/2", targeted_order_complete=True))
+        with patch("mumu_daily.load_record") as load:
+            for status, field in (("verified", "after"), ("observed_already_done", "observation")):
+                load.return_value = {"status": status, field: view}
+                cycle.require_targeted_study(None, now, guest)
+            for invalid in (None, {"status":"unknown"}, {"status":"reserved"},
+                            {"status":"verified", "after":dict(view, guest_identity={"pid":2})},
+                            {"status":"verified", "after":dict(view, at=(now-dt.timedelta(days=1)).isoformat())},
+                            {"status":"verified", "after":dict(view, facts=dict(order_progress="1/2"))}):
+                load.return_value = invalid
+                with self.assertRaises(Blocked):
+                    cycle.require_targeted_study(None, now, guest)
+
     def test_start_needs_page_and_button_no_modal(self):
         self.assertEqual(self.detect("cycle", cycle.START)["state"], "unknown")
         self.assertEqual(self.detect("cycle", *cycle.WRITE_ANCHORS["cycle"])["state"], "ready")

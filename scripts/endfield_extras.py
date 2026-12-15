@@ -664,6 +664,25 @@ def cloud_extra_request(step, review):
     overrides = {}
     for part in parts:
         overrides.update(part)
+    if phase == "gifts" and review.get("screen") == "purchase_dialog" and not review.get("outcome"):
+        if (review.get("exact_product_dialog_reviewed") is not True or gift_discount(review["discount"]) != 80
+                or not review.get("quantity") or review["quantity"] != gift_quantity(review, policy()["limits"])):
+            raise ValueError("Review an exact -80% Valley gift and all affordable stock")
+        # Start with recognition, never execute a confirmation as an unguarded entry action.
+        confirm = "AutoStockStapleQuantityControlConfirmBuy"
+        def ocr(roi, expected):
+            return {"recognition":"OCR","roi":roi,"expected":["^"+expected+"$"]}
+        checks = overrides[confirm]["recognition"]["param"]
+        checks["all_of"].extend(["AutoStockStapleQuantityControl",
+            ocr([1031,228,66,39], r"[-−－]80[%％]"),
+            ocr([972,227,57,38], str(review["unit_price"])),
+            ocr([1084,9,116,39], str(review["balance"])),
+            ocr([460,227,73,39], r"库存\s*"+str(review["stock"])),
+            ocr([970,562,93,45],"确认购买")])
+        entry = "DotReviewedGiftDialog"
+        overrides[entry] = {"next":[confirm],"timeout":4500,"on_error":[]}
+        overrides[confirm]["on_error"] = []
+        return plan,entry,overrides
     if (phase == "credit-buy" and unit in {"Protoprism","TCreds"} and not review.get("outcome")
             and review.get("screen") != "shelf"):
         raise ValueError("Discounted CloudWeb offer requires a reviewed exact shelf card")

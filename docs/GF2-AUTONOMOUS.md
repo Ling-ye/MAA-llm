@@ -14,16 +14,27 @@
 上游有「循环助手」与活动层的「逸趣导算」管线；前者的通用「确认」和最多三次
 点击「开始循环」不直接复用，后者也不把未找到领取按钮当作已领。
 
-先处理调度库存、原队复派、免费茶餐，再看自主循环；确认循环选项、选关与资源
+先处理调度库存、原队复派、免费茶餐，再优先完成定向精研 2 次，最后看自主循环；确认循环选项、选关与资源
 规则，不改原有付费限制、不自动补体。邮件、免费商店、调度周档、逸趣事件、
 活动物资等不由循环结束状态替代。末尾对当前订单分别检查活跃档和可领的任务，
 按原 MuMu 回执门槛收尾。
+
+## 定向精研先于消耗全部
+
+每日先看委托中的定向精研进度。0/2 用 60 点，1/2 只用 30 点。通过游戏内自律按原定选项一次提交缺额，保留长期配置。2/2 只观察，切勿再刷。预约或结果未决先核对原记录。报价改变、自然体力不足或补充提示出现时，不买体力，不先开消耗全部的循环，继续其他免费项。
+
+使用 `workflow.py step --game gf2 --step targeted-study` 的监督步骤。按[证据说明](MUMU-EVIDENCE.md)提供同日同一专用 guest 的完整 `probe_proof`。以北京时间 05:00 的循环日为准。
+
+- `--mode reserve --review <文件>` 的主图是自律确认页。附上 `orders`、`stage` 两张截图。填写 `order_progress`、以“定向·”开头的当前 `stage`、`runs`、`cost_per_run=30`、`quoted_total`、`stamina`、`refill_or_purchase=false` 和当场审核的 `confirm_xy`。页面须已开放自律。核对标签、类别及配件效果，不自动换关。
+- `--mode execute --probe-proof <同一探针> --xy X Y` 只点预约的确认位置一次。结果不明不重试。
+- `--mode verify --review <文件>` 提供 2/2 订单主图、`reward` 与 `balance`，同一关名、次数、结算体力、未补体。核对实际扣量。原已完成的项目用 `--mode observe` 和 `already_done`。两种终态都要求 `order_progress="2/2"` 和 `targeted_order_complete=true`。
+- 核对自主循环设置时避免重复包含定向精研。通过 2/2 检查后，执行原队列。结算后按[余量检查](MUMU-DAILY.md#自主循环和体力收尾)处理。此步骤没有自动选关或调整队列的输入后端。
 
 ## 入口与验收
 
 ```text
 python scripts/workflow.py plan --game gf2 --gf2-profile autonomous
-# 先通过 tea、cooking 监督步骤依次验证饮品和餐品的实际加成
+# 先核实 tea、cooking 的当期加成，再用 targeted-study 验收定向精研 2/2
 python scripts/workflow.py step --game gf2 --step autonomous-cycle --mode execute --reviewed-settings
 python scripts/workflow.py step --game gf2 --step dorm-recreation-rewards --mode execute
 ```

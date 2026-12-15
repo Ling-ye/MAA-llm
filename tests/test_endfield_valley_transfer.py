@@ -165,6 +165,24 @@ class ValleyTransferTests(unittest.TestCase):
         p.write_text(json.dumps({'game_day':v.day(self.time)}))
         with self.assertRaises(v.e.Blocked):self.act('reserve',self.frame())
 
+    def test_old_recycle_arrays_require_a_previous_dated_summary(self):
+        folder = self.root/"runs/endfield-extra-recycle-20000101"
+        folder.mkdir(parents=True)
+        summary = folder/"summary.json"
+        (folder/"node-evidence.json").write_text('["ResourceRecycleStationStart"]')
+        (folder/"full-node-evidence.json").write_text('[{"name":"ResourceRecycleStationStart"}]')
+        with self.assertRaises(v.e.Blocked):
+            v.legacy_guard(self.root,self.node,self.time)
+        summary.write_text('{"game_day":"2000-01-01"}')
+        v.legacy_guard(self.root,self.node,self.time)
+        summary.write_text(json.dumps({"game_day":v.day(self.time)}))
+        with self.assertRaises(v.e.Blocked):
+            v.legacy_guard(self.root,self.node,self.time)
+        summary.write_text('{"game_day":"2000-01-01"}')
+        (folder/"unidentified.json").write_text("[]")
+        with self.assertRaises(v.e.Blocked):
+            v.legacy_guard(self.root,self.node,self.time)
+
     def test_nodes_have_independent_daily_attempts(self):
         for node in v.NODES:
             self.node=node;self.act('observe',self.frame('posted_waiting',node=node))

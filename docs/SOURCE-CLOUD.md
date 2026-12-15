@@ -189,12 +189,23 @@ if (-not $chrome) { throw '未找到 Chrome。请将 $chrome 指向实际安装�
 2. `python scripts/workflow.py step --game endfield --step regional-tickets --mode execute --home-evidence <当前帧>` 用原生导航和 OCR 分别抄取四号谷地、武陵的余额与界面上限。每读到一个区就保存当天的证据。中断后用当前帧重入同一命令，它校验原图和哈希，只补缺失或无效的区；当天两区已验收就直接返回。带「万」的余额仅作溢出检查，不能当交易报价或据此消费。
 3. `inspect --page depot-valley` / `depot-wuling` 打开仓储页后，用 `inspect --page tail-list` 只进入「我转交的委托」。先通过 `tail-*` 检查/领取尾款；若共用跨区列表，实际币种以奖励弹窗为准，不能按入口归属或重复领取。随后逐五仓复查。按 `transfer-*` 订单账本预约，经确认的装箱采纳或白色快速转交可用 `regional-depot-submit --step transfer-<节点> --home-evidence <预约帧> --execute` 调固定 MaaEnd 节点，一次只发送一个已预约的控制；分别以报价/库存差额、已发单页面验收。材料选择和实际订单仍需监督。禁用整条自动运送回退；等待接单或派送不是尾款到账，提交未知不重放。
 4. `inspect --page recycle-valley` / `recycle-wuling` 只打开采集提示，不领取。用 `regional-recycle --step recycle-valleyiv` / `recycle-wuling` 让 MaaEnd 读取任务提示、收取一次并重开该区作验收。新运行保存回收识别与奖励画面；同区收完后再次打开提示页可用 `regional-recycle-verify --step recycle-<地区> --home-evidence <收完后的采集提示PNG> --execute` 核对原任务和前后提示；未显示的资源数量不写。不存在可处理项只记观察；无法识别或待确认不能记已领。
-5. `run --step environment-monitoring` 调原生监测；`inspect --page monitor-overview` 只看总览。郊外、界石两处逐卡验收；部分收录不算通过。
-6. `python scripts/endfield_cloud.py regional-audit` 展示两区回执、余额、仓储、回收及监测，缺项退出码 2。综合审计包含这份地区报告，不用日活、进程退出或 MaaEnd 回调冒充验收。
+5. `run --step environment-monitoring` 调原生监测。分别检查 `inspect --page outskirts`（城郊）和 `inspect --page marker-stone`（首墩），每处三张不同的卡都要显示已收录。补做前先核原始失败日志及当前卡片，已完成的绝不重放。
+   - 仅六条路线都确认停在传送前、原任务已终结且原始导航复核通过时，才能在上述监测命令上加 `--resume-monitoring`。保留原失败，另存一次恢复回执。
+   - 若恢复仍有已明确的地图或抵达拍摄点前的失败，逐卡检查原失败图和最新终端。只对已证明未拍摄、未领奖的剩余项使用一次 `--finish-monitor-maps`。未决、拍照后失败或缺失证据时不要重试。其他地区步骤可独立核验。
+6. 先核对两区 `elastic-sell`，再检查 `elastic-buy`。卖出继续用原价格档，买入继续按 AutoStockpile 阈值，禁上传。购买结果加 `controller=CloudWeb`，每区记录 `purchases`，逐笔填写 `item`、`unit_price` 和 `quantity`，合计须匹配本区调度券扣减。没有成交时实核零数量和余额不变。
+7. 四号谷地七种礼物逐种复核折扣、实际库存、单价与余额。按当前授权和执行限制处理。原价、售罄和余额不足走真实观察，其他受限折扣不能伪报原价。仓储委托、弹性交易及礼物不能相互抵扣。
+8. `python scripts/endfield_cloud.py regional-audit` 展示两区回执、余额、仓储、回收、弹性交易、七种谷地礼物及监测，缺项退出码 2。综合审计包含这份地区报告，不用日活、进程退出或 MaaEnd 回调冒充验收。
 
 上述 inspect/run 的实操参数沿用本页的 `--home-evidence`、按阶段需要的 `--review`、`--execute`。遇到不确定的已提交操作保留原账本，只检查、不重放。
 
-验收范围：已实机核对两区调度券余额、尾款及回收。五仓新装箱与转交、环境监测仍未完整验收。若水竹铃或枯枝显示已选中快速传送点但确认步骤超时，先检查确认画面及识别日志；栖云生态点起点校验失败需单独检查，不将局部通过记为整项完成。
+#### 补做和验收边界
+
+- 已实测两区弹性买入、未达条件不卖、逐种谷地折扣礼物和两处监测。礼物弹窗模式使用 `screen=purchase_dialog` 和 `exact_product_dialog_reviewed=true`，先选数量再审核。仅当物品、折扣、数量、余额、库存和总额均匹配时，才进入一次确认。逐件核对到账、售罄及扣款。
+- 云端悬浮图标可能遮挡地区切换键。先移开指针、确认菜单可读，再从识别框右下角切换。传送识别只在监测任务内核对武陵地图、协议传送点标题和传送文字。
+- 水竹铃在清波寨的石头窝内。自动路线卡在岩壁时，实景确认后沿带火把的石阶从洞口进入。栖云生态点需沿水边栈道绕行，穿过石阶到达池边。不得盲放旧坐标。只有对应拍摄目标打勾才拍摄，随后检查任务完成、奖励和两个终端的六张已收录卡片。
+- 单独保存监督复核，绑定原始失败、补拍图、奖励图、两终端截图及审核时间。地区审计以 `verified_supervised` 区分现场补拍与原生完成。原始失败不改写，端到端自动寻路仍未完整验证。
+- 五仓实机只验证到材料身份、装箱准备及预约。已确认拒绝且无输入时，保留预约与拒绝证据。仅独立商店可按证据复核，原订单不可因此解锁。已生成报价、未知或其他在途订单严禁重复操作。
+
 
 ### 周计划与信用异常
 

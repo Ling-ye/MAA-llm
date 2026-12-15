@@ -100,6 +100,9 @@ def status(summary=None,stage=None):
 
  loaded=bound_summary(summary,stage)
 
+ if stage == 'recruit' and summary is None and Path(str(ledger_path(stage))+'.reviewed-page').exists():
+  if not loaded:raise RuntimeError('Original Recruit attempt missing')
+  return {**loaded[1], 'reviewed_page': native_report(stage=stage)}
  return loaded[1] if loaded else {'status':'not_attempted'}
 
 
@@ -311,29 +314,75 @@ def navigation_only(rows):
               if row['msg'] in (20001, 20002) and row['details']['details'].get('task')]
     if actual != sequence:
         return False
-    return [r['msg'] for r in rows[-3:]]==[10000,3,5] and not any(r['msg']==20003 for r in rows)
+    # v6.22 may emit TaskChainStopped during teardown after AllTasksCompleted.
+    # It is only evidence of a failed entry, never a successful task.
+    messages = [r['msg'] for r in rows if r['msg'] != 2]
+    tail = [10000, 3, 10004, 5] if 10004 in messages else [10000, 3, 5]
+    if [m for m in messages if m not in (20000, 20001, 20002)] != [10001, *tail]:
+        return False
+    if messages[-len(tail):] != tail or messages[0] != 10001 or rows[-1]['msg'] != 5:
+        return False
+    start = next(r['details'] for r in rows if r['msg'] == 10001)
+    task_id, uid = start.get('taskid'), start.get('uuid')
+    if type(task_id) is not int or task_id <= 0 or not uid:
+        return False
+    for row in rows:
+        msg, d = row['msg'], row['details']
+        if msg in (2, 5):
+            continue
+        if (d.get('taskchain'), d.get('taskid'), d.get('uuid')) != ('Recruit', task_id, uid):
+            return False
+        if msg in (3, 10004) and d.get('finished_tasks') != [task_id]:
+            return False
+        if msg in (20000, 20001, 20002):
+            task = d['details'].get('task')
+            if task and (msg == 20000 or d.get('subtask') != 'ProcessTask'):
+                return False
+            if not task and not (d.get('subtask') == 'AutoRecruitTask' and msg in (20000, 20001)
+                                 or d.get('subtask') == 'ProcessTask' and msg == 20000):
+                return False
+    return True
 
 
-def reviewed_guard(stage):
+def reviewed_guard(stage, reviewed_sha=None):
     own=ledger_path(stage)
     if stage!='recruit' or not own.exists():
+        if reviewed_sha is not None:
+            raise RuntimeError('Navigation review requires the original failed Recruit attempt')
         return guard(stage)
     folder, rec=bound_summary(stage=stage)
     d=folder.parent/'0-Recruit'
     events=d/'events.jsonl'
-    if (rec['status']!='unknown' or rec['tasks'][0]['status']!='unknown'
+    review = own.with_suffix('.navigation-review')
+    raw = events.read_bytes()
+    digest = hashlib.sha256(raw).hexdigest()
+    cfg = folder.parent/'config.json'
+    config = base.read_json(cfg)
+    if (base.read_json(own)['status'] != 'unknown' or not rec.get('ended')
+        or config.get('operations_stage') != 'recruit'
+        or rec['status']!='unknown' or len(rec['tasks']) != 1 or rec['tasks'][0]['status']!='unknown'
+        or evidence.sha(cfg) != rec['config_sha256']
+        or make_plan(config) != [base.read_json(d/'task.json')]
+        or rec['tasks'][0]['type'] != 'Recruit'
+        or (d/'result.json').exists()
         or base.read_json(d/'worker-state.json')['status']!='unknown'
         or evidence.sha(d/'task.json')!=rec['tasks'][0]['task_sha256']
-        or evidence.sha(events)!=own.with_suffix('.navigation-review').read_text().strip()
-        or not navigation_only([json.loads(line) for line in events.read_text('utf8').splitlines()])
+        or (reviewed_sha is not None and reviewed_sha != digest)
+        or (review.exists() and review.read_text().strip() != digest)
+        or not navigation_only([json.loads(line) for line in raw.decode('utf8').splitlines()])
         or list(own.parent.glob(ledger_path().name+'*'))
         or list(own.parent.glob(own.name+'?*'))
         or list(own.parent.glob(f'arknights-{base.game_day()}.accelerated-*.attempt.json*'))):
         raise RuntimeError('No proven pre-entry failure')
+    if not review.exists():
+        if reviewed_sha is None:
+            raise RuntimeError('Review navigation events and exited worker first, then supply --review-navigation-sha256')
+        with review.open('x', encoding='ascii') as out:
+            out.write(digest)
     return own.with_name(own.name+'.reviewed-page')
 
 
-def run(config,execute=False,home_reviewed=False,resume=None,home_evidence=None,stage_name=None,*,native_home=False,infrast_overview_probe=None,page_probe=None):
+def run(config,execute=False,home_reviewed=False,resume=None,home_evidence=None,stage_name=None,*,native_home=False,infrast_overview_probe=None,page_probe=None,reviewed_sha=None):
 
  c=base.load_config(config)
  from ark_recruit_refill import read_policy
@@ -346,6 +395,8 @@ def run(config,execute=False,home_reviewed=False,resume=None,home_evidence=None,
 
  for task in plan:
   if task['type']=='Recruit' and (task['params'].get('expedite') is not False or task['params'].get('expedite_times')):raise RuntimeError('Expedited recruitment forbidden')
+ if reviewed_sha is not None and not (execute and page_probe and stage_name == 'recruit'):
+  raise RuntimeError('Navigation review requires --stage recruit --execute --page-probe')
  if not execute:return {'mode':'plan_only','tasks':plan},0
 
  if (stage_name=='infrast') != bool(infrast_overview_probe):
@@ -380,7 +431,7 @@ def run(config,execute=False,home_reviewed=False,resume=None,home_evidence=None,
    record,c,plan,start=resume_check(resume,stage=stage_name);folder=Path(resume).resolve().parent;cfg=folder/'config.json';ledger=ledger_path(stage_name)
 
   else:
-   ledger=reviewed_guard(stage_name) if page_probe else guard(stage_name);start=0
+   ledger=reviewed_guard(stage_name,reviewed_sha) if page_probe else guard(stage_name);start=0
 
   overview=verify_infrast_dispatch(c,plan,start,infrast_overview_probe)
   if overview is not None:proof,overview_frame=overview
@@ -668,6 +719,7 @@ def main():
  p.add_argument('--stage',choices=STAGES)
  p.add_argument('--native-home',action='store_true',help='Verify a current logged-in homepage using native Maa Home template, no navigation')
  p.add_argument('--page-probe')
+ p.add_argument('--review-navigation-sha256', type=str.lower, help='Reviewed failed Recruit navigation log digest, after confirming worker exit')
  p.add_argument('--infrast-overview-probe',help='Fresh MuMu probe of the operator-reviewed base overview (build mode OFF)')
  p.add_argument('--native-home-worker',action='store_true',help=argparse.SUPPRESS)
  p.add_argument('--native-report',action='store_true',help='Read verified native callbacks; no game input or recognition run')
@@ -707,7 +759,7 @@ def main():
 
   if a.status:print(json.dumps(status(a.summary,a.stage),ensure_ascii=False));return 0
 
-  out,code=run(a.config,a.execute,a.home_reviewed,a.resume,a.home_evidence,a.stage,native_home=a.native_home,infrast_overview_probe=a.infrast_overview_probe,page_probe=a.page_probe);print(json.dumps(out,ensure_ascii=False));return code
+  out,code=run(a.config,a.execute,a.home_reviewed,a.resume,a.home_evidence,a.stage,native_home=a.native_home,infrast_overview_probe=a.infrast_overview_probe,page_probe=a.page_probe,reviewed_sha=a.review_navigation_sha256);print(json.dumps(out,ensure_ascii=False));return code
 
  except Exception as e:print(json.dumps({'status':'blocked','error':str(e)},ensure_ascii=False));return 2
 

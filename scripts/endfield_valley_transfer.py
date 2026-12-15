@@ -131,6 +131,21 @@ def legacy_guard(root, node, moment):
             try: value = json.loads(f.read_text(encoding="utf-8-sig"))
             except (ValueError, OSError):
                 raise e.Blocked("unreadable legacy extra receipt; inspect before reserving")
+            if isinstance(value, list) and f.name in ("node-evidence.json","full-node-evidence.json"):
+                # The old recycle recorder wrote two arrays beside its dated summary.
+                try:
+                    summary = json.loads((run/"summary.json").read_text("utf-8-sig"))
+                    stamp = dt.date.fromisoformat(summary["game_day"])
+                except (OSError, ValueError, TypeError, KeyError) as exc:
+                    raise e.Blocked("undated legacy node evidence; review original summary") from exc
+                e.need(run.name == "endfield-extra-recycle-"+stamp.strftime("%Y%m%d")
+                       and stamp.isoformat() < day(moment) and value
+                       and all(isinstance(entry, str) if f.name == "node-evidence.json" else
+                               isinstance(entry, dict) and isinstance(entry.get("name"), str)
+                               and "game_day" not in entry and "day" not in entry for entry in value),
+                       "unresolved legacy node evidence")
+                continue
+            e.need(isinstance(value, dict), "unknown legacy receipt structure")
             value_day = value.get("game_day", value.get("day"))
             e.need(value_day != day(moment), "same-day legacy extra receipt exists; inspect instead of replaying")
             if not value_day:
@@ -214,6 +229,8 @@ def record(root,node,action,review=None,base=None,game_exe=None,reason=None,mome
                     e.need(any(row["step"] == tail and row["status"] in ("observed", "visually_verified")
                                for row in cloud_attempts(root, day(moment))), "check this region's tail payments first")
                     src = verify("endfield")
+                    import os
+                    os.environ["MAAFW_BINARY_PATH"] = str(src / "deps/bin")
                     from maa.toolkit import Toolkit
                     Toolkit.init_option(str(root / "cache/endfield-cloud"))
                     image = capture(controller(src), root / "evidence" / ("cloud-transfer-" + uuid.uuid4().hex + ".png"))
