@@ -48,8 +48,8 @@ def run_daily(client, stages, *, startup=None, definitions=None, activity_only=F
         pending = unresolved_daily(journal)
         recover_activity = stage in ACTIVITY_REWARDS and (activity_only or bool(pending))
         shop_after_refill = stage == "home-shop" and pending == {"home-refill-seeds"}
-        workshop_after_refill = stage == "home-workshop" and pending == {"home-refill-seeds"}
-        if halted or (pending and not (shop_after_refill or workshop_after_refill or
+        independent_home = stage in ("home-workshop", "home-feed-bobo") and pending == {"home-refill-seeds"}
+        if halted or (pending and not (shop_after_refill or independent_home or
                 recover_activity and pending <= SEPARATE_ACTIVITY_PENDING)):
             results[stage] = {
                 **(journal.rows[stage] if stage in pending else {}),
@@ -58,10 +58,10 @@ def run_daily(client, stages, *, startup=None, definitions=None, activity_only=F
             }
             continue
         try:
-            if workshop_after_refill:
+            if independent_home:
                 from azur.daily_tasks import activity_recovery_surface
                 if not all(activity_recovery_surface(client.frame()) == "field" for _ in range(2)):
-                    results[stage] = {"status":"blocked","reason":"Workshop needs a stable field outside the seed warehouse"}
+                    results[stage] = {"status":"blocked","reason":f"{stage} needs a stable field outside the seed warehouse"}
                     continue
             if shop_after_refill:
                 from azur.daily_tasks import activity_recovery_surface
@@ -130,7 +130,7 @@ def main(argv=None):
     assets = sub.add_parser("prepare", help="verify external assets")
     assets.add_argument("--download", action="store_true")
     daily = sub.add_parser("daily")
-    daily.add_argument("--stage", choices=DAILY, action="append", help="select daily stages in order; repeat to compose")
+    daily.add_argument("--stage", choices=tuple(catalog()), action="append", help="select daily stages in order; repeat to compose")
     daily.add_argument("--finish-activity", action="store_true",
                        help="recheck daily and weekly rewards after selected home stages")
     daily.add_argument("--activity-only-recovery", action="store_true",
@@ -269,7 +269,7 @@ def main(argv=None):
         from azur.daily_return import STAGE as FINAL_RETURN
         if args.activity_only_recovery and (args.stage or args.start or args.close_on_finish or args.finish_activity):
             parser.error("Activity recovery uses the existing window only; no --stage, --start or --close-on-finish")
-        stages = list(ACTIVITY_REWARDS) if args.activity_only_recovery else (args.stage or list(definitions))
+        stages = list(ACTIVITY_REWARDS) if args.activity_only_recovery else (args.stage or list(DAILY))
         if args.finish_activity:
             if not args.stage or not any(name.startswith("home-") or name == "harvest" for name in stages):
                 parser.error("--finish-activity needs an explicit home stage")

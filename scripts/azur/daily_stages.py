@@ -12,6 +12,7 @@ class DailyStage:
     recover: Callable | None = None
     describe: Callable | None = None
     final_reward: bool = False
+    automatic: bool = True
 
 
 def catalog():
@@ -92,12 +93,13 @@ def catalog():
             "home-refill-seeds",
             home_crops.refill_seeds,
             warehouse,
-            lambda: "补入已有种子，将一星云棉、月麻、普通金麦排到播种队首",
+            lambda: "一键添加背包中的种子，核对仓库各格增量",
         ),
         DailyStage("home-seed-priority", seed_priority.prioritize_seeds, warehouse),
         DailyStage(
             "home-cook-bobo",
             home_food.cook_bobo,
+            automatic=False,
             describe=lambda: {
                 "recipe": "波波饼",
                 "maximum_portions_per_game_day": home_food.COOK_LIMIT,

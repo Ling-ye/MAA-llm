@@ -11,7 +11,7 @@ def __getattr__(name):
         return tuple(
             k
             for k, v in stages.items()
-            if name == "DAILY" or v.final_reward == (name == "DAILY_FINAL_REWARDS")
+            if v.automatic and (name == "DAILY" or v.final_reward == (name == "DAILY_FINAL_REWARDS"))
         )
     raise AttributeError(name)
 
@@ -27,7 +27,7 @@ def plan():
         "game": "azur",
         "transport": "cloud",
         "entry": "scripts/azur_workflow.py",
-        "daily": list(stages),
+        "daily": [name for name, stage in stages.items() if stage.automatic],
         "final_reward_checks": [k for k, v in stages.items() if v.final_reward],
         "world": list(WORLD),
         "weapon_dungeon": stages["weapon-dungeon"].describe(),
@@ -42,7 +42,7 @@ def plan():
         "home_shop": stages["home-shop"].describe(),
         "home_refill": stages["home-refill-seeds"].describe(),
         "home_food": {
-            **stages["home-cook-bobo"].describe(),
+            "cook_only_if_selected": stages["home-cook-bobo"].describe(),
             "feed": stages["home-feed-bobo"].describe(),
         },
         "rare_sighting": "stop inputs, preserve frame and player map position, await operator",

@@ -39,9 +39,11 @@ class AzurWorkflowTest(unittest.TestCase):
              patch("azur.daily_tasks.activity",side_effect=lambda c,j,k,**kwargs:step(k)()):
             out = azur_workflow.run_daily(Mock(), DAILY)
         self.assertEqual(order,["weapon-dungeon","harvest","home-crop-harvest","home-mill","home-workshop","free-gift","home-shop","home-refill-seeds",
-                                "home-seed-priority","home-cook-bobo","home-feed-bobo","daily-activity",
+                                "home-seed-priority","home-feed-bobo","daily-activity",
                                 "weekly-activity","travelogue","return-morphole"])
         self.assertEqual(list(out),order)
+        self.assertEqual(azur_workflow.main(["plan"])[0]["daily"], order)
+        self.assertEqual(azur_workflow.main(["daily","--stage","home-cook-bobo"])[0]["stages"],["home-cook-bobo"])
         self.assertEqual(azur_workflow.main(["daily"])[0]["stages"],order)
         self.assertEqual(azur_workflow.main(["daily","--stage","weekly-activity"])[0]["stages"],["weekly-activity"])
 

@@ -31,20 +31,37 @@ def warehouse(frame):
     return "种子仓库" in text(frame,(730,235,1165,345))
 
 
-WAREHOUSE_X = (563,720,877,1035,1191,1350)
-WAREHOUSE_Y = (516,673)
+WAREHOUSE_X = (568,724,881,1036,1192,1348)
+WAREHOUSE_Y = (514,674)
 
 
 def warehouse_counts(frame):
-    """Read the two visible slot rows; missing counts are not treated as zero."""
-    import re
-    result={}
-    for row,y in enumerate(WAREHOUSE_Y):
-        for col,x in enumerate(WAREHOUSE_X):
-            labels=text(frame,(x-47,y-22,x+47,y+24))
-            hits=[int(label) for label in labels if re.fullmatch(r"[0-9]{1,6}",label)]
-            if len(hits)==1:
-                result[(row,col)]=hits[0]
+    """Read the fixed count strips, not the full OCR detector's tiny text boxes."""
+    import cv2
+    import numpy as np
+    from azp.ocr_engine import get_ocr
+    image = np.asarray(frame.convert("RGB").resize((1920,1080)))
+    gray = np.asarray(frame.convert("L").resize((1920,1080)))
+    result, slots, strips = {}, [], []
+    for row, y in enumerate(WAREHOUSE_Y):
+        for col, x in enumerate(WAREHOUSE_X):
+            slot = row, col
+            icon = image[y-96:y-26,x-37:x+37]
+            band = gray[y-9:y+9,x-25:x+25]
+            # A pale, low-saturation placeholder has no dark quantity plate.
+            if (icon.min() >= 130 and np.ptp(icon,axis=2).max() < 65
+                    and 195 < band.mean() < 235 and 6 < band.std() < 22):
+                result[slot] = 0
+            elif icon.min() < 90 and 110 < band.mean() < 190 and band.std() > 16:
+                slots.append(slot)
+                for crop in (band, np.clip((band.astype(float)-166)*3,0,255).astype("uint8")):
+                    enlarged = cv2.resize(255-crop, None, fx=4, fy=4, interpolation=cv2.INTER_CUBIC)
+                    strips.append(cv2.cvtColor(enlarged, cv2.COLOR_GRAY2BGR))
+    if strips:
+        readings, _ = get_ocr().text_rec(strips)
+        for slot, (a, ca), (b, cb) in zip(slots, readings[::2], readings[1::2], strict=True):
+            if a == b and a.isascii() and a.isdigit() and 0 < len(a) <= 6 and min(ca,cb) >= .85:
+                result[slot] = int(a)
     return result
 
 
@@ -65,7 +82,7 @@ def warehouse_increases(before, after, old=None):
     old = warehouse_counts(before) if old is None else old
     new = warehouse_counts(after)
     return {f"{r+1}:{c+1}":[old[(r,c)],count] for (r,c),count in new.items()
-            if (r,c) in old and count>old[(r,c)] and matching_slot_icon(before,after,(r,c))}
+            if (r,c) in old and count>old[(r,c)] and (old[(r,c)] == 0 or matching_slot_icon(before,after,(r,c)))}
 
 
 def apply_crop_refill(frame):
@@ -221,8 +238,20 @@ def refill_seeds(client,journal):
         end_panel(client)
         return record
     old_counts=warehouse_counts(frame) if warehouse(frame) else {}
-    if warehouse(frame) and not old_counts:
-        raise RuntimeError("Cannot positively read any seed warehouse amount before refill")
+    if warehouse(frame):
+        from time import sleep
+        sleep(.45)
+        fresh = client.frame()
+        latest = warehouse_counts(fresh) if warehouse(fresh) else {}
+        if not old_counts or latest.keys() != old_counts.keys() or any(
+                new > old_counts[slot] or (new < old_counts[slot] and
+                not matching_slot_icon(frame, fresh, slot)) for slot,new in latest.items()):
+            raise RuntimeError("Seed warehouse still loading or changing; review before refill")
+        old_counts = latest
+        live = refill_view(fresh)
+        if live != ready:
+            raise RuntimeError("One-touch seed control changed before refill")
+        frame = fresh
 
     def increase(image):
         if not old_counts or not warehouse(image):
@@ -240,9 +269,11 @@ def refill_seeds(client,journal):
             after=client.wait(terminal,
                               timeout=12,description="verified seed refill result")
         final=refill_view(after)["state"]
-        if final!="cleared" and not increase(after):
+        deltas = increase(after)
+        if final!="cleared" and not deltas:
             raise RuntimeError("Refill effect unknown or not complete, preserve original attempt")
-        return {"status":"verified","inventory_only":True,"refill_cleared":final=="cleared", "warehouse_stock_increased":bool(increase(after)), "warehouse_seed_deltas":increase(after)},after
+        return {"status":"verified","inventory_only":True,"refill_cleared":final=="cleared",
+                "warehouse_stock_increased":bool(deltas), "warehouse_seed_deltas":deltas},after
     result=journal.submit(key,frame,operation)
     end_panel(client)
     return result

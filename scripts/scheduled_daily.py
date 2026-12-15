@@ -42,7 +42,7 @@ MANUAL_CHECKLIST = {
                  "两区回收和两处环境监测单独验收。监测每处核三张卡。单项终止后继续检查独立项目，最后执行 regional-audit。"),
     "azur": ("开场调用 azur_workflow.py daily --stage weapon-dungeon。蓝原无窗口且预检通过时加 --start，锁屏或断开时仍须核验原会话和实时画面。严格 >200，只打当天武备获取目标，确认选中第五级后自动战斗，手动三倍仅领一次。单列奇波因子突变。",
              "每天执行 home-shop，从栗栗花小铺首行扫到末页，按现有家园币买尽所有可购种子；逐项报告包数、到账粒数、总价及未购原因。",
-             "独立核对三处家园收获和两条产线。补跑用 daily --stage home-workshop --stage home-shop --finish-activity；报告灵角摆饰当日排产数量、缺口及日周活跃五档。",
+             "独立核对三处家园收获和两条产线。家园补给按 daily --stage home-shop --stage home-refill-seeds --stage home-feed-bobo 执行，仅添加背包里已有的波波饼，不制作。分别验收全货架、种子仓库和奇波餐桌。作坊另用 daily --stage home-workshop --finish-activity；报告灵角摆饰当日排产数量、缺口及日周活跃五档。",
              "大地图找奇波蛋：手动巡查，独立记录已查区域、未覆盖区域和确认拾取数。",
              "按该批次的授权收尾。只关窗用 close-idle --game azur --window-only；含落点与难度的日常用 return-morphole 并验收后关窗。"),
 }

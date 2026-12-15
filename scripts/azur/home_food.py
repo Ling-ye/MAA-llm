@@ -74,8 +74,12 @@ def tab_title(frame, phase):
 
 
 def food_view(frame, phase):
-    if not tab_title(frame, phase):
+    title = tab_title(frame, phase)
+    if not title:
         return None
+    if phase == "feed" and title[0] == "奇波餐桌":
+        from .bobo_table import read_table
+        return read_table(frame)
     data = rows(frame, DETAIL)
     if not unique(data, (FOOD,)) or not safe_panel(data):
         return None
@@ -138,8 +142,11 @@ def open_food_panel(client, phase):
             if not station or not home_hub_ready(frame):
                 raise RuntimeError("Exact home station not recognized; no food action sent")
             target = station[1]
-            if phase=="feed" and station[0]=="奇波餐桌" and home_actions(frame).get("奇波餐桌")==list(target):
-                target=(target[0],target[1]-47)
+            if phase=="feed" and station[0]=="奇波餐桌":
+                label = home_actions(frame).get("奇波餐桌")
+                if not label or abs(label[0]-target[0]) > 20 or abs(label[1]-target[1]) > 20:
+                    raise RuntimeError("Dining control not confirmed in the home action bar")
+                target=(label[0],label[1]-47)
             client.click(target)
             frame = client.wait(lambda im: tab_title(im, phase)
                                 or (phase=="feed" and unique(rows(im,TITLE),("奇波餐桌",))),
@@ -150,6 +157,8 @@ def open_food_panel(client, phase):
                 raise RuntimeError("Exact 奇波食槽 entrance not found in 奇波餐桌")
             client.click(named[1])
             frame = client.wait(lambda im:tab_title(im,phase), description="奇波食槽")
+    if phase == "feed" and unique(rows(frame,TITLE), ("奇波餐桌",)):
+        return frame  # A card activates immediately. Never click to inspect it.
     current = food_view(frame, phase)
     if current is None:
         candidate = look_for_food(frame)
@@ -233,6 +242,20 @@ def run_food(client, journal, phase):
     view = food_view(frame, phase)
     if view is None:
         raise RuntimeError("Unverified 波波饼 panel")
+    from .bobo_table import Table, transfer
+    if isinstance(view, Table):
+        from .daily_tasks import daily_field, exit_to_field, home_hub_ready, point
+        result = transfer(client, journal, frame)
+        client.key("esc")
+        back = client.wait(lambda im: home_hub_ready(im) or daily_field(im)
+                           or point(im, "daily", "menu-home"), timeout=14,
+                           description="leaving the dining table")
+        if home_hub_ready(back):
+            exit_to_field(client)
+        elif not daily_field(back):
+            client.key("esc")
+            client.wait(daily_field, description="field after dining menu")
+        return result
     quantity = target_amount(view, phase)
     if quantity == 0:
         result = journal.submit(key, frame, lambda: ({

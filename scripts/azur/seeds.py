@@ -62,7 +62,13 @@ def merchant_prompt(frame):
     from azp.screen_semantics import read_interact_prompt
     prompt=read_interact_prompt(frame)
     if not prompt["has_interact_f"]:
-        return False
+        # The two-option merchant menu may hide the F glyph. Require both
+        # distinct rows at the interaction position, not a distant nameplate.
+        options = texts(frame,(1140,510,1550,700))
+        store = exact(options, "栗栗花小铺", "栗栗种子铺")
+        talk = exact(options, "栗栗花")
+        return bool(store and talk and abs(store[0]-talk[0]) < 105
+                    and 30 < talk[1]-store[1] < 90 and home_field(frame))
     label=prompt["primary"]
     if any(t in label for t in ("栗栗花小铺","栗栗种子铺","栗栗花")):
         return True
@@ -94,7 +100,10 @@ def find_merchant(client,frame):
     stalls=turns=0
     while not merchant_prompt(frame):
         if not home_field(frame):
-            raise RuntimeError("Home field not confirmed while approaching the seed merchant")
+            frame = client.wait(lambda im: home_field(im) or merchant_prompt(im),
+                                description="home field or seed merchant after movement")
+            if merchant_prompt(frame):
+                break
         fix=minimap_position(atlas,frame,near=None)
         if fix is None and stalls<4:
             xy,frame=home_map_position(client,atlas)
@@ -375,6 +384,11 @@ def buy_seeds(client, journal):
     for key in journal.rows:
         if key.startswith("seed/"):
             journal.require_resolved(key)
+    previous = journal.rows.get("home-shop", {})
+    if (previous.get("status") == "verified" and previous.get("catalog")
+            and not previous.get("unread_cards") and not previous.get("unaffordable")
+            and all(card["state"] in ("sold","locked","other") for card in previous["catalog"])):
+        return {**previous, "already_recorded": True}
     enter_shop(client)
     frame=ensure_shop_mode(client)
     if quote(frame)["button"]:
