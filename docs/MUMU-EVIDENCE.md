@@ -91,3 +91,10 @@
 - `verify`：新鲜的 `screens.overview` 及相同 `slot`、`slot_state: "running"`、`selected_tags`、`remaining_seconds`、`permit_count`、`lmd`、`same_slot_timer_and_cost_verified: true`、`refresh_or_expedite_used: false`。必须看到同槽开始计时，许可恰减一，龙门币符合报价。
 - `observe`：用 `observation: "ineligible"`、`facts.exact_ineligibility_visually_confirmed: true` 和 `screens.overview`。进行中用 `already_running` 并填同槽计时；六星留空或许可不足用 `top_senior_hold` 或 `no_permit`，另附 `screens.confirm` 及同槽空闲、五标签、可见许可数。六星与在途的记录不可同日重开；仅许可不足且重新核验资格才可转预约。
 - 预约只记账，不发送触控。提交不明用现有 `mark-unknown` 或保留待核的预约；不重试。四槽一起看总览，不以原 v2 完成回调代替验收。
+
+## 少前 2 战前补给
+
+1. 在官服专用实例复核完整画面、战前补给标题、当天档号和免费领取按钮。用装有 Pillow 的 Python 和普通全帧探针预约 `prewar-signin`，在原 facts 增加整数 `slot` 和原图按钮中心 `confirm_xy: [X,Y]`。仅支持已核对的 1920×1080 右侧领取列。使用该探针单次 `tap --game gf2 --item prewar-signin --reviewed-frame --probe-proof <探针> --xy X Y`。不使用导航锚点代领。
+2. 点击前检查同一进程、完整活动菜单文字区、同一奖励行和红色按钮。若脚本明确产生点击前拒绝凭据，先保留原因并 `mark-unknown`。只有原证据和拒绝凭据完整且当日无签到提交时，独立原生阶段才可继续。拒绝不算完成。
+3. 恢复时，人工核查原预检确实在输入前失败、同一账号当天同一档仍可领。用新探针及新的预约审核文件，增加 `facts.reviewed_preinput_rejection=true`，执行 `python scripts/mumu_daily.py recover-prewar --game gf2 --item prewar-signin --review <审核文件>`。它只重新预约一次，保留原单在 history。历史旧单也必须有原探针和完整输入记录。任何签到输入、未核实的点击或账号不明均不重试。
+4. 按第一步绑定新预约点击。验收提供同档已领取主图、`reward` 弹窗、同一 `slot` 和 `current_signin_claimed=true`。只有看见两张证据才能核销。

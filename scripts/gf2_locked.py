@@ -95,11 +95,13 @@ def endpoint_gone(guest):
 
 def no_pending(root, *, prestart_candidate=None):
     from mumu_daily import ITEMS, current_items, load_record, material_reviewed
+    from gf2_prewar import rejected_without_input
 
     guard_replay(root, prestart_candidate=prestart_candidate)
     now = utcnow()
     need(not any((rec := load_record(root, g, item, now) or {}).get("status") in {"reserved", "unknown"}
-                 and not (g == "gf2" and material_reviewed(root, item, now, rec))
+                 and not (g == "gf2" and (material_reviewed(root, item, now, rec) or
+                          (item == "prewar-signin" and rejected_without_input(root, rec))))
                  for g in ITEMS for item in current_items(root, g, now)),
          "unresolved daily item; reconcile the current run first")
 

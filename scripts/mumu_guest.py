@@ -506,9 +506,15 @@ def gesture(root, guest, action, receipt, xy, *, reviewed, navigation, item, aut
                 need(before["guest_identity"] == expected["identity"],
                      "guest identity changed since item reservation")
             if item == "targeted-study":
-                need(action == "tap" and list(xy) == before["facts"]["confirm_xy"] and
-                     before["guest_proof"]["sha256"] == sha(contained(root, receipt).read_bytes()),
+                from gf2_study_review import same_confirmation
+                need(action == "tap" and list(xy) == before["facts"]["confirm_xy"],
                      "Use the exact reserved targeted study confirmation once")
+                original_study = proof(root, before["guest_proof"]["path"], "gf2", guest.cfg, stamp(before["at"]))
+                if original_study["integrity_sha256"] != expected["integrity_sha256"]:
+                    need(0 < (stamp(expected["captured_at"]) - stamp(before["at"])).total_seconds() <= 300
+                         and not expected.get("navigation_anchor"), "Review the same pending study within five minutes")
+                    same_confirmation(contained(root, original_study["frame"]["path"]).read_bytes(),
+                                      contained(root, expected["frame"]["path"]).read_bytes(), xy)
             if key_format(item):
                 activity_end = stamp(before["facts"]["window_end"])
                 need((material_batch or (action == "tap" and list(xy) == before["facts"]["entry_tap_xy"])) and
@@ -588,6 +594,21 @@ def gesture(root, guest, action, receipt, xy, *, reviewed, navigation, item, aut
                 _, current_digest = checked_png(image,anchor["rect"])
                 need(current_digest == anchor["pixel_sha256"],
                      "reviewed navigation anchor changed; capture a new frame")
+        elif item == "targeted-study" and sha(image) != expected["frame"]["sha256"]:
+            from gf2_study_review import same_confirmation
+            original = contained(root, expected["frame"]["path"]).read_bytes()
+            need(sha(original) == expected["frame"]["sha256"], "Study proof changed")
+            same_confirmation(original, image, xy)
+        elif item == "prewar-signin" and "confirm_xy" in before["facts"]:
+            from gf2_prewar import check_before_input
+            from mumu_daily import game_day
+            need(action == "tap" and list(xy) == before["facts"].get("confirm_xy")
+                 and game_day(utcnow()) == before["day"]
+                 and before["guest_proof"]["sha256"] == sha(contained(root, receipt).read_bytes()),
+                 "Use the exact reserved prewar claim once")
+            original = contained(root, expected["frame"]["path"]).read_bytes()
+            need(sha(original) == expected["frame"]["sha256"], "Prewar proof changed")
+            check_before_input(root, expected, original, image, xy)
         elif not reviewed_native:
             need(sha(image) == expected["frame"]["sha256"],
                  "guest state or frame changed; capture and review again")
@@ -610,12 +631,14 @@ def gesture(root, guest, action, receipt, xy, *, reviewed, navigation, item, aut
                     xx,yy=xy[0]-x1,xy[1]-y1
                     need(gx1 <= xx <= gx2 and gy1 <= yy <= gy2,
                          "navigation tap must target the verified visible control bounds")
-        used = contained(root,"state/guest-steps/"+expected["integrity_sha256"]+".json")
+        # A fresh reading of the same study must never mint another submission key.
+        key_probe = original_study if item == "targeted-study" else expected
+        used = contained(root,"state/guest-steps/"+key_probe["integrity_sha256"]+".json")
         used.parent.mkdir(parents=True,exist_ok=True)
         stop(root)
         need(activity_end is None or utcnow() < activity_end, "activity combat window has ended")
         submission = {"status":"reserved_no_replay", "action":action, "game":guest.game,
-                      "item":item, "probe_sha256":expected["integrity_sha256"],
+                      "item":item, "probe_sha256":key_probe["integrity_sha256"],
                       "submitted_at":utcnow().isoformat()}
         if source_latch is not None and (source_claim or item != "daily-rewards"):
             need(not used.exists(), "this reviewed probe already has a guest submission")

@@ -525,9 +525,6 @@ def verified_scope(root, phase, now, binding):
         if not path.is_file():
             return None
         data=json.loads(path.read_text("utf8"))
-    need((data.get("status"),data.get("phase"),data.get("game_day"),data.get("source_commit"),
-          data.get("game_action_performed"))==("native_effect_verified",phase,game_day(now),PINS["gf2"][2],True),
-         "No valid terminal GF2 native receipt")
     guest=data.get("guest",{})
     need(all(guest.get(k)==binding[k] for k in ("serial","vm_index"))
          and is_loopback_adb_serial(guest.get("serial",""))
@@ -536,6 +533,16 @@ def verified_scope(root, phase, now, binding):
          and re.fullmatch("[0-9a-f-]{36}",guest.get("boot",""))
          and all(guest.get(k,"").startswith(guest["package"]+"/") for k in ("focus","activity")),
          "Native proof belongs to a different guest")
+    if phase == "mail" and data.get("status") == "effect_unverified":
+        resolution = mail_resolution(root, path, data)
+        if resolution:
+            return {"phase":phase, "day":game_day(now), "status":resolution,
+                    "receipt":path.relative_to(root).as_posix(), "no_repeat":True,
+                    "facts":{"reward_verified":resolution == "mail_reward_received_returned",
+                             "mailbox_empty_verified":False}}
+    need((data.get("status"),data.get("phase"),data.get("game_day"),data.get("source_commit"),
+          data.get("game_action_performed"))==("native_effect_verified",phase,game_day(now),PINS["gf2"][2],True),
+         "No valid terminal GF2 native receipt")
     frames=[]
     for kind in ("before_image","result_image","after_image"):
         if kind=="result_image" and kind not in data:

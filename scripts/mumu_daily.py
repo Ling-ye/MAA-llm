@@ -661,6 +661,12 @@ def mutate(root, game, item, action, review, reason, now, *, authorize=require_e
         need(not (root/"STOP").exists(), "STOP exists")
         previous = load_record(root, game, item, now)
         path = path_for(root, game, item, now)
+        refresh = action == "refresh-study"
+        if refresh:
+            need(game == "gf2" and item == "targeted-study", "Only targeted study can refresh")
+        recovery = action == "recover-prewar"
+        if recovery:
+            need(game == "gf2" and item == "prewar-signin", "Only supervised prewar recovery")
         if action == "mark-unknown":
             need(previous and previous["status"] == "reserved" and isinstance(reason, str)
                  and bool(reason.strip()), "mark-unknown requires a pending reservation and reason")
@@ -670,6 +676,14 @@ def mutate(root, game, item, action, review, reason, now, *, authorize=require_e
         obs = frame(root, review, game, item, now, bind(game),
                     close_result=(item == "close" and action != "reserve"))
         facts = obs["facts"]
+        if refresh:
+            from gf2_study_review import refresh_confirmation
+            refresh_confirmation(root, previous, obs, now)
+            action = "reserve"
+        if recovery:
+            from gf2_prewar import check_recovery
+            check_recovery(root, previous, obs)
+            action = "reserve"
         if game == "gf2" and item == "cooking" and (action == "reserve" or
                 action == "observe" and review.get("observation") == "already_done"):
             from gf2_cycle import AUTONOMOUS, require_cycle_preparation, selected_profile
@@ -686,7 +700,7 @@ def mutate(root, game, item, action, review, reason, now, *, authorize=require_e
                 from mumu_guest import guard_native_overlap, guard_replay
                 guard_replay(root)
                 guard_native_overlap(root,item,now)
-            need(not previous or previous["status"] == "observed_ineligible",
+            need(recovery or refresh or not previous or previous["status"] == "observed_ineligible",
                  "existing attempt or prior completion; inspect and do not replay")
             if slot_number(item) is not None and previous:
                 need(previous.get("reason") == "no_permit",
@@ -723,6 +737,14 @@ def mutate(root, game, item, action, review, reason, now, *, authorize=require_e
                          "activity quota or window changed since prior attempt")
             data = {"schema": 1, "game": game, "item": item, "period": period(item, now),
                     "status": "reserved", "before": obs, "history": previous.get("history", []) if previous else []}
+            if recovery or refresh:
+                data["history"] = [previous]
+            if item == "prewar-signin" and (recovery or "confirm_xy" in facts):
+                xy = facts.get("confirm_xy")
+                need(obs.get("guest_proof") and integer(facts.get("slot"), 1)
+                     and isinstance(xy, list) and len(xy) == 2 and all(integer(v) for v in xy)
+                     and 1640 <= xy[0] <= 1810 and 190 <= xy[1] <= 865,
+                     "Review the current prewar slot and claim control on a full guest proof")
         elif action == "verify":
             need(previous and previous["status"] == "reserved", "no matching reservation; never create success retroactively")
             start = previous["before"]
@@ -737,6 +759,9 @@ def mutate(root, game, item, action, review, reason, now, *, authorize=require_e
                      shot["sha256"] not in {old["sha256"] for old in start_screens},
                      "fresh, distinct post-action evidence required")
             all_true(facts, result_checks)
+            if item == "prewar-signin" and "slot" in start["facts"]:
+                need(facts.get("slot") == start["facts"]["slot"] and "reward" in obs["screens"],
+                     "Review prewar reward and same slot claimed")
             specific_review(item, action, obs, previous)
             data = {**previous, "status": "verified", "after": obs}
         elif action == "observe":
@@ -790,7 +815,7 @@ def mutate(root, game, item, action, review, reason, now, *, authorize=require_e
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=("plan", "status", "verify-complete", "activity-key", "reserve", "verify", "observe", "mark-unknown"))
+    parser.add_argument("action", choices=("plan", "status", "verify-complete", "activity-key", "reserve", "verify", "observe", "mark-unknown", "recover-prewar", "refresh-study"))
     parser.add_argument("--game", choices=PACKAGES, required=True)
     parser.add_argument("--item")
     parser.add_argument("--review", type=Path)

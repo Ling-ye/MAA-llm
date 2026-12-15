@@ -110,6 +110,10 @@ class GF2NativeRecognition(unittest.TestCase):
                     "before_image":image("before.png",b"pre"),"result_image":image("result1.png",b"reward"),
                     "events":[[1,"DotGF2Scope0"],[1,"claimAllEmails"],[2,"DotGF2ReadOnly"],
                               [3,"DotGF2CloseReward"],[3,"closeClaimAllEmailsPopup"]]}
+            pkg = "com.Sunborn.SnqxExilium"
+            binding = {"serial":"127.0.0.1:5555","vm_index":1}
+            body["guest"] = dict(binding, game="gf2", package=pkg, pid=1,
+                                 boot="a"*36, focus=pkg+"/A", activity=pkg+"/A")
             image("after2.png",b"idle")
             image("after3.png",b"idle")
             save(path,body)
@@ -119,7 +123,16 @@ class GF2NativeRecognition(unittest.TestCase):
             check = lambda f: {"state":"reward" if f.name=="result1.png" else "ready"}
             self.assertEqual(gf.mail_resolution(root,path,original,read_toast=check),"mail_reward_received_returned")
             self.assertTrue(gf.mail_resolution(root,path,original))
+            from datetime import datetime, timezone
+            now = datetime(2026,12,11,6,tzinfo=timezone.utc)
+            result = gf.verified_scope(root, "mail", now, binding)
+            self.assertEqual(result["status"], "mail_reward_received_returned")
+            self.assertEqual(result["facts"], {"reward_verified":True, "mailbox_empty_verified":False})
+            with self.assertRaises(Blocked):
+                gf.verified_scope(root, "mail", now, {**binding, "vm_index":2})
             (base/"after2.png").write_bytes(b"unexpected")
+            with self.assertRaises(Blocked):
+                gf.verified_scope(root, "mail", now, binding)
             with self.assertRaises(Blocked):
                 gf.mail_resolution(root,path,original)
 
