@@ -6,19 +6,24 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 import mumu_daily as daily
-from gf2_reward_claim import ACTIVITY, BOX, BUY, FREE, LIMIT, ORDERS, REST, TITLE, WATER, claim_controls
+from gf2_reward_claim import ACTIVITY, BALANCE, BOX, BUY, FREE, LIMIT, ORDERS, REST, TITLE, WATER, claim_controls
 from gf2_zero_stamina import MATERIAL_SCOPE, daily_material_scope, scope_key
 
 
 class ClaimTests(unittest.TestCase):
     def test_free_box_needs_every_offer_fact_and_numeric_balance(self):
         terms = {a[1]:["hit"] for a in (TITLE, FREE, LIMIT, BUY)}
-        terms[r"^[0-9]+\s*[+＋]?$"] = ["1234+"]
         scan = lambda roi, regex: terms.get(regex, [])
-        self.assertEqual(claim_controls(BOX, scan)[-1], BUY)
-        for anchor in (TITLE, FREE, LIMIT, BUY):
-            with self.subTest(anchor=anchor):
-                self.assertFalse(claim_controls(BOX, lambda roi, expr: [] if expr==anchor[1] else scan(roi,expr)))
+        for amount in (321, 1234):
+            with self.subTest(amount=amount):
+                terms[r"^[0-9]+\s*[+＋]?$"] = [f"{amount}+"]
+                self.assertEqual(claim_controls(BOX, scan)[-2:],
+                                 [(BALANCE, rf"^{amount}\s*[+＋]?$"), BUY])
+                for anchor in (TITLE, FREE, LIMIT, BUY):
+                    with self.subTest(missing=anchor):
+                        self.assertFalse(claim_controls(
+                            BOX, lambda roi, expr: [] if expr == anchor[1] else scan(roi, expr)
+                        ))
 
     def test_completed_water_row_cannot_claim_another_rows_button(self):
         controls = {(tuple(a[0]),a[1]) for a in (ORDERS,ACTIVITY)}

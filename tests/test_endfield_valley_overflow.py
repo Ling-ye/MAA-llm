@@ -16,6 +16,13 @@ class ValleyOverflowTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             budget(40,30,2,0)
 
+    def test_leftover_after_buying_stock_cannot_fund_another_item(self):
+        cap, price, stock = 1000, 20, 40
+        balance = cap + stock * price + price // 2
+        count = budget(balance, cap, stock, price)
+        self.assertEqual(count, stock)
+        self.assertEqual(budget(balance - count * price, cap, stock, price), 0)
+
     def test_reject_wrong_item(self):
         with self.assertRaisesRegex(ValueError, "not the current purchase dialog"):
             read_form(None, lambda roi, expected: None)
