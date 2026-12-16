@@ -106,6 +106,13 @@ def catalog():
             },
         ),
         DailyStage(
+            "home-cook-small-bobo",
+            production.cook_small_cookie,
+            automatic=False,
+            describe=lambda: {"recipe":production.SMALL_COOKIE,
+                              "maximum_portions_per_game_day":home_food.COOK_LIMIT},
+        ),
+        DailyStage(
             "home-feed-bobo",
             home_food.fill_bobo_trough,
             describe=lambda: "全部持有的波波饼；确认零库存不放、不用其他食物",
@@ -122,6 +129,9 @@ def recover_field(client, stage):
     from .daily_tasks import daily_field, exit_to_field, home_hub_ready
 
     frame = client.frame()
+    if isinstance(getattr(frame, "size", None), tuple):
+        from azur_cloud import check_duplicate_login
+        check_duplicate_login(frame)
     if daily_field(frame) or (stage.recover and stage.recover(client, frame)):
         return True
     if home_hub_ready(frame):

@@ -351,7 +351,7 @@ def main(argv=None):
                     report["status"] = "partial"
             from azur.home_production import home_checklist
             if any(step in results for step in ("harvest","home-crop-harvest","home-mill","home-workshop")):
-                report["home_checklist"] = home_checklist(results)
+                report["home_checklist"] = home_checklist({**Journal("daily-"+game_day()).rows, **results})
         if closing is not None:
             report["window_close"] = closing
         return report, 0 if ok else 2

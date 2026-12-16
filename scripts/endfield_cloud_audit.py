@@ -102,13 +102,18 @@ def checked_step(root, day, step, *, include_post_fight=True, receipt=None):
     if step == "environment-monitoring" and file != attempt_file(root, day, step):
         import endfield_cloud_navigation as nav
         original = attempt_file(root,day,step)
-        marker = nav.validate(root,original,day,PINS["endfield"][2],step=step)
+        tracked = "tracked_trace" in report.get("recovery", {})
+        if tracked:
+            if file != nav.retry_file(original) or report["recovery"] != nav.tracked_review(root,original,day,PINS["endfield"][2]):
+                raise ValueError("Changed tracked monitoring evidence")
+        else:
+            marker = nav.validate(root,original,day,PINS["endfield"][2],step=step)
         if file == nav.maps_file(original):
             if report.get("recovery") != nav.pending_map_cards(root, original, day, PINS["endfield"][2]):
                 raise ValueError("Monitoring card selection changed")
             if verified_monitor_review(root,day,file,report):
                 return "verified_supervised"
-        elif (file != nav.retry_file(original) or not nav.monitoring_stopped_at_map(marker["trace"])
+        elif not tracked and (file != nav.retry_file(original) or not nav.monitoring_stopped_at_map(marker["trace"])
                 or report.get("recovery") != {"monitor_original_sha256":sha(original),
                     "trace_sha256":sha(nav.proof_file(original))}):
             raise ValueError("Monitoring recovery receipt does not match the prior map failure")

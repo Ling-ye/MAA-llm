@@ -29,15 +29,17 @@ MANUAL_CHECKLIST = {
         "公招补槽单列四槽计时和许可变化。只用免费刷新，不加急、不动计时和六星槽。",
         "基建核对换班、收取、订单和无人机。已提交的只复核，新增待办另列。",
         "会客室单查 1–7 号，缺号列明，齐全才开交流并验收倒计时，不送不丢。",
+        "信用直达不会访问好友。先按 friend-visit 单独核对，未访问且无提交记录时用 mumu_guest.py ark-friend-step 和当次完整探针逐帧核对好友、好友列表和已有好友基建入口。禁用合并 Mall 补访，主题首页可能误入配置。",
         "信用领取和信用购物分别核对已领取状态、余额变化和新增售罄商品。已提交不重复购物。"),
     "gf2": ("先核免费饮品和餐品。优先定向精研 2 次，每次 30 点。按每日订单只补缺次，见 2/2 再开自主循环。标准同调消耗全部放在后面，禁补体。",
             "定向精研先核自主训练保存的关卡和配件效果。默认跳转未解锁自律不等于原配置不可用。余额自然恢复且确认未提交时按 docs/GF2-AUTONOMOUS.md 的 refresh-study 复核。",
+            "用 echo-plan-signin 核实回响计划当日签到，用 rest-room-order 复查休息室订单，另查周周乐和派遣各周档，已有领取记录仅复核，不能用战前补给或循环结算替代。",
             "战前补给按 docs/MUMU-EVIDENCE.md 绑定 slot 和 confirm_xy，点击前拒绝按 recover-prewar 复核，提交不明不重试。邮件到账但未清空按 reconcile-mail 复核。",
             "确认循环结束并核对奖励后复读体力。够一场时用已授权的最高可自律突破关消耗余量，不补体，不重放已提交的批次。",
             "收尾记录每日目标完成数和总数。体力非零时记录下一场最低消耗和报价证据。活跃领满不能代替逐项核对。",
             "按 docs/MUMU-DAILY.md 每日补办三项检查免费箱、浇水单项和活动物资。KF-1-5 过期后禁用旧凭证，按当期授权核验免费专用票、已通关、自律和扣券，不换用体力。",),
     "endfield": ("登录后用 workflow.py step --game endfield --step regional-tickets --mode execute --home-evidence <当前帧> 核对四号谷地与武陵余额、上限和溢出。",
-                 "先按地区留存尾款凭证。五仓逐单走原监督账本，按预约、报价和白色快速转交分别验收，不重装已有报价。",
+                 "先按地区留存尾款凭证。五仓在空箱页用 inspect-cargo 复核长按详情与释放后的空箱状态，再逐单走原监督账本，按预约、报价和白色快速转交分别验收，不重装已有报价。",
                  "分别核对两区弹性卖出 AutoSell 和弹性买入 AutoStockpile 的价格、数量、余额差。谷地礼物逐种核折扣、库存、余额与到账，仅精确 -80% 可买，其他折扣只记录未购。",
                  "两区回收和两处环境监测单独验收。监测每处核三张卡。单项终止后继续检查独立项目，最后执行 regional-audit。"),
     "azur": ("开场调用 azur_workflow.py daily --stage weapon-dungeon。蓝原无窗口且预检通过时加 --start，锁屏或断开时仍须核验原会话和实时画面。严格 >200，只打当天武备获取目标，确认选中第五级后自动战斗，手动三倍仅领一次。单列奇波因子突变。",
@@ -348,7 +350,8 @@ def facts(root, record, game, day, timestamp, max_attempts):
         row = azul.get(STAGE, {})
         if not row and legacy_spent(azul.get(LEGACY, {})):
             row = {"reason": "legacy_claim", "mutation": "not_applicable"}
-        if row.get("status") == "verified" or row.get("mutation") in ("occurred", "not_occurred"):
+        if (row.get("status") == "verified" or row.get("mutation") in ("occurred", "not_occurred")
+                or (row.get("reason") == "stamina_not_over_200" and row.get("evidence"))):
             receipt = Path(row["evidence"]) / "receipt.json"
             sealed = proof(receipt)
             if read(local_file(root, sealed["path"])) != {"task": STAGE, **row}:
@@ -393,6 +396,9 @@ def route_plan(game, hits, policy, day=None):
         from azur.weapons import preview
         result.pop("character_experience", None)
         result["weapon_dungeon"] = preview(day)
+        result["opening_command"] = ("python scripts/azur_workflow.py daily --stage weapon-dungeon"
+                                     + ("" if hits else " --start"))
+        result["opening_review"] = "核验武备回执或体力跳过回执，不能仅用收尾体力推断未开战"
     if game in MANUAL_CHECKLIST:
         result["manual_checklist"] = list(MANUAL_CHECKLIST[game])
     return result
@@ -460,7 +466,10 @@ def step(args, root, policy, *, observe=inventories, ready=route_ready, targets=
                 return {"status": "report_pending", "game": pending, "report": rendered}, 0
             remaining = [game for game in ORDER if game not in results]
             if not remaining:
-                return {"status": "batch_complete"}, 0
+                # Delivery is terminal for scheduling even when gameplay is partial.
+                gaps = {game: item["evidence"]["status"] for game, item in results.items()
+                        if item.get("evidence", {}).get("status") in ("partial", "blocked")}
+                return {"status": "batch_complete", **({"incomplete_games": gaps} if gaps else {})}, 0
             if pair:
                 # Only the caller receiving parallel_ready dispatches fresh work.
                 return {"status": "parallel_in_progress", "remaining": clouds_left}, 0

@@ -87,6 +87,9 @@ RELEVANT = {"Tasker.Task.Starting", "Tasker.Task.Failed", "Tasker.Task.Succeeded
 
 MONITOR_ROUTES = ("ObservantSableChestedFowlbeast", "Waterlamp", "XiraniteNexus",
                   "BambooWaterChimes", "WitheredBranches", "CloudrestEcoSite")
+# These rotating cards also use QuickTeleportSelect. They are not part of
+# the older six-route recovery contract.
+ROTATING_TELEPORTS = ("PierWaterwheel", "WaterTemperatureController")
 MONITOR_ANCHOR = "__ScenePrivateMapWulingMarkerStoneEnterWorldWulingMarkerStoneRestrictedArea"
 
 
@@ -101,7 +104,7 @@ def monitoring_patch():
             "box_index":3, "action":"Click", "max_hit":1, "post_delay":600,
             "pre_wait_freezes":{"time":150,"target":[1040,638,170,48]}, "next":next_nodes}
     result = {}
-    for route in MONITOR_ROUTES:
+    for route in MONITOR_ROUTES + ROTATING_TELEPORTS:
         native = route + "QuickTeleport"
         fallback = "DotMonitor" + route
         result[native+"Select"] = {"next":[native, fallback]}
@@ -122,6 +125,47 @@ def monitoring_patch():
         "box_index":2, "action":"Click", "max_hit":1, "post_wait_freezes":400,
         "next":["__ScenePrivateMapAnyEnterMapOverviewSuccess"]}
     return result
+
+
+def check_tracked(scope, pid, parent):
+    if any(p != pid or "Photo" in d.get("name", "") for _, p, _, d in scope):
+        raise ValueError("Another process or camera action is present")
+    failed = [(d["name"], d.get("reason"), d.get("parent_task_id")) for _,_,e,d in scope
+              if e == "Node.PipelineNode.Failed"]
+    if failed != [(r+"QuickTeleportSelect", "recognition_timeout", parent) for r in ROTATING_TELEPORTS] + [
+            ("EnvironmentMonitoringLoop", "action_failed", 0)]:
+        raise ValueError("Not the two pre-teleport timeouts")
+    for route in ROTATING_TELEPORTS:
+        expected = [route+"Job", route+"Execute", "Accept"+route, "GoTo"+route+"Mission",
+                    route+"TrackOrGoTo", "Track"+route, route+"InQuickTeleportMap",
+                    route+"QuickTeleportSelect"]
+        for event in ("Node.Action.Starting","Node.Action.Succeeded"):
+            names = [d["name"] for _,_,e,d in scope if e == event and route in d.get("name","")]
+            # The outer Job finishes after all its child navigation actions.
+            order = expected if event.endswith("Starting") else expected[1:] + expected[:1]
+            if names != order + [route+"Failed"]:
+                raise ValueError("Unconfirmed route or additional action")
+
+
+def tracked_review(root, original, day, commit):
+    run = artifacts(root, original, day, commit, MONITORING)
+    proof = original.with_suffix(".tracked")
+    review = json.loads(proof.read_text("utf8"))
+    if review["original_sha256"] != digest(original) or review["scope"] != STEPS[MONITORING][1]:
+        raise ValueError("Wrong monitoring task")
+    before, after = [(run/file).stat().st_mtime for file in ("before.png","after.png")]
+    validate_trace(review["trace"], before, after, MONITORING, tracked=True)
+    return {"tracked_trace": digest(proof), "original": digest(original)}
+
+
+def tracked_patch():
+    rules = {}
+    for region, route in zip(("Outskirts","MarkerStone"), ROTATING_TELEPORTS):
+        rules[region+"MonitoringTerminalLoop"] = {
+            "next": ["[JumpBack]"+route+"Job", "EnvironmentMonitoringTerminalFinish"]}
+        rules[route+"Execute"] = {"next":["GoTo"+route+"Mission"]}
+        rules["Accept"+route] = {"enabled": False}
+    return rules
 
 
 def maps_file(original):
@@ -257,7 +301,7 @@ def events_from_log(path, before, after):
     return events
 
 
-def validate_trace(events, before, after, step=STEP):
+def validate_trace(events, before, after, step=STEP, *, tracked=False):
     minimum = 0 if step == CURRENCY_NOOP else 0.000001
     if not minimum <= after - before <= (600 if step == MONITORING else 90):
         raise ValueError("Unexpected task duration")
@@ -323,6 +367,9 @@ def validate_trace(events, before, after, step=STEP):
             return any(pid == start[1] and event == "Node.PipelineNode.Failed"
                        and detail.get("name") == node and detail.get("reason") == reason and predicate(detail)
                        for _, pid, event, detail in scope)
+        if tracked:
+            check_tracked(scope, start[1], start[3]["task_id"])
+            return
         if not (failed("BambooWaterChimesQuickTeleportSelect", "recognition_timeout",
                        lambda d: d.get("parent_task_id") == start[3]["task_id"])
                 and failed("EnvironmentMonitoringLoop", "action_failed",

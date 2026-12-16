@@ -41,7 +41,10 @@ COMMISSION_SHAPES = frozenset({
     "fa54cb080251269d18c76c9bf9e29f8355bde51c8f528d908821c5f4f7f552dd",
     "97493faa3e003650c6d524e77f761750c2b5002b77a5f84d1253c5f3825f29bb",
 })
-FIXED_TEXT = {TITLE_TEXT: (TITLE_RECT, (961, 913)), COMMISSION_TEXT: (COMMISSION_RECT, (1254, 1002))}
+ACTIVITY_TEXT = "gf2-activity-text"
+ACTIVITY_RECT = (1075, 981, 1162, 1031)
+REST_BACK = "gf2-rest-back"
+FIXED_TEXT = {REST_BACK: ((30, 28, 110, 102), (70, 65)), ACTIVITY_TEXT: (ACTIVITY_RECT, (1119, 1001)), TITLE_TEXT: (TITLE_RECT, (961, 913)), COMMISSION_TEXT: (COMMISSION_RECT, (1254, 1002))}
 
 
 # The updated unobstructed home label varies by a few 195-level boundary
@@ -64,12 +67,59 @@ def occupied_tiles_digest(core, width, height, step=3):
     return hashlib.sha256(bytes(n >= 2 for n in tiles)).hexdigest()
 
 
+def check_rest_order(original, live, xy):
+    import io
+    from PIL import Image
+    with Image.open(io.BytesIO(original)) as a, Image.open(io.BytesIO(live)) as b:
+        need(a.size == b.size == (1920, 1080) and list(xy) == [1710, 468],
+             "Unexpected rest-room order layout")
+        for box in ((595,408,1060,525), (1600,434,1822,498), (793,54,1000,91), (594,159,837,207)):
+            need(a.crop(box).tobytes() == b.crop(box).tobytes(), "Daily order changed")
+        colors = b.convert("RGB").crop((1610,445,1810,491)).getcolors(10000)
+        need(sum(n for n,(r,g,blue) in colors if r>110 and r>1.5*max(g,blue)) > 5000
+             and sum(n for n,color in colors if min(color)>210) > 65, "No red claim button")
+
+
+def rest_back(width, height, lumas):
+    need((width, height) == (80, 74) and len(lumas) == 5920, "Wrong return control crop")
+    core = {i for i, v in enumerate(lumas) if v >= 194}
+    need(180 <= len(core) <= 215 and
+         all(abs(i%width - (29 + abs(i//width - 36.5))) <= 4 for i in core)
+         and set(range(17, 57)) <= {i//width for i in core}, "Missing isolated return chevron")
+    xs, ys = [i%width for i in core], [i//width for i in core]
+    return {"pixels": core, "box": (min(xs), min(ys), max(xs), max(ys)),
+            "center": (sum(xs)/len(xs), sum(ys)/len(ys)), "digest": pixel_mask_digest(core)}
+
+
+def activity_text(width, height, lumas):
+    """Animated home background, fixed Activity label. No reward actions."""
+    need((width, height) == (87, 50) and len(lumas) == width * height,
+         "Activity control requires its exact home crop")
+    core = {i for i, v in enumerate(lumas) if v >= 195}
+    need(265 <= len(core) <= 276 and
+         pixel_mask_digest(i for i, v in enumerate(lumas) if v >= 200) ==
+         "383abba6d3fced5f1a827bdecd24c8a126588367a03dc0f6fb3ba5780292c9fd" and
+         occupied_tiles_digest(core, width, height) ==
+         "9893477d23b36bdd6841b8f36fb428069a2776c9f5105a262636237aa5bfc643",
+         "Home Activity label changed or obscured")
+    xs, ys = [i % width for i in core], [i // width for i in core]
+    return {"pixels": core, "box": (min(xs), min(ys), max(xs), max(ys)),
+            "center": (sum(xs)/len(xs), sum(ys)/len(ys)), "digest": pixel_mask_digest(core)}
+
+
 def commission_text(width, height, lumas):
     """Match a calibrated, undimmed navigation label without exact edge pixels."""
     need((width, height) == (87, 50) and len(lumas) == width * height,
          "commission control requires the exact fixed crop size")
     core = {i for i, v in enumerate(lumas) if v >= 195}
     digest = pixel_mask_digest(core)
+    # The current title art leaves the same bright core across moving backgrounds.
+    bright = {i for i, v in enumerate(lumas) if v >= 200}
+    if (310 <= len(core) <= 318 and pixel_mask_digest(bright) ==
+            "fadf4cf05c576ade87fcbdac45cec5960225d45b7e28b534597cc17bd85848fd"):
+        xs, ys = [i % width for i in bright], [i // width for i in bright]
+        return {"pixels": bright, "box": (min(xs), min(ys), max(xs), max(ys)),
+                "center": (sum(xs)/len(xs), sum(ys)/len(ys)), "digest": pixel_mask_digest(bright)}
     need(375 <= len(core) <= 388, "reviewed home commission text mask did not match")
     xs, ys = [i % width for i in core], [i // width for i in core]
     box = min(xs), min(ys), max(xs), max(ys)
@@ -278,6 +328,10 @@ def checked_png(data, anchor=None, profile="exact"):
         return list(dims),dark_glyph(x2-x1,y2-y1,anchor_lumas)
     if profile == TITLE_TEXT:
         return list(dims),title_text(x2-x1,y2-y1,anchor_lumas)
+    if profile == REST_BACK:
+        return list(dims),rest_back(x2-x1,y2-y1,anchor_lumas)
+    if profile == ACTIVITY_TEXT:
+        return list(dims),activity_text(x2-x1,y2-y1,anchor_lumas)
     if profile == COMMISSION_TEXT:
         return list(dims),commission_text(x2-x1,y2-y1,anchor_lumas)
     return list(dims),anchor_digest.hexdigest()
@@ -505,6 +559,12 @@ def gesture(root, guest, action, receipt, xy, *, reviewed, navigation, item, aut
             if before.get("guest_identity"):
                 need(before["guest_identity"] == expected["identity"],
                      "guest identity changed since item reservation")
+            if item in ("echo-plan-signin", "rest-room-order"):
+                from mumu_daily import game_day
+                need(action == "tap" and list(xy) == before["facts"].get("confirm_xy")
+                     and before["day"] == game_day(utcnow()) and not expected.get("navigation_anchor")
+                     and before["guest_proof"]["sha256"] == sha(contained(root,receipt).read_bytes()),
+                     "Only the original full-frame reward reservation may be used")
             if item == "targeted-study":
                 from gf2_study_review import same_confirmation
                 need(action == "tap" and list(xy) == before["facts"]["confirm_xy"],
@@ -525,8 +585,21 @@ def gesture(root, guest, action, receipt, xy, *, reviewed, navigation, item, aut
                      "activity attempt permits one exact entry tap from its reserved GF2 proof")
         else:
             from mumu_daily import current_items, load_record
-            need(not any((load_record(root,"gf2",name,utcnow()) or {}).get("status") == "reserved"
-                         for name in current_items(root, "gf2", utcnow())), "finish the reserved GF2 item before unscoped navigation")
+            reserved = [name for name in current_items(root, "gf2", utcnow())
+                        if (load_record(root, "gf2", name, utcnow()) or {}).get("status") == "reserved"]
+            if reserved in (["echo-plan-signin"], ["rest-room-order"]):
+                last = load(unresolved(root))
+                origin = load_record(root, "gf2", reserved[0], utcnow())["before"]
+                need(last.get("item") == reserved[0] and last.get("status") == "captured_unverified"
+                     and origin.get("guest_identity") == expected["identity"]
+                     and last["probe_sha256"] == load(contained(root, origin["guest_proof"]["path"]))["integrity_sha256"]
+                     and stamp(last["submitted_at"]) < stamp(expected["captured_at"])
+                     and action == "tap" and list(xy) == [960, 945]
+                     and expected.get("navigation_anchor", {}).get("rect") == [810, 908, 1110, 982]
+                     and "profile" not in expected["navigation_anchor"],
+                     "Only dismiss the reviewed reward once")
+            else:
+                need(not reserved, "finish the reserved GF2 item before unscoped navigation")
         source_meta = {}
         source_latch = None
         if material_batch or item in ("daily-rewards", "daily-free-box", "commission-rest-rewards"):
@@ -599,6 +672,14 @@ def gesture(root, guest, action, receipt, xy, *, reviewed, navigation, item, aut
             original = contained(root, expected["frame"]["path"]).read_bytes()
             need(sha(original) == expected["frame"]["sha256"], "Study proof changed")
             same_confirmation(original, image, xy)
+        elif item in ("echo-plan-signin", "rest-room-order"):
+            from gf2_prewar import check_row
+            original = contained(root, expected["frame"]["path"]).read_bytes()
+            need(sha(original) == expected["frame"]["sha256"], "Reward proof changed")
+            if item == "rest-room-order":
+                check_rest_order(original, image, xy)
+            else:
+                check_row(original, image, xy)
         elif item == "prewar-signin" and "confirm_xy" in before["facts"]:
             from gf2_prewar import check_before_input
             from mumu_daily import game_day
@@ -671,7 +752,7 @@ def gesture(root, guest, action, receipt, xy, *, reviewed, navigation, item, aut
 
 def main(argv=None, *, root=ROOT, load_config=config, command=run, authorize=require_execution):
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument("action", choices=("probe","tap","swipe","acknowledge","source-daily-reward","source-free-claim","source-material-sweep"))
+    p.add_argument("action", choices=("probe","tap","swipe","ark-friend-step","acknowledge","source-daily-reward","source-free-claim","source-material-sweep"))
     p.add_argument("--game", choices=(*PACKAGES,"endfield"), required=True)
     p.add_argument("--probe-proof")
     p.add_argument("--reviewed-frame", action="store_true")
@@ -697,6 +778,13 @@ def main(argv=None, *, root=ROOT, load_config=config, command=run, authorize=req
                  "dark-glyph needs an explicit GF2 navigation anchor")
             result={**record_frame(root,guest.capture(),a.anchor,a.anchor_profile),"status":"guest_frame_ready_not_game_verification",
                     "game_action_performed":False}
+        elif a.action == "ark-friend-step":
+            need(a.game == "arknights" and a.probe_proof and a.reviewed_frame
+                 and a.item == "friend-visit" and a.anchor_profile == "exact"
+                 and not (a.xy or a.navigation or a.anchor or a.reason),
+                 "Use the full reviewed Arknights friend-visit probe only")
+            from ark_friend_navigation import checked_step
+            result = checked_step(guest, a.probe_proof, authorize)
         elif a.action == "acknowledge":
             need(a.probe_proof and a.anchor_profile=="exact" and not (a.xy or a.item or a.navigation or a.anchor),
                  "acknowledgment takes a fresh probe and reason, never input")

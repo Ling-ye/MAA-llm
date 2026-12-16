@@ -25,12 +25,14 @@ class WeaponDungeonTest(TestCase):
     def test_threshold_is_strict(self):
         for value in (0, 199, 200):
             with self.subTest(value=value), tempfile.TemporaryDirectory() as tmp, \
-                    patch.object(wd,"open_commission",return_value="commission"), \
+                    patch("azur.state.frame_file"), patch.object(wd,"open_commission",return_value="commission"), \
                     patch.object(wd,"stamina",return_value=value), \
                     patch.object(wd,"leave_commission") as leave:
                 client, j = Mock(), Journal("daily-"+wd.game_day(),Path(tmp))
                 result=wd.run_weapon(client,j)
                 self.assertEqual(result["status"],"nothing_available")
+                self.assertEqual(json.loads((Path(result["evidence"])/"receipt.json").read_bytes()),
+                                 {"task": wd.STAGE, **result})
                 self.assertEqual(result["mutation"],"not_applicable")
                 client.click.assert_not_called()
                 leave.assert_called_once_with(client)

@@ -16,6 +16,18 @@ def page(frame):
         return None
     claim = control(frame, "claim-all")
     empty = control(frame, "empty-unlocked") or control(frame, "empty-unlock-label")
+    if not claim and not empty and tabs == ["tasks"] and isinstance(getattr(frame, "size", None), tuple):
+        # The seasonal art changes the button background. Require the same
+        # selected task tab, title, close, login card and both claim labels.
+        from .home_food import rows, unique
+        def find(box, text):
+            return unique(rows(frame, box), (text,))
+        if (find((0, 0, 360, 105), "普罗米利亚游记")
+                and find((260, 590, 480, 702), "登录游戏")
+                and find((270, 828, 470, 899), "领取")):
+            button = find((1500, 780, 1910, 930), "一键领取")
+            if button and 1630 < button[1][0] < 1860 and 842 < button[1][1] < 881:
+                claim = button[1]
     if bool(claim) != bool(empty):
         return tabs[0], claim
 

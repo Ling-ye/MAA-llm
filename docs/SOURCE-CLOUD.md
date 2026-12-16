@@ -8,6 +8,35 @@
 | 少前 2 | MaaGF2Exilium v2.8.6 | 上游 install.py 装配源码 agent、任务和资源。源码安装中的 MaaGF2Exilium.exe 可选择中文模拟器资源，MuMu 的 daily-rewards 阶段通过源码运行时识别并点击日活领取按钮，复用现有预约与 guest 画面证据。旧版 PC 适配器仍要求 v2.8.4 |
 | 终末地 | MaaEnd v3.4.0-beta.5 | 源码 CloudShell 载入国服云网页。MaaFramework Python 直接连接 CloudWeb 控制器，依次加载国服、云游戏、云网页三层资源，有自定义节点的任务绑定源码 Go 和 C++ 代理 |
 
+## 仓储材料身份复核
+
+跨区查看时，如果仓储页与材料详情的库存不一致，先停止装填。获准前往四号谷地时可通过 `inspect --page valley-hub` 单独导航到枢纽基地区，再核实当前区域、仓库和新材料图。不能把跨区库存差异自动解释为足量。
+
+进入指定仓库，选择货物类型后先核对空箱和货物清单。普通鼠标移动可能只触发云客户端的浮球。用 `endfield_cloud.py inspect-cargo --step transfer-<节点> --cell <列> <行> --home-evidence <当前帧> --execute` 在原 CloudWeb 窗口长按单个图标，保存按住时的详情和松开后的页面。列、行从 1 开始，只接受首屏完整的 5 列 4 行。核实同一物料名称、单件体积、库存和货箱容量，确认松开后仍为空箱。详情不清、装箱进度变化或释放异常时停止该仓，不能推断名称。
+
+在装有 RapidOCR ONNX Runtime 和 Pillow 的本机视觉环境中执行 `python scripts/endfield_cloud.py cargo-check --review <inspection.json>`。它仅离线识别，拒绝 `--execute`。三种倍率分别读取名称、货物卡库存、详情库存和单件体积。支持本次核过的两种位置与物料组合，其他布局需要独立审阅。冲突、低库存、无法整除、超过数量限制或低置信度时不得预约。返回数量表示满箱所需数量，不能当作可用库存。
+
+对于 inspect-cargo 采集的材料图，只有返回 consistent 且 hashes_bound_at_capture 为 true 时，才可将完整输出放入装箱审核的 cargo_check 字段。预约和报价提交前分别核对该字段、节点、库存、数量及原图哈希。旧版未绑定截图的复核结果只作排查。仍需查看当前库存、空箱、控制和报价状态，且操作者已授权。
+
+此检查没有装填、报价、发单或接单动作。后续仍按逐仓账本处理。会客室的独立超时需要复核原始失败和动作轨迹，不能释放任何仓储未决提交。
+
+## 只续办已接取的两张监测卡
+
+仅在同日原始任务明确失败、两处终端都显示另外两张已收录、对应任务均为「前往任务」时检查此入口。原任务的时间段、进程、父任务、版本、首尾画面、两条动作链均需匹配。保留完整的框架事件，包括任务边界、开始、成功、失败及失败原因。
+
+在原 .attempt.json 同目录独立保存 .attempt.tracked 文件。使用与原监测证明一致的 original_sha256、scope 和 trace 数组。先调用 `tracked_review` 离线核对。仅当码头水车与净水温控装置都在快捷传送选择后超时、未触发拍摄，才可使用 `endfield_cloud.py run --step environment-monitoring --resume-tracked --execute --home-evidence <当前终端图>`。该次仅允许两张已接取任务的「前往」，不重新接取。一次恢复后复核两个终端的六张卡，任何未决保留原图和回执。
+
+本船会客室在打开线索库时识别超时，核实已停止后，可将此阶段原始事件数组存为 .attempt.trace，将该回执的 SHA-256 单独存为 .attempt.review。仅允许独立的好友、监测或空闲退出继续，不能再提交该舱室任务。
+
+## 报价失败复核
+
+官方云端的报价列表可能因压缩而丢失黄色标记。首行票券模板、连通区域、原价格分档、数量与余额约束仍同时生效。游戏容量与个人策略停卖线分别核验。
+
+1. 检查原任务已终止、版本、请求与前后画面哈希。人工核对完整框架日志及同一任务的 sell-nodes.jsonl。只接受谷地第一件未达标、第二件达标后停在好友价页面且从未进入出售或武陵操作的完整顺序。出现成交、未知或证据缺失不得继续。
+2. 复核人将原 .attempt.json 的最后一个后缀替换为 .review 作为**新文件名**，保留原文件。写入 JSON，attempt 为原文件 SHA-256，trace 为该次 sell-nodes.jsonl 的 SHA-256，terminal 为 failed_before_trade。该复核只确认没有成交，不能代替成功回执。
+3. 再次确认两区余额、当前页面和授权。只允许一次 `endfield_cloud.py run --step elastic-sell --resume-price --home-evidence <当前帧> --execute`。原失败与独立的 .recovery.attempt.json 同时保留，核验时绑定原复核摘要。按两区实际数量、单价、库存及券差额验证。已提交或有恢复记录时不再发起。
+4. 码头水车、净水温控装置也使用限一次的备用传送文字识别。旧六路线恢复凭据不能套用在这些轮换卡片上。缺卡、导航超时、拍照、领取分别核对。终止且哈希吻合的监测失败可与地区日常、好友、舱室和空闲关窗分别检查，不代表监测已完成。
+
 ## 取得和构建
 
 在本仓库运行以下命令。源码默认放在被 Git 忽略的 `tools/sources`。多个 worktree 可以用 `MAA_SOURCE_ROOT` 指向同一份已有源码，也可在本地 runtime.json 设置 `source_root`。Git 未加入 PATH 时，可以用 `MAA_GIT` 指定可执行文件。fetch 会核对实际 Git 根目录和提交，已有不同提交的源码树会报告差异。

@@ -224,8 +224,17 @@ def run_food(client, journal, phase):
     key = COOK_KEY if phase=="cook" else FEED_KEY
     journal.require_resolved(key)
     prior = journal.rows.get(key, {})
+    remaining = None
     if prior.get("status") == "verified":
-        return prior
+        if phase == "feed":
+            from .bobo_table import second_stack
+            remaining = second_stack(journal)
+        if not remaining:
+            return prior
+        second = key + "/remaining-" + str(remaining[0])
+        journal.require_resolved(second)
+        if second in journal.rows:
+            return journal.rows[second]
     from azur.session import Sighting
     from azur_cloud import CloudDisconnected, InputPaused
     try:
@@ -239,13 +248,43 @@ def run_food(client, journal, phase):
         if tab_title(current,phase):
             close_food_panel(client,phase)
         raise
-    view = food_view(frame, phase)
+    try:
+        view = food_view(frame, phase)
+    except (Sighting, CloudDisconnected, InputPaused):
+        raise
+    except RuntimeError:
+        if phase != "feed" or not unique(rows(frame, TITLE), ("奇波餐桌",)):
+            raise
+        from azur_cloud import ScreenTimeout
+        def ready(im):
+            try:
+                return food_view(im, phase)
+            except (Sighting, CloudDisconnected, InputPaused):
+                raise
+            except RuntimeError:
+                return False
+        try:
+            frame = client.wait(ready, timeout=12, description="stable dining inventory")
+            view = food_view(frame, phase)
+        except ScreenTimeout:
+            current = client.frame()
+            if tab_title(current, phase):
+                close_food_panel(client, phase)
+            raise
     if view is None:
         raise RuntimeError("Unverified 波波饼 panel")
     from .bobo_table import Table, transfer
     if isinstance(view, Table):
         from .daily_tasks import daily_field, exit_to_field, home_hub_ready, point
-        result = transfer(client, journal, frame)
+        result = transfer(client, journal, frame, remaining=remaining)
+        if not remaining and result.get("status") == "verified":
+            from .bobo_table import second_stack
+            next_stack = second_stack(journal)
+            if next_stack:
+                other = transfer(client, journal, client.frame(), remaining=next_stack)
+                result = {"status": "verified" if other["status"] == "verified" else "partial",
+                          "item": FOOD, "quantity": result["quantity"] + other.get("quantity", 0),
+                          "stacks": [result, other]}
         client.key("esc")
         back = client.wait(lambda im: home_hub_ready(im) or daily_field(im)
                            or point(im, "daily", "menu-home"), timeout=14,
@@ -256,6 +295,8 @@ def run_food(client, journal, phase):
             client.key("esc")
             client.wait(daily_field, description="field after dining menu")
         return result
+    if remaining:
+        raise RuntimeError("Need an icon-only table for a remaining stack")
     quantity = target_amount(view, phase)
     if quantity == 0:
         result = journal.submit(key, frame, lambda: ({
@@ -315,6 +356,8 @@ def close_food_panel(client, phase):
 
 
 def cook_bobo(client, journal):
+    if any(k.startswith(COOK_KEY+"/job-") for k in journal.rows):
+        raise RuntimeError("Review the existing cooking queue, do not submit another recipe")
     return run_food(client, journal, "cook")
 
 

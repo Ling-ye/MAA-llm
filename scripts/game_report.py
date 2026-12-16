@@ -78,6 +78,10 @@ def report(label, evidence):
         from azur.activity_status import track_line
         for key, title in (("daily-activity", "日活"), ("weekly-activity", "周活")):
             track = evidence["activity_checks"][key]
+            if track.get("unread_rows"):
+                rows.append((title, track_line(title, track), "五档宝箱已领", "任务行待复核",
+                             "画面未读清 " + "、".join(track["unread_rows"])))
+                continue
             checked = track["status"] == "checked"
             locked = "、".join(k for k, v in track["tiers"].items() if v == "locked")
             rows.append((title, track_line(title, track), "可领档已核清" if checked else "",

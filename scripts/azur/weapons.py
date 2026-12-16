@@ -308,7 +308,9 @@ def run_weapon(client, journal):
     if available is None:
         raise RuntimeError("原初之流未核实")
     if available <= THRESHOLD:
-        outcome = skip("stamina_not_over_200", available)
+        outcome = journal.observe(STAGE, frame, status="nothing_available", stage=name,
+                                  reason="stamina_not_over_200", remaining_stamina=available,
+                                  claims=0, mutation="not_applicable", input_sent=False)
         leave_commission(client)
         return outcome
     try:

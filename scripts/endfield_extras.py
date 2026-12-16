@@ -488,6 +488,12 @@ def cloud_sell_overrides():
     rules["AutoSellFriendsPriceCurrentAreaRecognition"] = {
         "roi": [530, 230, 240, 355], "lower": [235, 205, 0], "upper": [255, 255, 70]}
 
+    # Preserve the first-ticket template and connected-component size. The
+    # thin yellow marker loses its pure RGB core in compressed CloudWeb frames.
+    rules["AutoSellFriendsPricesExpectedGoToHighlightRecognition"] = {
+        "roi": "AutoSellFriendsPriceFirstTicketRecognition", "roi_offset": [-254, -13, -8, 16],
+        "lower": [230, 205, 0], "upper": [255, 255, 67], "connected": True, "count": 15}
+
     # The HUD can match the cap OCR box while its animated digits still read zero.
     # Only a positive, cached cap may lead to inventory scanning and later selling.
     for region in ("ValleyIV", "Wuling"):

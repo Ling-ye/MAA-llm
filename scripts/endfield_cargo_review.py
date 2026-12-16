@@ -1,0 +1,132 @@
+"""Read the material list and the held-item tooltip without a game controller."""
+import json
+from pathlib import Path
+import re
+
+from supervised_evidence import contained, sha
+
+
+def reconcile(labels, capacity):
+    """Every scale must agree, including any disagreement between UI sources."""
+    name, card, detail, volume = labels
+    if not all(re.fullmatch(r"[0-9]{1,7}", s) for s in (card, detail, volume)):
+        raise ValueError("Incomplete material numbers")
+    card, detail, volume = map(int, (card, detail, volume))
+    if not volume or type(capacity) is not int or not 0 < capacity <= 100000:
+        raise ValueError("Invalid item volume or capacity")
+    quantity, remainder = divmod(capacity, volume)
+    if card != detail:
+        status = "stock_conflict"
+    elif remainder or not 1 <= quantity <= 6000:
+        status = "invalid_quantity"
+    elif card < quantity:
+        status = "low_stock"
+    else:
+        status = "consistent"
+    return dict(status=status, item_name=name, card_stock=card, detail_stock=detail,
+                capacity=capacity, item_volume=volume,
+                quantity=None if remainder else quantity, game_action_performed=False)
+
+
+def read_detail(frame, cell, recognize):
+    from PIL import ImageOps
+    import numpy as np
+    # The tooltip flips above or below the selected cell. Don't extrapolate
+    # from its position or from a similar item icon.
+    if cell == [2, 3]:
+        boxes = [(195,10,330,41), (125,449,180,468), (264,414,343,437), (134,415,157,434)]
+        name = "蓝铁装备原件"
+    elif cell == [2, 1]:
+        boxes = [(197,220,326,252), (123,224,183,242), (294,649,358,676), (134,191,161,210)]
+        name = "赤铜耐压罐"
+    else:
+        raise ValueError("Uncalibrated tooltip. Review the original material detail")
+    gray = frame.convert("L")
+    crops = []
+    for box in boxes:
+        region = ImageOps.autocontrast(gray.crop(box))
+        if np.asarray(region).mean() < 128:
+            region = ImageOps.invert(region)
+        for scale in (3, 4, 5):
+            enlarged = region.resize((region.width * scale, region.height * scale))
+            crops.append(np.asarray(enlarged.convert("RGB")))
+    readings, _ = recognize(crops)
+    if len(readings) != len(crops) or any(not score >= .9 for _, score in readings):
+        raise ValueError("Material OCR inconclusive")
+    labels = []
+    for i in range(0, len(crops), 3):
+        values = {text.strip() for text, _ in readings[i:i+3]}
+        if len(values) != 1:
+            raise ValueError("Material readings disagree across scales")
+        labels.append(values.pop())
+    if labels[0] != name:
+        raise ValueError("Unrecognized material name")
+    if cell == [2,3]:
+        if not labels[2].startswith("仓储"):
+            raise ValueError("Missing warehouse label")
+        labels[2] = labels[2].removeprefix("仓储")
+    return labels
+
+
+def inspect_saved(root, review, recognize=None):
+    from PIL import Image
+    from endfield_cloud_regions import cargo_unchanged
+    from endfield_valley_transfer import NODES, WULING
+    path = contained(root, review)
+    folder = path.parent
+    if (path.name != "inspection.json" or folder.parent != (Path(root)/"runs").resolve()
+            or not re.fullmatch(r"cargo-inspection-[0-9a-f]{32}", folder.name)):
+        raise ValueError("Use a local cargo inspection receipt")
+    record = json.loads(path.read_bytes())
+    if record["node"] not in (NODES | WULING) or record["status"] not in (
+            "detail_review_required", "inspect_before_and_after"):
+        raise ValueError("Unresolved material inspection")
+    hashes = {}
+    for role, filename in (("before","before.png"),("detail","detail.png"),("screen","released.png")):
+        image = contained(root, record[role])
+        if image != folder/filename or image.stat().st_size > 16 * 1024 * 1024:
+            raise ValueError("Mismatched inspection evidence")
+        hashes[filename] = sha(image.read_bytes())
+    if "frame_hashes" in record and record["frame_hashes"] != hashes:
+        raise ValueError("Cargo evidence changed")
+    if not cargo_unchanged(folder/"before.png", folder/"released.png"):
+        raise ValueError("Box state changed during material inspection")
+    if recognize is None:
+        from rapidocr_onnxruntime import RapidOCR
+        recognize = RapidOCR(use_cls=False, intra_op_num_threads=2, inter_op_num_threads=1).text_rec
+    with Image.open(folder/"detail.png") as frame:
+        if frame.size != (1280,720):
+            raise ValueError("Unexpected material screenshot size")
+        labels = read_detail(frame, record["cell"], recognize)
+    result = reconcile(labels, record["capacity"])
+    return {**result, "node":record["node"], "frame_hashes":hashes,
+            "hashes_bound_at_capture":"frame_hashes" in record, "inspection_sha256":sha(path.read_bytes())}
+
+
+def check_reservation(root, frame):
+    """Bind the offline result to the reviewed live tooltip, not a different depot."""
+    detail = contained(root, frame["supporting_evidence"]["item_identity"]["path"])
+    if not detail.parent.name.startswith("cargo-inspection-"):
+        return  # Original supervised screenshots have their own review path.
+    result = frame.get("cargo_check")
+    if not isinstance(result, dict) or result.get("status") != "consistent":
+        raise ValueError("Missing or ambiguous cargo inventory check")
+    manifest = detail.with_name("inspection.json")
+    raw = manifest.read_bytes()
+    record = json.loads(raw)
+    if (detail.name != "detail.png" or manifest.parent.parent != (Path(root)/"runs").resolve()
+            or sha(raw) != result.get("inspection_sha256")
+            or result.get("hashes_bound_at_capture") is not True
+            or record.get("status") != "detail_review_required"
+            or record.get("empty_indicators_unchanged") is not True
+            or record.get("node") != frame["node"] or result.get("node") != frame["node"]
+            or record.get("capacity") != frame["capacity"]):
+        raise ValueError("Unbound or mismatched material inspection")
+    hashes = {name: sha(contained(root, detail.with_name(name)).read_bytes())
+              for name in ("before.png", "detail.png", "released.png")}
+    if result.get("frame_hashes") != hashes or record.get("frame_hashes") != hashes:
+        raise ValueError("Changed material inspection frames")
+    if (any(result.get(key) != frame[key] for key in ("item_name","quantity","capacity","item_volume"))
+            or result.get("card_stock") != frame["stock_quantity"]
+            or result.get("detail_stock") != frame["stock_quantity"]):
+        raise ValueError("The material card, tooltip and reviewed quantity must agree")

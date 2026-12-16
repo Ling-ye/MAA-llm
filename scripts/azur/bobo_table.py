@@ -38,6 +38,15 @@ def icon_slots(frame, reference, centres, y):
             yield x
 
 
+def corroborate(original, extra):
+    if (sum(score >= .85 for _, score in extra) < 2 or any(not text.removeprefix("+").isdigit()
+                               for text, score in extra)
+            or len({text.removeprefix("+") for text, _ in extra}) != 1
+            or original.removeprefix("+") != extra[0][0].removeprefix("+")):
+        raise RuntimeError("Unreadable dining inventory; no quantity inferred")
+    return extra[0]
+
+
 def read_table(frame):
     from .home_food import rows, safe_panel, tab_title
     import numpy as np
@@ -60,15 +69,36 @@ def read_table(frame):
     # The gold mixed-food button is outside this grid. Never select it.
     regions = [(866,254,1052,285)]
     for x in plates:
-        regions += [(x-29,607,x+28,639),(x-27,718,x+28,747)]
+        regions += [(x-5,609,x+30,637),(x-27,718,x+28,747)]
     for x in cards:
         regions += [(x+15,897,x+31,917),(x-29,998,x+30,1025)]
     gray = im.convert("L")
     strips = [255-np.asarray(gray.crop(box).resize(((box[2]-box[0])*5,
               (box[3]-box[1])*5)).convert("RGB")) for box in regions]
     values, _ = get_ocr().text_rec(strips)
-    if len(values) != len(regions) or any(score < .85 for _,score in values):
+    if len(values) != len(regions):
         raise RuntimeError("Unreadable dining inventory; no quantity inferred")
+    values = list(values)
+    for i, (text, score) in enumerate(values):
+        if score >= .85:
+            continue
+        # White grade labels on the gold banner lose contrast in the stream.
+        # Require two agreeing reads. Never guess a grade from the slot index.
+        card = i - 1 - 2 * len(plates)
+        if card >= 0 and card % 2 == 0:
+            x = cards[card // 2]
+            source = im.getchannel("B").point(lambda v: max(0, min(255, (v - 150) * 4)))
+            boxes = [(x + 6, 895, x + 38, 918), (x + 14, 897, x + 38, 918), (x + 14, 897, x + 34, 918)]
+        elif i and i % 2 == 0:
+            x1, y1, x2, y2 = regions[i]
+            source = gray
+            boxes = [(x1 + 1, y1, x2 - 1, y2), (x1, y1 - 2, x2, y2 + 2), (x1+1, y1-2, x2-1, y2+2)]
+        else:
+            raise RuntimeError("Unreadable dining inventory; no quantity inferred")
+        crops = [255 - np.asarray(source.crop(box).resize(((box[2]-box[0])*5,
+                 (box[3]-box[1])*5)).convert("RGB")) for box in boxes]
+        extra, _ = get_ocr().text_rec(crops)
+        values[i] = corroborate(text, extra)
     texts = iter(text for text,_ in values)
     gauge = next(texts).split("/")
     if len(gauge) != 2 or not all(v.isdigit() for v in gauge):
@@ -106,18 +136,47 @@ def receipt(before, after):
                 fullness_before=before.fullness, fullness_after=after.fullness, capacity=after.capacity)
 
 
-def transfer(client, journal, frame):
+def second_stack(journal):
+    """Only consider a different grade already visible in the original result."""
+    from pathlib import Path
+    import json
+    from PIL import Image
+    from .home_food import FEED_KEY
+    prior = journal.rows.get(FEED_KEY, {})
+    if (prior.get("status") != "verified" or prior.get("per_cookie") not in (27, 41)
+            or prior.get("owned_after") != 0 or not prior.get("evidence")):
+        return None
+    folder = Path(prior["evidence"]).resolve(strict=True)
+    if not folder.is_relative_to((journal.root/"evidence/azur").resolve()):
+        raise RuntimeError("Dining evidence outside the shared runtime")
+    if json.loads((folder/"receipt.json").read_bytes()) != {"task": FEED_KEY, **prior}:
+        raise RuntimeError("Changed first dining receipt")
+    with Image.open(folder/"after.png") as im:
+        result = read_table(im)
+    order = result.order()
+    if order is None or order[0] == prior["per_cookie"] or len(result.bags) != 1:
+        return None
+    return order[0], result.bags[order[0]][0]
+
+
+def transfer(client, journal, frame, *, remaining=None):
     from .home_food import FEED_KEY
     from runner import game_day
-    journal.require_resolved(FEED_KEY)
+    key = FEED_KEY if not remaining else FEED_KEY + "/remaining-" + str(remaining[0])
+    journal.require_resolved(key)
+    if journal.rows.get(key, {}).get("status") == "verified":
+        return journal.rows[key]
     view = read_table(frame)
+    if remaining and (remaining != second_stack(journal) or len(view.bags) != 1
+                      or view.bags.get(remaining[0], (None,))[0] != remaining[1]):
+        raise RuntimeError("Remaining cookie stack no longer matches the first receipt")
     if not view.bags:
         raise RuntimeError("No confirmed 波波饼 card in the visible row; stock unknown")
     if read_table(client.frame()) != view:
         raise RuntimeError("Dining inventory changed before selection")
     order = view.order()
     if not order:
-        return journal.observe(FEED_KEY, frame, status="nothing_available", item="波波饼",
+        return journal.observe(key, frame, status="nothing_available", item="波波饼",
                                quantity=0, reason="insufficient_space", fullness=view.fullness,
                                capacity=view.capacity, input_sent=False,
                                stock_by_value={str(v):qty for v,(qty,_) in view.bags.items()})
@@ -134,5 +193,5 @@ def transfer(client, journal, frame):
             return receipt(view,after)
         after = client.wait(verified, timeout=16, description="cookie stock, plate and satiety change")
         return receipt(view,read_table(after)), after
-    return journal.submit(FEED_KEY,frame,operation,
+    return journal.submit(key,frame,operation,
                           intent={"item":"波波饼","quantity":qty,"per_cookie":value})

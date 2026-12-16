@@ -388,6 +388,30 @@ def limited_selected(frame):
         return point(frame, "shop", "selected-marker", (x-21, 160, x+22, 187))
 
 
+def weekly_go_row(frame, y):
+    """Confirm a disabled weekly row, never generate a reward click from this fallback."""
+    import re
+    if not isinstance(getattr(frame, "size", None), tuple):
+        return False
+    progress = [re.fullmatch(r"([0-9]+)/([0-9]+)", v["text"].strip())
+                for v in words(frame,(957,y-54,1390,y+46)) if v.get("score",0)>=.9]
+    pairs = [m.groups() for m in progress if m]
+    if len(pairs) != 1 or int(pairs[0][0]) >= int(pairs[0][1]):
+        return False
+    from PIL import ImageOps
+    import numpy as np
+    from azp.ocr_engine import get_ocr
+    im = frame.convert("L").resize((1280,720))
+    mid = int(y/1.5)
+    crops = []
+    for height in (12,14,17):
+        crop = ImageOps.invert(ImageOps.autocontrast(im.crop((1100,mid-height,1143,mid+height))))
+        crops.append(np.asarray(crop.resize((crop.width*4, crop.height*4)).convert("RGB")))
+    labels, _ = get_ocr().text_rec(crops)
+    return len(labels) == 3 and all(score >= .80 and text.strip().rstrip("›>》") == "前往"
+                                   for text,score in labels)
+
+
 def activity_view(frame, period, layout):
     if not point(frame, "activity", period+"-tab") or not point(frame, "activity", "close"):
         return None
@@ -407,7 +431,8 @@ def activity_view(frame, period, layout):
                       *(("row-go-day",) if period == "day" else ()))) and not any(
                           r["text"].strip().strip("›>》").strip() in {"已领取","前往","进行中","未解锁"}
                           for r in labels):
-            unknown.append(f"row-{i}")
+            if period != "week" or not weekly_go_row(frame, y):
+                unknown.append(f"row-{i}")
     chests, chest_ready = activity_chest_review(frame, period, layout)
     ready.update(chest_ready)
     unknown.extend(slot for slot, status in chests.items() if status=="unknown")

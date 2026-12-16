@@ -6,7 +6,7 @@ import time
 
 from project_paths import config_path
 from .daily_tasks import daily_field, exit_to_field, home_hub_ready, open_home_hub
-from .home_food import rows, unique
+from .home_food import COOK_KEY, COOK_LIMIT, rows, unique
 from .state import frame_file
 
 MILL = "home-mill"
@@ -21,6 +21,7 @@ RECIPE_LIST = (490, 230, 1205, 916)
 CONFIRM = (375, 278, 1560, 892)
 MILL_NAMES = ("派派粉", "红茄酱", "玉米粉", "面粉")
 PRODUCT = "灵角摆饰"
+SMALL_COOKIE = "小份波波饼"
 DETAIL_TITLE = (1240,169,1730,255)
 MATERIALS = (1230,327,1670,532)
 QUANTITY = (1352,797,1584,855)
@@ -29,8 +30,8 @@ MAXIMUM = (1638,800,1689,864)
 START = (1512,867,1682,929)
 QUEUE = (190,542,450,957)
 MAX_NATIVE_BATCH = 100
-ALIASES = {"面粉":("金麦面粉","普通金麦面粉"),
-           "派派粉":("派派粉","普通派派粉"),"红茄酱":("红茄酱","普通红茄酱"),
+ALIASES = {SMALL_COOKIE: (SMALL_COOKIE,"普通"+SMALL_COOKIE), "面粉":("金麦面粉","普通金麦面粉"),
+           "派派粉":("派派粉","普通派派粉"),"红茄酱":("红茄酱","普通红茄酱","优质红茄酱"),
            "玉米粉":("玉米粉","普通玉米粉"),PRODUCT:(PRODUCT,"普通"+PRODUCT)}
 
 PROHIBITED = ("付费", "充值", "星珀", "源晶", "立即完成", "快速完成", "购买材料",
@@ -144,14 +145,20 @@ def open_producer(client, plan):
     names=(plan.building,)
     for _ in range(12):
         found=visible_cards(frame,names)
-        if len(found)==1:
+        # At the bottom fade only the caption may be visible. Scroll until
+        # the actual card is visible and stable before entering a station.
+        if len(found)==1 and found[0][1] <= 765:
             anchor=found[0]
+            fresh=client.frame()
+            check=visible_cards(fresh,names) if building_management(fresh) else []
+            if len(check)!=1 or max(abs(a-b) for a,b in zip(anchor,check[0])) > 8:
+                raise RuntimeError("Building card moved before opening")
             client.click((anchor[0]+68,anchor[1]+66))
             return client.wait(lambda im:confirmed_building(im,plan),timeout=12,
                                description=f"exact {plan.building} title")
         if len(found)>1:
             raise RuntimeError("Several production buildings match; cannot choose one confidently")
-        if (tile:=occupied_workshop_tile(frame,plan)):
+        if not found and (tile:=occupied_workshop_tile(frame,plan)):
             fresh = client.frame()
             current = occupied_workshop_tile(fresh, plan) if building_management(fresh) else None
             if current is None or max(abs(a-b) for a,b in zip(tile, current)) > 8:
@@ -260,7 +267,7 @@ def value_pairs(frame,expected=()):
                     return ()
                 pairs[bucket]=numbers
             elif expected and re.fullmatch(r"[0-9]{3,13}",text):
-                # Only reconcile a known post-debit expectation. The OCR may
+                # Only reconcile an independently known amount. The OCR may
                 # render "/" as "7"; no general insertion of punctuation.
                 candidates=[pair for pair in expected if text==f"{pair[0]}7{pair[1]}"]
                 if len(candidates)==1:
@@ -283,6 +290,9 @@ def native_quote(frame,plan,recipe,*,require_start=True,expected_material=()):
     materials=value_pairs(frame,expected_material)
     start=label(frame,START,"开始生产")
     if not quantity or not materials or (require_start and not start):
+        return None
+    if plan.key == COOK_KEY and (recipe != SMALL_COOKIE or len(materials) != 1
+                                 or materials[0][1] not in (4, 4 * quantity)):
         return None
     data=rows(frame,(1230,159,1730,956))
     if not safe(data):
@@ -333,7 +343,7 @@ def pick_recipe(client, frame, plan, *, previous=None, still_needed=None):
                 # Missing OCR for the preferred recipe does not mean it is
                 # unavailable; never manufacture a lower-priority substitute.
                 raise RecipeUnreadable("Preferred recipe not recognized: "+recipe)
-            client.click((marker[0],marker[1]-62) if plan.key==WORKSHOP else (marker[0]+48,marker[1]))
+            client.click((marker[0],marker[1]-62) if plan.key in (WORKSHOP,COOK_KEY) else (marker[0]+48,marker[1]))
             try:
                 frame=client.wait(lambda im:selected(im,recipe),timeout=8,description="recipe quote: "+recipe)
             except ScreenTimeout as exc:
@@ -358,17 +368,34 @@ def top_amount_editor(frame):
     return confirm if confirm and cancel else None
 
 
+def scaled_materials(unit, desired):
+    # OCR can replace a slash with "7". Bind to an independently observed
+    # unit price and unchanged stock, never infer a rate from joined digits.
+    if unit.batches != 1 or not 1 <= desired <= MAX_NATIVE_BATCH:
+        return ()
+    return tuple((supply, rate * desired) for supply, rate in unit.material)
+
+
 def native_quantity(client, frame, plan, recipe, desired):
     quote_now=native_quote(frame,plan,recipe,require_start=False)
     if not quote_now or not quote_now.amount_control:
         raise RuntimeError("Native producer quantity control not recognized")
     if quote_now.batches==desired:
         return frame
-    edge=quote_now.maximum if desired==MAX_NATIVE_BATCH else label(frame,MINIMUM,"MIN") if desired==1 else None
+    use_max = desired == MAX_NATIVE_BATCH or (
+        plan.key == WORKSHOP and quote_now.batches == 1 and desired == quote_now.limit)
+    edge = quote_now.maximum if use_max else label(frame,MINIMUM,"MIN") if desired == 1 else None
     if edge:
         client.click(edge)
-        return client.wait(lambda im:(q:=native_quote(im,plan,recipe,require_start=False)) and q.batches==desired,
-                           timeout=6,description="verified native MAX/MIN quantity")
+        # A full six-region OCR pass on the transition frame can consume the
+        # entire wait. Poll the number first, then verify the full quotation.
+        def settled(im):
+            if qty_value(im)[0] != desired:
+                return False
+            q = native_quote(im, plan, recipe, require_start=False,
+                             expected_material=scaled_materials(quote_now, desired))
+            return q is not None and q.batches == desired
+        return client.wait(settled, timeout=20, description="verified native MAX/MIN quantity")
     client.click(quote_now.amount_control)
     client.wait(top_amount_editor,timeout=7,description="official top numeric entry and cancel")
     client.key("backspace")
@@ -485,6 +512,13 @@ def production_progress(journal, plan, recipe, jobs, reason=None, frame=None, **
                         jobs=[{k:v for k,v in job.items() if k in ("quantity","slot","evidence")} for job in jobs])
 
 
+def after_materials(before, rates, batch):
+    remaining = [(n - rate * batch, rate) for (n, _), rate in zip(before.material, rates)]
+    # On a nearly exhausted stack the editor clamps the next quantity.
+    displayed = max(1, min(batch, *(n // rate for n, rate in remaining)))
+    return tuple((n, shown) for n, rate in remaining for shown in {rate, rate * displayed})
+
+
 def native_jobs(client,journal,key,plan,frame,initial):
     prefix=key+"/job-"
     records=station_jobs(journal,plan)
@@ -495,7 +529,7 @@ def native_jobs(client,journal,key,plan,frame,initial):
     reason=None
     details={}
     def read_slots(im):
-        if key == WORKSHOP:
+        if key in (WORKSHOP, COOK_KEY):
             layout = queue_layout(im)
             if layout is None:
                 return None, None
@@ -537,10 +571,11 @@ def native_jobs(client,journal,key,plan,frame,initial):
             break
         frame=native_quantity(client,unit,plan,recipe,batch)
         before=client.frame()
-        q=native_quote(before,plan,recipe)
+        q=native_quote(before,plan,recipe,expected_material=scaled_materials(unit_quote,batch))
         rates=tuple(required for _,required in unit_quote.material)
         original,slots=read_slots(before)
         if (not q or q.batches!=batch or q.start is None or not slots or slots+len(original)!=4
+                or tuple(n for n,_ in q.material) != tuple(n for n,_ in unit_quote.material)
                 or len(q.material)!=len(rates)
                 or any(required not in (rate,rate*batch) or supply<rate*batch
                        for (supply,required),rate in zip(q.material,rates))):
@@ -555,8 +590,7 @@ def native_jobs(client,journal,key,plan,frame,initial):
             folder=Path(journal.rows[job]["evidence"])
             client.click(q.start)
             def observed(im):
-                expected=tuple((old-rate*batch,shown) for (old,_),rate in zip(q.material,rates)
-                               for shown in {rate,rate*batch})
+                expected=after_materials(q,rates,batch)
                 after=native_quote(im,plan,recipe,require_start=False,expected_material=expected)
                 new,idle_after=read_slots(im)
                 if new is None:
@@ -564,17 +598,25 @@ def native_jobs(client,journal,key,plan,frame,initial):
                 introduced=[idx for idx,c in new.items() if idx not in original and c[1]==batch]
                 if (idle_after==slots-1 and len(introduced)==1 and len(new)==len(original)+1
                         and all(slot in new and new[slot][1]==count[1] for slot,count in original.items())
-                        and verified_debit(q,after,rates,batch)):
+                        and after and 1 <= after.batches <= batch
+                        and verified_debit(q,after,rates,batch,after.batches)):
                     return introduced[0]
                 return None
-            post=client.wait(lambda im:observed(im) is not None,timeout=12,
+            post=client.wait(lambda im:observed(im) is not None,timeout=35,
                              description="new native queue slot, batch count and raw material debit")
             slot=observed(post)
             frame_file(post,folder/"queue.png")
             return {"status":"queued","recipe":recipe,"quantity":batch,"slot":slot,"building":plan.building},post
-        records.append(journal.submit(job,before,submit_job))
+        records.append(journal.submit(job,before,submit_job,
+                       intent={"recipe":recipe, "quantity":batch, "rates":list(rates),
+                               "materials":list(q.material)}))
         total+=batch
         frame=client.frame()
+        if key == WORKSHOP and batch == unit_quote.limit and total < plan.quantity:
+            reason = "material_limit"
+            details = {"available_units": 0, "materials": [
+                (n-rate*batch, rate) for n,rate in unit_quote.material]}
+            break
     result=production_progress(journal,plan,recipe,records,reason,frame=frame,**details)
     close_producer(client,plan)
     return result
@@ -656,14 +698,36 @@ def close_producer(client, plan):
     if confirmed_building(frame,plan):
         client.key("esc")
         frame=client.wait(lambda im:building_management(im) or home_hub_ready(im) or daily_field(im),
-                          description="safe home production return")
+                          timeout=22,description="safe home production return")
     if building_management(frame):
         client.key("esc")
-        frame=client.wait(lambda im:home_hub_ready(im) or daily_field(im),description="home hub return")
+        frame=client.wait(lambda im:home_hub_ready(im) or daily_field(im),timeout=20,description="home hub return")
     if home_hub_ready(frame):
         exit_to_field(client)
     elif not daily_field(frame):
         raise RuntimeError("Production return page is not recognized")
+
+
+def cook_small_cookie(client, journal):
+    # Both cooking layouts draw on the same daily allowance.
+    journal.require_resolved(COOK_KEY)
+    prior = journal.rows.get(COOK_KEY, {})
+    if prior.get("status") in ("queued","verified"):
+        return {**prior, "already_recorded": True}
+    if prior and prior.get("recipe") != SMALL_COOKIE:
+        raise RuntimeError("Review the earlier cooking receipt before using the pot")
+    plan = Production(COOK_KEY, "烹饪锅", (SMALL_COOKIE,), COOK_LIMIT)
+    jobs = station_jobs(journal,plan)
+    left = COOK_LIMIT - sum(job["quantity"] for job in jobs)
+    if not left:
+        return production_progress(journal,plan,SMALL_COOKIE,jobs)
+    frame = open_producer(client,plan)
+    if not jobs and queue_layout(frame) != dict.fromkeys(range(4)):
+        raise RuntimeError("Cooking requires a confirmed empty pot or previously verified jobs")
+    frame, selected = pick_recipe(client,frame,plan,still_needed=left)
+    if not selected or not selected.native or selected.batches != 1 or selected.material[0][1] != 4:
+        raise RuntimeError("Need a reviewed small-cookie unit quote and enough existing wheat")
+    return native_jobs(client,journal,COOK_KEY,plan,frame,selected)
 
 
 def produce(client, journal, key):
@@ -709,9 +773,7 @@ def produce_order(client, journal, plan):
         else:
             frame,initial=pick_recipe(client,frame,plan)
     except RecipeUnreadable as exc:
-        if key!=WORKSHOP:
-            raise
-        result=production_progress(journal,plan,PRODUCT,jobs,"recipe_unreadable",frame=client.frame(),detail=str(exc))
+        result=production_progress(journal,plan,next(iter(recipes), PRODUCT if key==WORKSHOP else None),jobs,"recipe_unreadable",frame=client.frame(),detail=str(exc))
         close_producer(client,plan)
         return result
     if initial is None:

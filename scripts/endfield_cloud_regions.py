@@ -377,6 +377,109 @@ DEPOT_SUBMIT = {
 }
 
 
+def cargo_labels(labels):
+    title, gauge, fill, choose = ("".join((v or "").split()) for v in labels)
+    # The large zero may read as O. No other digit substitution is allowed.
+    empty = re.fullmatch(r"[0O]/([1-9][0-9]{2,4})", gauge)
+    if (title != "精密制品货物一览" or not empty or fill != "填充至满"
+            or choose != "选择要放入的货物"):
+        raise ValueError(f"Cargo list or empty box not confirmed: {labels!r}")
+    return int(empty[1])
+
+
+def cargo_unchanged(before, released):
+    """Compare the empty gauge, expected payment and disabled checkout control."""
+    from PIL import Image, ImageStat, ImageChops
+    with Image.open(before) as a, Image.open(released) as b:
+        if a.size != b.size or a.size != (1280,720):
+            return False
+        for box in ((1172,101,1252,138), (1137,609,1240,637), (1041,643,1246,686)):
+            diff = ImageChops.difference(a.crop(box).convert("RGB"), b.crop(box).convert("RGB"))
+            if max(ImageStat.Stat(diff).mean) > 1:
+                return False
+    return True
+
+
+def inspect_cargo(root, src, node, reference, cell):
+    """Hold a reviewed icon to capture its tooltip. Never select Fill or Next."""
+    from uuid import uuid4
+    from endfield_cloud import capture, controller, prior_attempts, window, window_pid
+    from endfield_mxu_basic import match_review
+    from endfield_valley_transfer import NODES, WULING, day, now, legacy_guard, path
+    from supervised_evidence import contained
+    from runner import atomic_json
+    if node not in (NODES | WULING) or not reference or not cell:
+        raise ValueError("Review a named depot, empty cargo list and material cell first")
+    column, row = cell
+    if not (1 <= column <= 5 and 1 <= row <= 4):
+        raise ValueError("Only full cells on the initial cargo screen are eligible")
+    moment = now()
+    legacy_guard(root, node, moment)
+    if path(root, node, moment).exists() or prior_attempts(root,day(moment),"transfer-"+node):
+        raise ValueError("Resolve prior operations before inspecting a new cargo order")
+    hwnd = window(src)
+    pid = window_pid(hwnd)
+    ctl = controller(src,expected_window=(hwnd, pid))
+    folder = root/"runs"/("cargo-inspection-"+uuid4().hex)
+    before = capture(ctl,folder/"before.png")
+    match_review(before,contained(root,reference))
+    from endfield_cloud_shopping import native_read
+    # The gray inventory text is too small for full-screen text detection.
+    # Isolate it for recognition without replacing the original evidence.
+    from PIL import Image, ImageOps
+    with Image.open(before) as source:
+        gray = source.convert("L")
+    panel = Image.new("RGB", (1280,720), "white")
+    boxes = ((26,97,150,120), (1187,104,1249,134), (1105,170,1171,195), (160,625,350,653))
+    areas = []
+    for index, box in enumerate(boxes):
+        crop = ImageOps.invert(ImageOps.autocontrast(gray.crop(box)))
+        size = (crop.width * 4, crop.height * 4)
+        offset = (32, 20 + index * 170)
+        panel.paste(crop.resize(size), offset)
+        areas.append([*offset,*size])
+    panel.save(folder/"labels.png")
+    def inspect(frame, ocr):
+        return cargo_labels([ocr(area, ".+") for area in areas])
+    _, capacity = native_read(root, src, inspect, saved_screen=folder/"labels.png", recognition_only=True)
+    current = capture(ctl,folder/"current.png")
+    match_review(current,before)
+    x,y = 79 + (column-1)*74, 178 + (row-1)*112
+    def check():
+        if ((root/"STOP").exists() or day() != day(moment)
+                or window(src) != hwnd or window_pid(hwnd) != pid):
+            raise RuntimeError("Cloud window changed or inspection stopped")
+    check()
+    held, after = capture_cargo_detail(ctl, x, y, check, lambda role: capture(ctl,folder/(role+".png")))
+    from endfield_extra_audit import sha
+    unchanged = cargo_unchanged(before, after)
+    report = {"node":node,"cell":list(cell),"capacity":capacity,"pid":pid,
+              "status":"detail_review_required" if unchanged else "unknown",
+              "empty_indicators_unchanged":unchanged,
+              "frame_hashes":{p.name:sha(p) for p in (before, held, after)},
+              "before":str(before), "detail":str(held), "screen":str(after)}
+    atomic_json(folder/"inspection.json",report)
+    if not unchanged:
+        raise RuntimeError(f"Cargo state changed during inspection, inspect without resending: {folder}")
+    return report
+
+
+def capture_cargo_detail(ctl, x, y, check, capture):
+    check()
+    try:
+        if not ctl.post_touch_down(x,y).wait().succeeded:
+            raise RuntimeError("Cargo detail hold uncertain")
+        time.sleep(1.6)
+        check()
+        held = capture("detail")
+    finally:
+        if not ctl.post_touch_up().wait().succeeded:
+            raise RuntimeError("Cargo detail release uncertain")
+    time.sleep(0.7)
+    check()
+    return held, capture("released")
+
+
 def submit_depot(root, src, node, frame):
     """Submit only the reviewed pack or transfer control for one reserved order."""
     import uuid
@@ -396,6 +499,9 @@ def submit_depot(root, src, node, frame):
         raise ValueError("Review and reserve the exact CloudWeb order and the intended phase first")
     review = check_frame(root,record["latest"],node,moment,fresh=True,transport="cloud")
     ready(review)
+    if record["status"] == "manual_pack_reserved":
+        from endfield_cargo_review import check_reservation
+        check_reservation(root, review)
     frame = contained(root, frame)
     if sha(frame) != review["evidence"]["sha256"] or frame != contained(root, review["evidence"]["path"]):
         raise ValueError("Use the exact reserved image")
@@ -501,7 +607,8 @@ def independent_monitor_failure(root, day, candidate, step):
     import endfield_cloud_navigation as nav
     original = root/"state"/f"endfield-cloud-{day}-environment-monitoring.attempt.json"
     if (candidate.name not in {p.name for p in (original,nav.retry_file(original),nav.maps_file(original))}
-            or step == nav.MONITORING or not any(step in group for group in groups().values())):
+            or step == nav.MONITORING or (step not in ("visit-friends", "dijiang-cabins", "close")
+                                           and not any(step in group for group in groups().values()))):
         return False
     try:
         row = json.loads(candidate.read_text("utf8"))

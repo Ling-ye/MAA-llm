@@ -175,8 +175,8 @@ class HomeProductionTests(unittest.TestCase):
         def index(frame):
             return frame[1] if isinstance(frame,tuple) else 0
         def q(frame, plan, recipe, **kwargs):
-            count=index(frame)
             unit=frame=="unit"
+            count=index(frames[0] if unit else frame)
             return hp.Quote(recipe,1 if unit else 100,1000,1,(80,90),None,(1,1),None,None,
                             ((2936-count*300,3 if unit else 300),),True)
         def wait(check,**kw):

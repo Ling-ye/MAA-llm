@@ -218,6 +218,9 @@ def record(root,node,action,review=None,base=None,game_exe=None,reason=None,mome
                     e.need(r["status"]=="quote_recorded" and frame["order_state"]=="quoted_unpublished","quote reservation out of order")
                     same_order(r["latest"],frame,True)
                 if transport == "cloud":
+                    if action == "reserve" and frame["order_state"] == "ready_to_pack":
+                        from endfield_cargo_review import check_reservation
+                        check_reservation(root,frame)
                     from endfield_cloud import shared_root, verify, controller, capture, cloud_attempts
                     from endfield_mxu_basic import match_review
                     from project_paths import require_execution

@@ -277,6 +277,11 @@ def reconciled_tier_five(root, day):
 
 def active_attempt_file(root, day, step):
     original = attempt_file(root, day, step)
+    if step == "elastic-sell" and navigation.retry_file(original).exists():
+        child = navigation.retry_file(original)
+        if json.loads(child.read_text("utf8")).get("recovery") != price_failure_proof(root, day):
+            raise ValueError("Sale recovery is not bound to the original failed price comparison")
+        return child
     if step == navigation.MONITORING and navigation.maps_file(original).exists():
         return navigation.maps_file(original)
     if step == navigation.MONITORING and navigation.retry_file(original).exists():
@@ -313,12 +318,111 @@ def independent_credit_timeout(root, day, other, step):
     return True
 
 
+def isolated_price_failure(root, day, other, step):
+    """Permit independent regional work only. A failed sale stays non-replayable."""
+    from endfield_cloud_regions import groups
+    if other != attempt_file(root, day, "elastic-sell") or step == "elastic-sell":
+        return False
+    if (step not in ("visit-friends", "dijiang-cabins", "close")
+            and not any(step in group for group in groups().values())):
+        return False
+    try:
+        from endfield_extra_audit import within, sha
+        row = json.loads(other.read_text("utf8"))
+        keys = dict(step="elastic-sell", game_day=day, controller="CloudWeb",
+                    commit=PINS["endfield"][2], entry="AutoSellMain")
+        if row.get("status") != "failed" or any(row.get(k) != v for k, v in keys.items()):
+            return False
+        run = within(row["run"], root / "runs")
+        if any(sha(run / name) != row[k + "_sha256"] for k, name in
+               (("before","before.png"), ("after","after.png"), ("request","request.json"))):
+            return False
+        request_data = json.loads((run / "request.json").read_text("utf8"))
+        if any(request_data.get(k) != v for k, v in keys.items()):
+            return False
+        trace = run / "sell-nodes.jsonl"
+        proof = json.loads(other.with_suffix(".review").read_text("utf8"))
+        if proof != {"attempt": sha(other), "trace": sha(trace), "terminal": "failed_before_trade"}:
+            return False
+        events = [json.loads(line) for line in trace.read_text("utf8").splitlines()]
+        return price_only(events, (run/"before.png").stat().st_mtime, (run/"after.png").stat().st_mtime)
+    except (OSError, KeyError, TypeError, ValueError, AttributeError):
+        return False
+
+
+def price_failure_proof(root, day):
+    original = attempt_file(root, day, "elastic-sell")
+    if not isolated_price_failure(root, day, original, "elastic-buy"):
+        raise ValueError("No reviewed terminal pre-sale price failure")
+    return {"failed_price_review_sha256": navigation.digest(original.with_suffix(".review")),
+            "original_attempt_sha256": navigation.digest(original)}
+
+
+def price_only(events, start, end):
+    initial = ["Main", "ScanValleyIVMain", "ScanValleyIVSwitchTab", "ScanValleyIVSwitchTabSuccess",
+               "ScanValleyIVClearCap", "ScanValleyIVTicketCap", "StockRedistributionItemText",
+               "ScanValleyIVSave", "ExecuteValleyIVMain"]
+    quote = ["StockRedistributionItemOpenPrepare", "StockRedistributionItemOpenPrepareRegionalDevelopmentValleyIV",
+             "OwnTicketCountRecognition", "StockRedistributionItemOpenInRegionalDevelopment",
+             "SellGoodsOpenSuccess", "FriendsPricesOpen", "FriendsPricesOpenSuccess", "FriendsPriceRecognition"]
+    back = ["FriendsPricesUnExpected", "FriendsPricesBackToSellGoods", "FriendsPricesBackToView0"]
+    names = [e["node"] for e in events]
+    times = [e["at"] for e in events]
+    return (names == ["AutoSell" + name for name in initial + quote + back + quote + ["FriendsPricesExpected"]]
+            # The shared volume may round file times to two-second intervals.
+            and times == sorted(times) and start - 1 <= times[0] <= times[-1] <= end + 1
+            and all(type(e["task_id"]) is int and e["task_id"] > 0 for e in events))
+
+
+def separate_reception_timeout(root, day, candidate, step):
+    """A full own clue library does not overlap friend visits or camera routes."""
+    from endfield_valley_transfer import NODES, WULING
+    if step not in ("visit-friends", "environment-monitoring", "close",
+                    *("transfer-" + node for node in (NODES | WULING)),
+                    "claim-daily-rewards", "claim-daily-rewards-post-fight"):
+        return False
+    if candidate != attempt_file(root, day, "dijiang-cabins"):
+        return False
+    try:
+        row = definition(candidate)
+        if (row.get("step"), row.get("entry"), row.get("status"), row.get("controller"),
+                row.get("game_day"), row.get("commit")) != (
+                "dijiang-cabins", "DijiangRewards", "failed", "CloudWeb", day, PINS["endfield"][2]):
+            return False
+        run = Path(row["run"]).resolve(strict=True)
+        if run.parent != (root/"runs").resolve() or any(
+                navigation.digest(run/name) != row[key+"_sha256"]
+                for key, name in (("before","before.png"),("after","after.png"),("request","request.json"))):
+            return False
+        marker = candidate.with_suffix(".review")
+        if not marker.exists() or marker.read_text("utf8").strip() != navigation.digest(candidate):
+            return False
+        events = json.loads(candidate.with_suffix(".trace").read_bytes())
+        bounds = [d for _,_,e,d in events if e.startswith("Tasker.Task.")]
+        failures = [d.get("name") for _,_,e,d in events if e == "Node.PipelineNode.Failed"]
+        return (len(bounds) == 2 and events[0][2] == "Tasker.Task.Starting"
+                and events[-1][2] == "Tasker.Task.Failed" and bounds[-1]["reason"] == "recognition_timeout"
+                and bounds[0]["entry"] == "DijiangRewards" and len({e[1] for e in events}) == 1
+                and all(bounds[0][k] and bounds[0][k] == bounds[1][k] for k in ("entry","task_id","hash","uuid"))
+                and failures == ["ReceptionRoomSendCluesClueCollectionOpen"]
+                and all(not d.get("name","").startswith(("VisitFriends","EnvironmentMonitoring"))
+                        for _,_,_,d in events))
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, IndexError):
+        return False
+
+
 def prior_attempts(root, day, step):
     # Native PC tasks can overlap multiple cloud phases (in particular daily/maintenance).
     state = root / "state"
     own = active_attempt_file(root, day, step)
     resolved = {attempt_file(root, day, x) for x in navigation.STEPS
                 if navigation_reconciled(root, day, x) and (x != step or x in navigation.RETRYABLE)}
+    if step in ("currency-highest", "claim-daily-rewards", "claim-daily-rewards-post-fight"):
+        from endfield_cloud_audit import checked_step
+        for phase in ("elastic-sell", navigation.MONITORING):
+            parent = attempt_file(root, day, phase)
+            if navigation.retry_file(parent).exists() and checked_step(root, day, phase) == "verified":
+                resolved.add(parent)
     credit_label = reconciled_credit_label(root, day)
     if credit_label:
         resolved.add(credit_label)
@@ -364,7 +468,10 @@ def prior_attempts(root, day, step):
             old.append(coordinated)
     unresolved = []
     for other in state.glob(f"endfield-cloud-{day}-*.attempt.json"):
-        if other in resolved or independent_credit_timeout(root,day,other,step) or independent_monitor_failure(root,day,other,step):
+        if (other in resolved or independent_credit_timeout(root,day,other,step)
+                or independent_monitor_failure(root,day,other,step)
+                or isolated_price_failure(root,day,other,step)
+                or separate_reception_timeout(root,day,other,step)):
             continue
         if other != own and json.loads(other.read_text("utf8")).get("status") not in ("visually_verified", "observed"):
             unresolved.append(other)
@@ -477,11 +584,11 @@ def attach_task_evidence(tasker, ctl, run, stack, step):
         frames = {"AutoStockBuyItemValleyIVTaskCultural","AutoStockStapleQuantityControl",
                   "AutoStockStapleQuantityControlConfirmBuy","DotGiftReceipt"}
     if step == navigation.MONITORING:
-        prefix = ("EnvironmentMonitoring", "DotMonitor", *navigation.MONITOR_ROUTES)
+        prefix = ("EnvironmentMonitoring", "DotMonitor", *navigation.MONITOR_ROUTES, *navigation.ROTATING_TELEPORTS)
         frames = {"EnvironmentMonitoringInOutskirtsMonitoringTerminal",
                   "EnvironmentMonitoringInMarkerStoneMonitoringTerminal", "EnvironmentMonitoringTerminalFinish",
                   *(k for k in navigation.monitoring_patch() if k.startswith("DotMonitor")),
-                  *(r+"Failed" for r in navigation.MONITOR_ROUTES)}
+                  *(r+"Failed" for r in navigation.MONITOR_ROUTES + navigation.ROTATING_TELEPORTS)}
     if tail:
         prefix = "ClaimDeliveryJobs"
         frames = {"ClaimDeliveryJobsClaimButton", "SceneNoticeRewardsConfirm", "SceneNoticeRewardsConfirmClick"}
@@ -712,6 +819,8 @@ INSPECTION_ENTRIES = {
     **REGIONAL_PAGES,
     "world": "SceneAnyEnterWorld",
     "friends": "SceneEnterMenuFriendsList",
+    "daily-orders": "SceneEnterMenuOperationalManualDaily",
+    "valley-hub": "SceneEnterWorldValleyIVTheHubHubBase",
     "credit": "CreditShoppingMain",
     "map": "SceneEnterMapAny",
     "currency-tier": "ProtocolSpaceSchedule",
@@ -745,6 +854,30 @@ def free_cloud_start(src):
     }
 
 
+def queue_reconnect(overrides):
+    # This is only installed in the login navigation job. Never resume a
+    # transaction on an unexplained disconnect or click the adjacent Exit.
+    portal = overrides.get("__ScenePrivateCloudWebLogin")
+    if not portal:
+        return
+    name = "CloudReconnectQueue"
+    overrides[name] = {
+        "recognition":"And", "all_of":[
+            {"recognition":"OCR","roi":[485,326,312,50],"expected":["^连接服务器超时$"]},
+            {"recognition":"OCR","roi":[487,376,154,52],"expected":["^退出游戏$"]},
+            {"recognition":"OCR","roi":[645,376,152,52],"expected":["^重试连接$"]}],
+        "box_index":2, "action":"Click", "post_delay":3000, "max_hit":1,
+    }
+    portal["any_of"].insert(0, name)
+    portal["next"].insert(0, "[JumpBack]"+name)
+
+
+def queue_deadline(start, last_queue):
+    # Leave three minutes for login after the most recent positive queue
+    # recognition. Never submit StartGame again or extend unrelated pages.
+    return min(start + 1800, max(start, last_queue) + 180)
+
+
 def inspect_page(root, src, page, review=None, *, expected_window=None):
     """Use a navigation entry ending at the requested page, without invoking its daily task."""
     from endfield_mxu_basic import match_review
@@ -759,7 +892,7 @@ def inspect_page(root, src, page, review=None, *, expected_window=None):
         ctl, res, tasker = bind_source_tasker(src,root,run,catalog("endfield")["controller"],stack,**options)
         before = capture(ctl, run / "before.png")
         if review is not None:
-            if page in REGIONAL_PAGES:
+            if page in REGIONAL_PAGES or page in ("outskirts", "marker-stone"):
                 match_regional_navigation(before, review)
             else:
                 match_review(before, review)
@@ -772,6 +905,8 @@ def inspect_page(root, src, page, review=None, *, expected_window=None):
             from endfield_cloud_regions import region_switch_patch
             overrides.update(region_switch_patch())
         if page == "world":
+            if expected_window:
+                queue_reconnect(overrides)
             # Opening a session may handle the portal/title/loading flow. Do not
             # use the generic exit-battle/skip-story branches on an existing game.
             overrides[entry] = {"next":["__ScenePrivateAnyEnterWorldSuccess",
@@ -795,10 +930,17 @@ def inspect_page(root, src, page, review=None, *, expected_window=None):
                     raise RuntimeError("CloudShell changed before navigation")
             job = tasker.post_task(node, pipeline)
             try:
-                deadline = time.monotonic() + timeout
+                started = next_check = time.monotonic()
                 while not job.done:
-                    if (root / "STOP").exists() or time.monotonic() > deadline:
-                        raise RuntimeError("Source navigation stopped or timed out")
+                    deadline = queue_deadline(started, last_queue) if last_queue else started + timeout
+                    if (root / "STOP").exists():
+                        raise RuntimeError("STOP prevents navigation")
+                    if time.monotonic() > deadline:
+                        raise RuntimeError("Cloud queue wait limit reached" if last_queue else "Source navigation stopped or timed out")
+                    if last_queue and time.monotonic() >= next_check:
+                        if window(src) != expected_window[0] or window_pid(expected_window[0]) != expected_window[1]:
+                            raise RuntimeError("CloudShell changed while queueing")
+                        next_check = time.monotonic() + 2
                     time.sleep(.2)
             finally:
                 if not job.done:
@@ -810,6 +952,23 @@ def inspect_page(root, src, page, review=None, *, expected_window=None):
             with Image.open(before) as screen:
                 if not any(high - low >= 8 for low, high in screen.convert("RGB").getextrema()):
                     raise RuntimeError("CloudShell capture became blank; no game-entry input sent")
+        last_queue = 0
+        if page == "world" and expected_window:
+            from maa.context import ContextEventSink
+            from maa.event_sink import NotificationType
+
+            class QueueObserver(ContextEventSink):
+                def on_node_recognition(self, context, noti_type, detail):
+                    nonlocal last_queue
+                    if noti_type == NotificationType.Succeeded and detail.name == "__ScenePrivateCloudWebQueue":
+                        last_queue = time.monotonic()
+
+            sink = QueueObserver()
+            handle = tasker.add_context_sink(sink)
+            if handle is None:
+                raise RuntimeError("Could not observe the cloud queue")
+            stack.callback(tasker.remove_context_sink, handle)
+
         reached = navigate(entry, overrides, 180)
         if not reached and ticket_page:
             from endfield_cloud_regions import leave_ticket_menu
@@ -853,8 +1012,8 @@ def currency_prior(root, day, prior):
     return blockers
 
 
-def run_task(root, src, step, review, transaction=None, *, recover_valley=False, finish_form=False,
-             currency_batch=None, resume_monitoring=False, finish_monitor_maps=False):
+def run_task(root, src, step, review, transaction=None, *, recover_valley=False, finish_form=False, resume_price=False,
+             currency_batch=None, resume_monitoring=False, finish_monitor_maps=False, resume_tracked=False):
     from endfield_mxu_basic import digest, match_review
     index = catalog("endfield")
     entry, overrides = request(step, index, transaction)
@@ -906,6 +1065,16 @@ def run_task(root, src, step, review, transaction=None, *, recover_valley=False,
         if transaction.get("screen") != "shelf" or not transaction.get("card_roi"):
             raise ValueError("The final safe retry needs a reviewed card and native shelf click")
         recovery = {"known_no_purchase": digest(reconciled_credit_label(root, today))}
+    if resume_tracked:
+        original = attempt_file(root, today, navigation.MONITORING)
+        if (step != navigation.MONITORING or prior != [original] or resume_monitoring or finish_monitor_maps
+                or recover_valley or resume_price or finish_form or navigation.retry_file(original).exists()
+                or navigation.maps_file(original).exists()):
+            raise ValueError("Only the original two unphotographed assignments may be resumed")
+        recovery = navigation.tracked_review(root, original, today, PINS["endfield"][2])
+        overrides.update(navigation.tracked_patch())
+        receipt = navigation.retry_file(original)
+        blockers = []
     if finish_monitor_maps:
         original = attempt_file(root,today,navigation.MONITORING)
         if (step != navigation.MONITORING or resume_monitoring or finish_form or recover_valley
@@ -928,7 +1097,14 @@ def run_task(root, src, step, review, transaction=None, *, recover_valley=False,
         recovery = {"monitor_original_sha256":digest(original),
                     "trace_sha256":digest(navigation.proof_file(original))}
         blockers = []
-    if finish_form:
+    if resume_price:
+        original = attempt_file(root, today, "elastic-sell")
+        if (step != "elastic-sell" or prior != [original] or recover_valley or finish_form
+                or resume_monitoring or finish_monitor_maps or transaction or navigation.retry_file(original).exists()):
+            raise ValueError("One price continuation requires the original pre-trade failure only")
+        recovery = price_failure_proof(root, today)
+        receipt = navigation.retry_file(original)
+    elif finish_form:
         if step != "elastic-sell" or recover_valley:
             raise ValueError("Choose one sell continuation")
         receipt, recovery, entry, overrides = reviewed_sale(root,today,prior,transaction)
@@ -966,6 +1142,8 @@ def run_task(root, src, step, review, transaction=None, *, recover_valley=False,
         match_review(before, review)
         if shared_root() != root or game_day() != today or prior_attempts(root, today, step) != prior:
             raise RuntimeError("Daily ledger or game day changed before submit")
+        if resume_price and recovery != price_failure_proof(root, today):
+            raise RuntimeError("Changed price failure review before submit")
         report = {"game_day": today, "step": step, "entry": entry, "controller": "CloudWeb",
                   "commit": PINS["endfield"][2], "run": str(run), "before_sha256": digest(before),
                   "status": "submitting"}
@@ -1020,19 +1198,22 @@ def observe_extra(root, step, review, *, locked=False):
 
 def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument("action", choices=("plan", "describe", "launch", "close", "capture", "inspect", "run", "status", "audit", "verify", "observe", "reconcile-navigation", "reconcile-credit-label", "reconcile-tier-five", "regional-audit", "regional-plan", "regional-tickets", "regional-recycle-verify", "regional-recycle", "regional-depot-submit", "credit-plan", "credit-auto", "currency-check", "currency-auto"))
+    p.add_argument("action", choices=("plan", "describe", "launch", "close", "capture", "inspect", "run", "status", "audit", "verify", "observe", "reconcile-navigation", "reconcile-credit-label", "reconcile-tier-five", "regional-audit", "regional-plan", "regional-tickets", "regional-recycle-verify", "regional-recycle", "regional-depot-submit", "inspect-cargo", "cargo-check", "credit-plan", "credit-auto", "currency-check", "currency-auto"))
     p.add_argument("--step", default="recover-activity-rewards")
     p.add_argument("--home-evidence", type=Path)
     p.add_argument("--review", type=Path)
     p.add_argument("--observation")
     p.add_argument("--page", choices=INSPECTION_ENTRIES)
+    p.add_argument("--cell", nargs=2, type=int, metavar=("COLUMN","ROW"))
     p.add_argument("--currency-count", type=int, choices=(1, 2, 3, 4))
     p.add_argument("--enter-game", action="store_true")
     p.add_argument("--workflow-output", action="store_true", help=argparse.SUPPRESS)
     p.add_argument("--partial-close-reason")
     p.add_argument("--finish-reviewed-sell", action="store_true")
     p.add_argument("--recover-valley-scan", action="store_true")
+    p.add_argument("--resume-price", action="store_true", help="One reviewed continuation before any sale")
     p.add_argument("--resume-monitoring", action="store_true")
+    p.add_argument("--resume-tracked", action="store_true")
     p.add_argument("--finish-monitor-maps", action="store_true")
     p.add_argument("--execute", action="store_true")
     a = p.parse_args(argv)
@@ -1044,6 +1225,13 @@ def main(argv=None):
     try:
         src = checkout("endfield")
         transaction = definition(a.review) if a.review else None
+        if a.action == "cargo-check":
+            if a.execute or not a.review:
+                raise ValueError("Read-only cargo-check requires --review and forbids --execute")
+            from endfield_cargo_review import inspect_saved
+            report = inspect_saved(runtime_root(), a.review)
+            output(report)
+            return 0 if report["status"] == "consistent" else 2
         if a.action == "audit":
             from endfield_cloud_audit import audit
             report = audit(runtime_root(), game_day())
@@ -1184,6 +1372,9 @@ def main(argv=None):
                     report = {"status":"planned", "screen":str(path), "shelf":shelf,
                               "decision":decide(shelf, max(0, policy()["limits"]["credit_daily_spend"]-spent)),
                               "game_action_performed":False}
+                elif a.action == "inspect-cargo":
+                    from endfield_cloud_regions import inspect_cargo
+                    report = inspect_cargo(root, src, a.step.removeprefix("transfer-"), a.home_evidence, a.cell)
                 elif a.action == "regional-depot-submit":
                     if not a.home_evidence or not a.step.startswith("transfer-"):
                         raise ValueError("Supply the exact reserved order frame and transfer-<node> step")
@@ -1233,7 +1424,7 @@ def main(argv=None):
                     elif a.home_evidence is None:
                         raise ValueError("Review a current cloud screenshot and supply --home-evidence")
                     else:
-                        report = run_task(root, src, a.step, a.home_evidence, transaction, recover_valley=a.recover_valley_scan, finish_form=a.finish_reviewed_sell, resume_monitoring=a.resume_monitoring, finish_monitor_maps=a.finish_monitor_maps)
+                        report = run_task(root, src, a.step, a.home_evidence, transaction, resume_tracked=a.resume_tracked, resume_price=a.resume_price, recover_valley=a.recover_valley_scan, finish_form=a.finish_reviewed_sell, resume_monitoring=a.resume_monitoring, finish_monitor_maps=a.finish_monitor_maps)
         output(report)
         return 2 if (a.action in ("audit", "regional-audit") and not report["verified_complete"]) or (a.action == "regional-tickets" and report["status"]!="verified") or report.get("status") in ("failed", "unknown") else 0
     except (OSError, RuntimeError, ValueError, ImportError, KeyError, subprocess.SubprocessError) as exc:

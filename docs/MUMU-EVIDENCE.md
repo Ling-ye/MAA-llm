@@ -2,6 +2,23 @@
 
 这里的命令不会安装、启动、登录、截图、点击、购买或关闭游戏。它们记录操作员已经看到的事实。不要把合成测试、预约、计划、无报错截图或原生回调记录成现场完成。
 
+## 主题首页的好友访问
+
+先核实没有在跑的商城或好友任务，以及当日访问未提交。在 1920×1080 官服 MuMu 首页用完整 guest 探针为 friend-visit 预约。操作员逐次完整看图，在首页、个人名片页、已有好友列表分别运行一次下面的命令，每次替换成当前页探针。
+
+`python scripts/mumu_guest.py ark-friend-step --game arknights --item friend-visit --reviewed-frame --probe-proof <当前完整探针>`
+
+仅识别已核对主题的「好友」文字、未选中的「好友列表」和选中该页时首位好友的基建图标。无任意坐标或社交操作。核实首位好友后再进入，逐步记录不可重放的输入。最终以好友基建、信用提示和余额核验。任何阶段探针异常、主题变动或未决输入均不重复，不能再次启动整个 Mall。
+
+## 回响计划和休息室订单
+
+在已确认的 1920×1080 专用 guest 主页上，`gf2-activity-text` 配合 `--anchor 1075 981 1162 1031` 和 `--xy 1119 1001` 仅进入活动列表。委托沿用 `enter-commission`。休息室左上返回箭头可用 `gf2-rest-back`、`--anchor 30 28 110 102` 与 `--xy 70 65`。先确认当前整帧和确切文字位置，消耗和领取不使用这些导航探针。
+
+下列流程使用原有 `reserve → mumu_guest.py tap --item ... → verify`，必须先看当前页面，绑定同一新鲜全帧 probe_proof。重复登录、余额变化、按钮移位或已有回执时停止。
+
+- `echo-plan-signin` 单独核实「回响计划」，不能借用战前补给。按 plan 所列布尔项填入 event=回响计划、slot、price=0 和 confirm_xy。只领当前亮起的免费档位。奖励弹窗需先截图，明确显示点击空白处关闭时可用 `--anchor 810 908 1110 982` 的导航探针点一次 `--xy 960 945`。复核同 slot 已领取，附 reward 帧。
+- `rest-room-order` 从每日订单的休息室「前往」进入并返回。仅限第一条为「每日目标：休息室」、进度 1/1、单项红色领取按钮的已审核布局。预约时填 label、orders_before 和 confirm_xy，验证用绿勾、orders_after 恰增一及 reward 证据。不得点相邻的情报购买、契合度或一键领取。
+
 ## 配置与只读输出
 
 `config.example/mumu-supervised.json` 是禁用示例。复制到本地 `config.local/mumu-supervised.json`，只填已核对的专属实例 `vm_index` 与精确回环 `serial`，再按现有 runtime 规则启用具体游戏和允许游戏日。每款只能用自己的实例；PC 旧路径不是回退。终末地 Android 尚未验收登录和工作流，不允许写入。少前 2 使用 v2.8.6 的监督路径，不共用 PC 自动适配版本门禁。锁屏/未知时必须用 [guest ADB 探测](MUMU-ADB.md) 的当前 probe_proof，并绑定 screens.primary；尚未覆盖锁屏收尾。方舟已建立的 MAA ADB 路径保留当前版本和所有实际画面门禁。

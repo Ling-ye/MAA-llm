@@ -6,6 +6,17 @@ It does not replace the per-game MAA adapters or send chat messages. Use the sam
 explicit existing `MAA_RUNTIME_ROOT` and reviewed local `MAA_CONFIG_DIR` throughout.
 The ordered route and maximum three attempts are in `config.example/scheduled-daily.json`.
 
+## 后台日常与当日补查
+
+先运行 `python scripts/scheduled_daily.py preflight`。模拟锁屏时仍读取实际会话状态，使用 MuMu 客户端 ADB 或专用 CloudShell 的 PrintWindow 和 PostMessage。禁止切到前台键鼠、桌面截屏或旧版 PC 适配器。保留会话实际的 locked、disconnected、unlocked 状态。后台验证不能替代真实锁屏验收。
+
+`batch_complete` 只表示四款游戏均已记录并交付。若返回 `incomplete_games`，打开 `status` 里的原清单，核对各游戏账本。只在有补办授权和未提交证据时单独处理，已交付的批次不再派发。活动过期、资源不足、售罄、未解锁与提交未知分开记录。
+
+- **方舟**　直达信用页不包含好友访问。主题首页可能把原生好友入口识别成界面配置。核实原 worker 已停止且只有导航事件后，在原 friend-visit 预约内，通过专用 ADB 逐帧审阅「好友 → 好友列表 → 已有好友基建」。保留基建名称、奖励和余额，禁止为补访再跑商城。
+- **少前 2**　[按独立预约处理回响计划和休息室](MUMU-EVIDENCE.md#回响计划和休息室订单)。记录订单完成数与活跃奖励，已领满活跃仍可能有免费遗漏项。
+- **蓝原**　先预览计划中的 opening_command。核实原会话和授权后，日常专用模式保留探索暂停。实际执行必须确认 `weapon-dungeon` 写有挑战或体力不足的跳过记录。体力未超过门槛时保存当时的委托画面，并将跳过原因绑定到同日回执。缺失记录时不能仅根据最终体力推断开场状态。见[家园识别和恢复](AZUR.md#家园识别和恢复)。
+- **终末地**　官方排队正匹配后，同一任务等待上限为 30 分钟，最后一次匹配后保留最多 3 分钟登录时间，总时长仍受上限约束。官方启动期间仅当同时匹配「连接服务器超时」「退出游戏」和「重试连接」时，可在同一任务中点一次原窗口的重试连接。业务提交和交易不走此恢复。换窗、黑屏和 STOP 仍拦截。超时时保留窗口，核实排队及任务终态。见[报价失败复核](SOURCE-CLOUD.md#报价失败复核)。
+
 ## Route selection and cloud supervision
 
 1. Start with `python -X utf8 scripts/scheduled_daily.py next`. For `ready`,

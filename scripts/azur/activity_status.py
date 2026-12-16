@@ -36,6 +36,9 @@ def activity_checks(rows):
         else:
             status = "partial"
         tracks[name] = {"status":status, "tiers":states, "observed_at":row.get("time")}
+        if (status == "partial" and row.get("claimable_activity_chests_cleared") is True
+                and all(s == "claimed" for s in states.values()) and row.get("unread_slots")):
+            tracks[name]["unread_rows"] = list(row["unread_slots"])
     return tracks
 
 

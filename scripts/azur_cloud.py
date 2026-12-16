@@ -343,6 +343,12 @@ def close_receipt_point(image):
     return close[0] if len(close) == 1 else None
 
 
+def check_duplicate_login(frame):
+    if any("重复登录" in v["text"] and v.get("score", 0) >= .85
+           for v in words(frame, (665, 454, 1250, 620))):
+        raise InputPaused("duplicate_login")
+
+
 def entrance(client, *, allow_home=False):
     from azp.cloud_session import _resume_screen
 
@@ -373,6 +379,7 @@ def entrance(client, *, allow_home=False):
             raise RuntimeError(state)
         if state == "waiting":
             gift = words(im, (75, 75, 610, 268))
+            check_duplicate_login(im)
             if any("礼赠" in v["text"] for v in gift):
                 state = "gift_back"
             else:

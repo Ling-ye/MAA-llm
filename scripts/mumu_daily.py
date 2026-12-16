@@ -80,6 +80,8 @@ ITEMS = {
         "cooking": ("standard_recipe first_serving_free no_more_servings", "cooking_daily_complete reward_or_effect_verified"),
         "watering": ("existing_flower_only no_seeds_or_fertilizer", "watering_daily_complete"),
         "commission-rest-rewards": ("water_and_cooking_daily_rewards_only", "both_rest_rewards_accounted"),
+        "rest-room-order": ("rest_room_one_of_one single_free_reward", "rest_room_reward_claimed"),
+        "echo-plan-signin": ("echo_plan_visible selected_current_day free_reward_only", "same_slot_claimed"),
         "prewar-signin": ("active_prewar_supply selected_current_day", "current_signin_claimed"),
         "daily-rewards": ("daily_activity_rewards_only", "daily_activity_goal_met all_reward_tiers_accounted"),
         "close": ("configured_guest_app_only relevant_maa_worker_only", "guest_package_stopped helper_absent"),
@@ -125,6 +127,7 @@ SKIP = {
     "sanity-tl9": {"stage_closed", "auto_deploy_unavailable", "no_eligible_resource"},
     "sanity-event-stage": {"stage_closed", "auto_deploy_unavailable", "no_eligible_resource"},
     "event-material": {"event_closed", "no_eligible_resource", "stage_unavailable"},
+    "echo-plan-signin": {"event_closed", "not_yet_available"},
     "prewar-signin": {"event_closed", "not_yet_available"},
     "dispatch-stored-puzzle": {"nothing_stored", "would_overflow"},
     "dispatch-production": {"nothing_stored"},
@@ -739,6 +742,17 @@ def mutate(root, game, item, action, review, reason, now, *, authorize=require_e
                     "status": "reserved", "before": obs, "history": previous.get("history", []) if previous else []}
             if recovery or refresh:
                 data["history"] = [previous]
+            if item == "rest-room-order":
+                need(obs.get("guest_proof") and facts.get("confirm_xy") == [1710, 468]
+                     and facts.get("label") == "每日目标：休息室" and integer(facts.get("orders_before")),
+                     "Review the completed rest-room order row and individual claim")
+            if item == "echo-plan-signin":
+                xy = facts.get("confirm_xy")
+                need(obs.get("guest_proof") and integer(facts.get("slot"), 1)
+                     and facts.get("event") == "回响计划" and type(facts.get("price")) is int
+                     and facts["price"] == 0 and isinstance(xy, list) and len(xy) == 2
+                     and all(integer(v, 1) for v in xy) and 1640 <= xy[0] <= 1810 and 190 <= xy[1] <= 865,
+                     "Review the current free Echo Plan slot and its exact control")
             if item == "prewar-signin" and (recovery or "confirm_xy" in facts):
                 xy = facts.get("confirm_xy")
                 need(obs.get("guest_proof") and integer(facts.get("slot"), 1)
@@ -759,6 +773,13 @@ def mutate(root, game, item, action, review, reason, now, *, authorize=require_e
                      shot["sha256"] not in {old["sha256"] for old in start_screens},
                      "fresh, distinct post-action evidence required")
             all_true(facts, result_checks)
+            if item == "rest-room-order":
+                need(obs.get("guest_proof") and facts.get("orders_after") == start["facts"]["orders_before"] + 1
+                     and "reward" in obs["screens"], "Review rest-room loot and one additional completed order")
+            if item == "echo-plan-signin":
+                need(obs.get("guest_proof") and facts.get("event") == "回响计划"
+                     and facts.get("slot") == start["facts"]["slot"] and "reward" in obs["screens"],
+                     "Review the same Echo Plan slot after the reward")
             if item == "prewar-signin" and "slot" in start["facts"]:
                 need(facts.get("slot") == start["facts"]["slot"] and "reward" in obs["screens"],
                      "Review prewar reward and same slot claimed")

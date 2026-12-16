@@ -162,7 +162,7 @@ def read_currency(frame,ocr):
             "single_reward_verified":True}
 
 
-def native_read(root, src, parser, *, saved_screen=None):
+def native_read(root, src, parser, *, saved_screen=None, recognition_only=False):
     """Use native MaaFramework OCR on an immutable frame in one short worker."""
     import numpy as np
     from PIL import Image
@@ -183,7 +183,7 @@ def native_read(root, src, parser, *, saved_screen=None):
             def run(self, context, argv):
                 def ocr(roi, expected):
                     r=context.run_recognition("DotCreditReadOCR",frame,{"DotCreditReadOCR":{
-                        "recognition":"OCR","roi":roi,"expected":[expected],"only_rec":False}})
+                        "recognition":"OCR","roi":roi,"expected":[expected],"only_rec":recognition_only}})
                     return getattr(getattr(r,"best_result",None),"text",None)
                 try:
                     out.append(parser(frame,ocr))
