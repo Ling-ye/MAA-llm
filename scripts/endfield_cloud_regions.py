@@ -480,6 +480,19 @@ def capture_cargo_detail(ctl, x, y, check, capture):
     return held, capture("released")
 
 
+def reserved_pack_button(entry, config, review):
+    # Cloud latency text overlaps the native checkmark. Confirm the caption,
+    # enabled yellow control and exact full gauge together, on one frame.
+    size = review["capacity"]
+    return {**config, entry:{**config[entry], "recognition":"And", "box_index":0,
+        "all_of":[
+            {"recognition":"OCR","roi":[1132,640,80,44],"expected":["^下一步$"]},
+            {"recognition":"ColorMatch", "roi":[1050,650,78,26],
+             "method":4, "lower":[215,185,0], "upper":[255,255,95], "count":1150},
+            {"recognition":"OCR","roi":[1100,94,155,46],"expected":[f"^{size}/{size}$"]},
+            "DeliveryJobsCheckCargoFilledToMax"]}}
+
+
 def submit_depot(root, src, node, frame):
     """Submit only the reviewed pack or transfer control for one reserved order."""
     import uuid
@@ -513,6 +526,8 @@ def submit_depot(root, src, node, frame):
         raise ValueError("Missing verified regional tail review")
     stage = record["status"]
     entry, override = DEPOT_SUBMIT[stage]
+    if stage == "manual_pack_reserved":
+        override = reserved_pack_button(entry, override, review)
     attempt = root/"state"/f"endfield-cloud-depot-{day(moment)}-{node}-{stage}.json"
     if attempt.exists():
         raise ValueError("Reserved control already attempted; inspect the quote/order, do not replay")

@@ -44,6 +44,50 @@ class ValleyTransferTests(unittest.TestCase):
         return v.record(self.root,self.node,action,frame,self.base,self.root/'Endfield.exe',
                         moment=self.time,inspect=kwargs.pop('inspect',lambda:copy.deepcopy(frame['window'])),**kwargs)
 
+    def test_empty_box_hold_cannot_be_an_input_or_reused(self):
+        from endfield_cloud_regions import DEPOT_SUBMIT
+        self.assertNotIn("manual_fill_reserved", DEPOT_SUBMIT)
+        empty = self.frame("ready_to_pack")
+        empty.update(controller="CloudWeb",order_state="empty_box",filled_volume=0,
+                     control_text="选择要放入的货物",cargo_check={"hashes_bound_at_capture":True,"status":"consistent"})
+        empty["supporting_evidence"] = {"node_selection": self.f.evidence(-6),
+                                        "item_identity":{"path":"cargo-inspection-test/detail.png"}}
+        v.fill_ready(empty)
+        for change in (dict(existing_quote=True),dict(filled_volume=1),dict(cargo_check={}),
+                       dict(stock_quantity=1),dict(paid_resources=True)):
+            with self.assertRaises(v.e.Blocked):
+                v.fill_ready(dict(empty,**change))
+        full = dict(empty,order_state="ready_to_pack",control_text="下一步",evidence=self.f.evidence(2))
+        hold = dict(status="manual_fill_reserved",latest=empty)
+        v.match_fill(hold,full)
+        for row, selection in (({},full),(dict(hold,status="manual_pack_reserved"),full),
+                               (hold,dict(full,stock_quantity=99)),(hold,dict(full,quantity=1)),
+                               (hold,dict(full,cargo_check={})),(hold,empty)):
+            with self.assertRaises(v.e.Blocked):
+                v.match_fill(row,selection)
+
+    def test_cloud_production_review_is_not_a_general_stock_tolerance(self):
+        before = self.frame("ready_to_pack")
+        before.update(controller="CloudWeb",region="wuling",item_name="赤铜耐压罐",item_volume=50,
+                      quantity=160,capacity=8000,stock_quantity=5000,
+                      cargo_check={"status":"consistent","hashes_bound_at_capture":True})
+        before["supporting_evidence"]["item_identity"]["path"]="cargo-inspection-test/detail.png"
+        names = ("initial_bid","quoted_node","stock_list","first_detail","item_identity")
+        images = {k:self.f.evidence(n) for k,n in zip(names,(3,10,27,45,75))}
+        proof = dict(same_quote_reopened=True,same_material_reviewed=True,box_value=8000,
+                     packed_quantity_seen=160,seconds_per_unit=2,listed=4851,first=4860)
+        q = dict(before,stock_quantity=4874,evidence=self.f.evidence(80),
+                 supporting_evidence=images,production_review=proof)
+        self.assertTrue(v.replenishing_stock(before,q))
+        for fields in (dict(region="valleyiv"),dict(controller="PC"),dict(item_name="蓝铁装备原件"),
+                       dict(cargo_check={}),dict(quantity=150)):
+            self.assertFalse(v.replenishing_stock(dict(before,**fields),q))
+        for fields in (dict(stock_quantity=4860),dict(stock_quantity=4999),dict(stock_quantity=4880),
+                       dict(production_review=dict(proof,same_quote_reopened=False)),
+                       dict(production_review=dict(proof,listed=4859)),dict(supporting_evidence={}),
+                       dict(supporting_evidence=dict(images,item_identity=images["first_detail"]))):
+            self.assertFalse(v.replenishing_stock(before,dict(q,**fields)))
+
     def test_cloud_wuling_observation_keeps_tail_pending(self):
         frame=self.frame("posted_waiting")
         node="WulingCity"

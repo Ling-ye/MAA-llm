@@ -34,7 +34,7 @@ def read_detail(frame, cell, recognize):
     # The tooltip flips above or below the selected cell. Don't extrapolate
     # from its position or from a similar item icon.
     if cell == [2, 3]:
-        boxes = [(195,10,330,41), (125,449,180,468), (264,414,343,437), (134,415,157,434)]
+        boxes = [(195,10,330,41), (128,449,176,467), (264,414,343,437), (134,415,157,434)]
         name = "蓝铁装备原件"
     elif cell == [2, 1]:
         boxes = [(197,220,326,252), (123,224,183,242), (294,649,358,676), (134,191,161,210)]

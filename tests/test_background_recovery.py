@@ -61,6 +61,21 @@ class BackgroundRecoveryTests(TestCase):
             food.close_food_panel(client, "feed")
         client.key.assert_called_once_with("esc")
 
+    def test_cloud_pack_requires_full_gauge_and_named_yellow_control(self):
+        from endfield_cloud_regions import DEPOT_SUBMIT, reserved_pack_button
+        entry, config = DEPOT_SUBMIT["manual_pack_reserved"]
+        plan = reserved_pack_button(entry,config,{"capacity":8000})
+        node = plan[entry]
+        caption, color, gauge, bar = node["all_of"]
+        self.assertEqual((node["box_index"],caption["expected"]),(0,["^下一步$"]))
+        self.assertEqual(color["recognition"], "ColorMatch")
+        self.assertEqual(gauge["expected"],["^8000/8000$"])
+        self.assertEqual(bar, "DeliveryJobsCheckCargoFilledToMax")
+        self.assertNotIn("all_of",config[entry])
+        self.assertEqual(node["max_hit"],1)
+        self.assertEqual(node["next"],["DeliveryJobsInCargoRedistributionBid"])
+        self.assertEqual(plan[node["next"][0]],{"action":"DoNothing","next":[]})
+
     def test_dining_recheck_rejects_disagreement(self):
         confirm = bobo_table.corroborate
         confirm("41", [("+41",.98), ("41",.91)])

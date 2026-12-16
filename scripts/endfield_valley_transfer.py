@@ -11,7 +11,7 @@ NODES = {"OriginiumSciencePark": "源石研究园", "OriginLodespring": "矿脉�
 WULING = {"WulingCity": "武陵城", "TestArea": "试验园区"}
 ITEMS = {"精选养愈胶囊", "蓝铁装备原件"}
 VERSION = "v3.1.0"
-OPEN = ("manual_pack_reserved", "quote_recorded", "manual_transfer_reserved")
+OPEN = ("manual_fill_reserved", "manual_pack_reserved", "quote_recorded", "manual_transfer_reserved")
 
 
 def now():
@@ -76,7 +76,7 @@ def cargo(frame):
     e.need(frame["quantity"] * frame["item_volume"] == frame["capacity"], "cargo is not exactly full; do not refill/retry")
     e.need("item_identity" in frame.get("supporting_evidence", {}), "material hover evidence required")
     e.need(frame.get("stock_basis") in ("available_before_packing", "remaining_after_packing"), "stock basis unclear")
-    if frame["order_state"] == "ready_to_pack":
+    if frame["order_state"] in ("empty_box", "ready_to_pack"):
         e.need(frame["stock_basis"] == "available_before_packing" and frame["stock_quantity"] >= frame["quantity"], "low stock cannot fill this order")
     else:
         e.need(frame["stock_basis"] == "remaining_after_packing" and frame.get("packed_quantity") == frame["quantity"],
@@ -95,6 +95,79 @@ def ready(frame):
         e.need(frame.get("existing_quote") is True and frame.get("quote_bound_to_cargo") is True, "quote/cargo binding missing")
         e.need(frame.get("control_text") == "快速转交" and frame.get("control_color") == "white", "only the explicit white quick-transfer control is permitted")
         e.need(frame.get("yellow_start_transport_selected") is False, "yellow start transport is prohibited")
+
+
+def fill_ready(frame):
+    e.need(frame.get("controller") == "CloudWeb" and frame.get("order_state") == "empty_box",
+           "only inspected empty cloud boxes can reserve material")
+    e.need(frame.get("already_published") is False and frame.get("existing_quote") is False
+           and frame.get("paid_resources") is False and frame.get("filled_volume") == 0
+           and frame.get("stock_basis") == "available_before_packing"
+           and frame.get("control_text") == "选择要放入的货物", "empty box not confirmed")
+    cargo(frame)
+    images = frame["supporting_evidence"]
+    check = frame.get("cargo_check")
+    e.need("node_selection" in images and isinstance(check,dict)
+           and check.get("hashes_bound_at_capture") is True and check.get("status") == "consistent",
+           "node and inspected material evidence required")
+    e.need(Path(images["item_identity"]["path"]).parent.name.startswith("cargo-inspection-"),
+           "use the original material inspection")
+
+
+def match_fill(recorded, full):
+    e.need(recorded.get("status") == "manual_fill_reserved" and full["order_state"] == "ready_to_pack",
+           "reserve the empty box before selecting materials")
+    empty = recorded["latest"]
+    same_order(empty, full, True)
+    e.need(empty["stock_quantity"] == full["stock_quantity"] and empty["cargo_check"] == full.get("cargo_check")
+           and empty["supporting_evidence"]["item_identity"] == full["supporting_evidence"]["item_identity"],
+           "different materials or stock after fill")
+
+
+def replenishing_stock(before, quote):
+    """Supervised quote review for a producing warehouse, never for new packs."""
+    proof = quote.get("production_review")
+    check = before.get("cargo_check")
+    if (before.get("controller") != "CloudWeb" or quote.get("controller") != "CloudWeb"
+            or before.get("region") != "wuling" or before["item_name"] != "赤铜耐压罐"
+            or before.get("item_volume") != 50 or not isinstance(proof, dict)
+            or proof.get("same_quote_reopened") is not True
+            or proof.get("same_material_reviewed") is not True
+            or proof.get("box_value") != before["capacity"]
+            or proof.get("packed_quantity_seen") != before["quantity"]
+            or proof.get("seconds_per_unit") != 2
+            or not isinstance(check, dict) or check.get("status") != "consistent"
+            or check.get("hashes_bound_at_capture") is not True
+            or not Path(before["supporting_evidence"]["item_identity"]["path"]).parent.name.startswith("cargo-inspection-")):
+        return False
+    images = quote["supporting_evidence"]
+    roles = ("initial_bid", "quoted_node", "stock_list", "first_detail", "item_identity")
+    if not all(role in images for role in roles):
+        return False
+    frames = [before["evidence"], *(images[role] for role in roles), quote["evidence"]]
+    times = [e.stamp(img["captured_at"]) for img in frames]
+    if len({img["sha256"] for img in frames}) != len(frames) or any(
+            a >= b for a, b in zip(times, times[1:])):
+        return False
+    start, end = before["stock_quantity"], quote["stock_quantity"]
+    listed, first = proof.get("listed"), proof.get("first")
+    if not (e.integer(listed) and e.integer(first)
+            and start - before["quantity"] < listed < first < end < start):
+        return False
+    # Limit the observation to an unbroken, short window. The list is
+    # cached, so compare fresh tooltip readings and retain the actual net
+    # change separately from the number of units selected in the box.
+    seconds = (times[5] - times[4]).total_seconds()
+    elapsed = (times[5] - times[1]).total_seconds()
+    # A two-second recipe sets an upper bound, not a promise of continuous
+    # output. Allow one cycle in flight at the start of an observation.
+    floor = start - before["quantity"]
+    return (0 < elapsed <= 180 and 12 <= seconds <= 90
+            and start - end >= before["quantity"] // 2
+            and 2*(end-first) <= seconds + 2
+            and 2*(listed-floor) <= (times[3]-times[1]).total_seconds() + 2
+            and 2*(first-floor) <= (times[4]-times[1]).total_seconds() + 2
+            and 2*(end-floor) <= elapsed + 2)
 
 
 def posted(frame):
@@ -194,6 +267,8 @@ def record(root,node,action,review=None,base=None,game_exe=None,reason=None,mome
     moment=moment or now();target=path(root,node,moment)
     with e.pipeline_lock(root):
         updating=action in ("record-quote","reserve-transfer","verify","mark-unknown")
+        if transport == "cloud" and action == "reserve" and target.exists():
+            updating = True
         if updating:
             e.need(target.exists(),"original reservation missing")
             r=read_record(target,node,moment)
@@ -211,14 +286,26 @@ def record(root,node,action,review=None,base=None,game_exe=None,reason=None,mome
             e.need(isinstance(reason,str) and reason.strip(),"reason required")
             r.update(status="submission_unknown",reason=reason)
         else:
-            frame=check_frame(root,review,node,moment,fresh=action in ("reserve","reserve-transfer"),transport=transport)
-            if action in ("reserve","reserve-transfer"):
-                ready(frame)
+            reserving = action in ("reserve-fill","reserve","reserve-transfer")
+            frame=check_frame(root,review,node,moment,fresh=reserving,transport=transport)
+            if reserving:
+                if action == "reserve-fill":
+                    e.need(transport == "cloud", "material holds are cloud only")
+                    fill_ready(frame)
+                else:
+                    ready(frame)
+                if transport == "cloud" and action == "reserve" and (
+                        updating or frame["order_state"] == "ready_to_pack"):
+                    match_fill(r, frame)
                 if action=="reserve-transfer":
                     e.need(r["status"]=="quote_recorded" and frame["order_state"]=="quoted_unpublished","quote reservation out of order")
                     same_order(r["latest"],frame,True)
+                    if r.get("stock_review"):
+                        e.need(all(r["latest"].get(k) == frame.get(k) for k in (
+                            "stock_quantity","production_review","supporting_evidence")),
+                            "replenishment proof changed after the quote")
                 if transport == "cloud":
-                    if action == "reserve" and frame["order_state"] == "ready_to_pack":
+                    if action == "reserve-fill" or (action == "reserve" and frame["order_state"] == "ready_to_pack"):
                         from endfield_cargo_review import check_reservation
                         check_reservation(root,frame)
                     from endfield_cloud import shared_root, verify, controller, capture, cloud_attempts
@@ -227,7 +314,11 @@ def record(root,node,action,review=None,base=None,game_exe=None,reason=None,mome
                     import uuid
                     e.need(shared_root().resolve() == Path(root).resolve(), "existing shared runtime required")
                     require_execution("endfield")
+                    e.need(not (root/"STOP").exists(), "STOP exists")
                     legacy_guard(root, node, moment)
+                    from endfield_cloud import prior_attempts
+                    e.need(not [other for other in prior_attempts(root,day(moment),"transfer-"+node)
+                                if other != target], "resolve other operations first")
                     tail = "tail-" + frame["region"]
                     e.need(any(row["step"] == tail and row["status"] in ("observed", "visually_verified")
                                for row in cloud_attempts(root, day(moment))), "check this region's tail payments first")
@@ -240,12 +331,27 @@ def record(root,node,action,review=None,base=None,game_exe=None,reason=None,mome
                     match_review(image, e.contained(root, frame["evidence"]["path"]))
                 else:
                     live_preflight(root,node,frame,moment,base,game_exe,inspect)
-                r["status"]="manual_pack_reserved" if frame["order_state"]=="ready_to_pack" else "manual_transfer_reserved"
-                r.setdefault("before",frame)
+                if action == "reserve-fill":
+                    r["status"] = "manual_fill_reserved"
+                else:
+                    r["status"]="manual_pack_reserved" if frame["order_state"]=="ready_to_pack" else "manual_transfer_reserved"
+                    r.setdefault("before",frame)
             elif action=="record-quote":
                 e.need(r["status"]=="manual_pack_reserved" and frame.get("order_state")=="quoted_unpublished","quote step out of order; do not pack an existing quote")
                 ready(frame);same_order(r["latest"],frame,True)
-                e.need(r["latest"]["stock_quantity"]-r["latest"]["quantity"]==frame["stock_quantity"],"stock delta does not match the reserved cargo")
+                prior = r["latest"]
+                if prior["stock_quantity"] - prior["quantity"] != frame["stock_quantity"]:
+                    e.need(transport == "cloud" and replenishing_stock(prior, frame),
+                           "stock delta does not match the reserved cargo")
+                    from endfield_cargo_review import check_reservation
+                    check_reservation(root, prior)
+                    for image in [frame["evidence"], *frame["supporting_evidence"].values()]:
+                        created = e.contained(root, image["path"]).stat().st_mtime
+                        e.need(abs(e.stamp(image["captured_at"]).timestamp() - created) < 1,
+                               "stock review timestamps must match original images")
+                    r["stock_review"] = {"method":"supervised_replenishment",
+                        "net_decrease":prior["stock_quantity"] - frame["stock_quantity"],
+                        "selected":prior["quantity"], "exact_debit_observed":False}
                 r["status"]="quote_recorded"
             elif action in ("verify","observe"):
                 posted(frame)
@@ -267,7 +373,7 @@ def record(root,node,action,review=None,base=None,game_exe=None,reason=None,mome
 def main(argv=None):
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--transport",choices=("pc","cloud"),default="pc");parser.add_argument('--node',choices=tuple(NODES | WULING));m=parser.add_mutually_exclusive_group()
-    actions=('status','reserve','record-quote','reserve-transfer','verify','observe','observe-blocked','mark-unknown','execute')
+    actions=('status','reserve-fill','reserve','record-quote','reserve-transfer','verify','observe','observe-blocked','mark-unknown','execute')
     for action in actions:m.add_argument('--'+action,action='store_true')
     parser.add_argument('--review',type=Path);parser.add_argument('--base',type=Path);parser.add_argument('--game-exe',type=Path);parser.add_argument('--reason')
     args=parser.parse_args(argv)
@@ -277,7 +383,7 @@ def main(argv=None):
         if action=='status':out=status(ROOT,args.node)
         elif action is None:
             out={'game':'endfield','nodes':NODES,'automatic_execution':False,'default':'offline_plan',
-                 'steps':['inspect node/order/material/stock','reserve before packing next step','reuse an existing quote','reserve transfer once','manually use white quick transfer','verify published and waiting'],
+                 'steps':['inspect node/order/material/stock','reserve empty cloud box before filling','reserve before packing next step','reuse an existing quote','reserve transfer once','manually use white quick transfer','verify published and waiting'],
                  'forbidden':['yellow start transport','navigation','tail claim','repack an existing quote','retry unknown submission']}
         else:
             e.need(args.node is not None,'--node required')
