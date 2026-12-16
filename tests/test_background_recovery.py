@@ -45,6 +45,22 @@ class BackgroundRecoveryTests(TestCase):
             guest.rest_back(80, 74, [200]*5920)
         self.assertEqual(guest.FIXED_TEXT[guest.ACTIVITY_TEXT][1], (1119, 1001))
 
+    def test_delayed_table_frame_does_not_send_escape_twice(self):
+        from azur import home_food as food, daily_tasks
+        client = Mock()
+        client.frame.return_value = "table"
+        def settle(predicate, **kwargs):
+            self.assertFalse(predicate("table"))
+            self.assertTrue(predicate("field"))
+            return "field"
+        client.wait.side_effect = settle
+        with patch.object(food, "tab_title", return_value=("奇波餐桌", (0, 0))), \
+             patch.object(food, "rows", return_value=[("奇波餐桌", (0, 0))]), \
+             patch.object(daily_tasks, "daily_field", side_effect=lambda f: f == "field"), \
+             patch.object(daily_tasks, "home_hub_ready", return_value=False):
+            food.close_food_panel(client, "feed")
+        client.key.assert_called_once_with("esc")
+
     def test_dining_recheck_rejects_disagreement(self):
         confirm = bobo_table.corroborate
         confirm("41", [("+41",.98), ("41",.91)])

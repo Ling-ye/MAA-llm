@@ -345,10 +345,14 @@ def close_food_panel(client, phase):
     frame=client.frame()
     if anchor(frame):
         return
-    if not tab_title(frame,phase):
+    title = tab_title(frame,phase)
+    if not title:
         raise RuntimeError("Food receipt saved, but current panel is unrecognized")
+    # A delayed frame can still show the original table. A second Escape
+    # would open the main menu after the first one reaches the field.
+    nested = phase == "feed" and title[0] != "奇波餐桌"
     client.key("esc")
-    frame=client.wait(lambda im: anchor(im) or (phase=="feed" and unique(rows(im,TITLE),("奇波餐桌",))),
+    frame=client.wait(lambda im: anchor(im) or (nested and unique(rows(im,TITLE),("奇波餐桌",))),
                       description="return from verified food panel")
     if not anchor(frame):
         client.key("esc")
