@@ -282,6 +282,21 @@ class SpecialIcon:
         return best
 
 
+def distance_glyphs(strokes):
+    """A short distance label has separated upright strokes on the same rows."""
+    import numpy as np
+
+    count = 0
+    # The metre label sits under the centre of the sprite. Ignore pale
+    # patches at the outer edges, such as other flowers in the same field.
+    for row in strokes[2:-1, 3:-3]:
+        pixels = np.flatnonzero(row)
+        if (len(pixels) >= 3 and pixels[-1]-pixels[0] >= 9
+                and np.count_nonzero(np.diff(pixels) > 1) >= 2):
+            count += 1
+    return count >= 3
+
+
 def field_marker(rgb, templates):
     """The tracked world marker uses the special sprite over a distance label."""
     import cv2
@@ -328,6 +343,15 @@ def field_marker(rgb, templates):
             cols = np.flatnonzero(strokes.sum(axis=0) >= 2)
             if not (18 <= strokes.sum() <= 180 and len(cols) >= 9 and cols[0] < 16 and cols[-1] > 20):
                 continue
+            # For weak sprite matches, broad petals and diagonal music effects
+            # can also meet the pixel count without any digits below the icon.
+            if score < .65:
+                # Distance text is white with a contrasting outline. A bright
+                # petal over light grass lacks the dark edge beside the stroke.
+                grey = cv2.cvtColor(line, cv2.COLOR_RGB2GRAY)
+                shadow = cv2.erode(grey, np.ones((5,5),np.uint8))
+                if not distance_glyphs(strokes & (grey > 180) & (shadow < 136)):
+                    continue
             best = dict(
                 source="field_special_marker",
                 score=round(score, 3),

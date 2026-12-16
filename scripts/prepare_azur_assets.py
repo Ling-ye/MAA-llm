@@ -10,7 +10,7 @@ import tempfile
 from urllib.parse import quote
 import urllib.request
 
-from azur_map import SCENES, kibo_markers, read_markers
+from azur_map import SCENES, MARKERS, NAV, SOURCES, kibo_markers, read_markers
 from project_paths import PROJECT
 
 
@@ -19,9 +19,7 @@ AZUR = f"{RAW}/1848639272/AzurAssistant/24b5cc959ae145394c570b129cc7c80718c805af
 OK_AP = (
     f"{RAW}/longer-sausage/ok-ap/bc316aa3710de67d1e42ead0236663b03903a45b/ok_templates"
 )
-NAV = PROJECT / "tools/sources/AzurAssistant/AzurAssistant/assets/navigation"
-TEMPLATES = PROJECT / "tools/sources/ok-ap/ok_templates"
-MARKERS = PROJECT / "tools/azur-map"
+TEMPLATES = SOURCES / "ok-ap/ok_templates"
 
 
 def install_missing(path, data):

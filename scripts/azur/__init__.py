@@ -27,6 +27,7 @@ def plan():
         "game": "azur",
         "transport": "cloud",
         "entry": "scripts/azur_workflow.py",
+        "full_exploration": {"args": ["world", "--full-explore"], "maps": ["100000", "101000"]},
         "daily": [name for name, stage in stages.items() if stage.automatic],
         "final_reward_checks": [k for k, v in stages.items() if v.final_reward],
         "world": list(WORLD),

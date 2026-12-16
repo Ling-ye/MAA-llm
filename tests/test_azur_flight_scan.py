@@ -371,6 +371,22 @@ class OfflineIconTests(unittest.TestCase):
                 self.assertLess(math.dist(result["bbox"][:2], [v * width / 1280 for v in (510, 318)]), 4)
                 self.assertIsNone(FlightIcons(minimap_only=True).find(rgb))
 
+    def test_low_contrast_distance_requires_separated_strokes(self):
+        import numpy as np
+        from azur_flight_scan import distance_glyphs
+        from PIL import Image, ImageDraw
+
+        image = Image.new("L",(36,18))
+        ImageDraw.Draw(image).line((1,7,34,17),fill=255,width=2)
+        self.assertFalse(distance_glyphs(np.asarray(image)>145))
+        image = Image.new("L",(36,18))
+        ImageDraw.Draw(image).rectangle((10,9,25,17),fill=255)
+        self.assertFalse(distance_glyphs(np.asarray(image)>145))
+        for tag in ("3m","61m","132m"):
+            image = Image.new("L",(36,18))
+            ImageDraw.Draw(image).text((6,3),tag,fill=255)
+            self.assertTrue(distance_glyphs(np.asarray(image)>145),tag)
+
     def test_guide_compressed_at_different_scales_and_without_its_annotation_ring(self):
         import numpy as np
         from PIL import Image

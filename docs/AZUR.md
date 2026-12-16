@@ -1,5 +1,7 @@
 # 云蓝原模块
 
+**开箱、解谜、挑战和探索度补缺**使用[两图自动探索](AZUR-EXPLORATION.md)。预览命令为 `python scripts/azur_workflow.py world --full-explore`。专门寻找特殊奇波仍用下方的巡航入口。
+
 ## 两张大地图找特殊奇波
 
 使用 `python scripts/azur_workflow.py world --stage rare --dual-scan` 预览新芽山谷和弗利斯城邦。需要先跑弗利斯城邦时加 `--city-first`。同一份账本支持中断接续。旧版单图航点、拾蛋和刷怪独立运行。

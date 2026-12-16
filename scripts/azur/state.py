@@ -1,7 +1,9 @@
 """Receipts for the new workflows live alongside the existing puzzle ledger."""
 from datetime import datetime, timezone
 from contextlib import contextmanager
+import hashlib
 import json
+import re
 from uuid import uuid4
 
 from project_paths import runtime_root
@@ -14,6 +16,25 @@ def read(path, default):
 
 def stops(root):
     return (root / "STOP", root / "state/azur-kibo/STOP")
+
+
+def exploration_pause_id(path):
+    """Identify exactly one existing exploration-only pause, including its write time."""
+    if not path.is_file():
+        return None
+    with path.open("rb") as stream:
+        marker = stream.read(128)
+    if not re.fullmatch(rb"user-paused-azur-exploration-\d{4}-\d{2}-\d{2}\s*",marker):
+        return None
+    return hashlib.sha256(marker + str(path.stat().st_mtime_ns).encode()).hexdigest()
+
+
+def check_exploration_pause(root, resume_id=None):
+    from azur_cloud import InputPaused, check_input_pause
+    shared, local = stops(root)
+    if resume_id and exploration_pause_id(local) != resume_id:
+        raise InputPaused("exploration_pause_changed")
+    check_input_pause(shared, local, allow_daily_under_exploration_pause=bool(resume_id))
 
 
 @contextmanager
@@ -63,6 +84,8 @@ def status(root, now=None):
         "transport": "cloud", "game_day": day, "runtime_root": str(root),
         "stopped": any(p.exists() for p in stops(root)),
         "game_stop": stops(root)[1].exists(), "daily": read(directory / f"daily-{day}.json", {}),
+        "full_exploration": read(directory / "exploration.json", None),
+        "exploration_wait": read(directory / "explore/awaiting-lock.json", None),
         "latest_sighting": read(directory / "latest-sighting.json", None),
         "rare_routes": patrol_status(root), "farm": read(directory / "farm.json", None),
         "world_sites": {s: sum(r["status"] == s for r in sites.values())
