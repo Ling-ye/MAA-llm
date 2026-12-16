@@ -109,10 +109,23 @@ def verified_increment(before, after):
     return old["total"] == new["total"] and new["completed"] == old["completed"] + 1
 
 
+def landing_result(before, first, repeat):
+    """Reconcile only an immediately observed pair at the same cast location."""
+    if not (first.get("ok") and repeat.get("ok") and first["region"] == repeat["region"]
+            and first["kibo_puzzles"] == repeat["kibo_puzzles"]):
+        return "pending_verification"
+    if verified_increment(before, first):
+        return "verified"
+    if (before.get("ok") and before["region"] == first["region"]
+            and before["kibo_puzzles"] == first["kibo_puzzles"]):
+        return "observed_no_increment"
+    return "pending_verification"
+
+
 def read_element(client, key, clues):
     from azur_affinity import closest_affinity, scan_badges
 
-    folder = PROJECT / "tools/azur-map/elements"
+    folder = MARKERS / "elements"
     from azp.vision import mask_uid_image
 
     candidates = []
@@ -426,7 +439,7 @@ def solve(client, atlas, marker, element, survey_pass=False):
         )
     client.check()
     atomic_json(record, result)
-    from azp.kibo_wheel import inspect_wheel
+    from azur_affinity import puzzle_wheel as inspect_wheel
 
     client.check()
     if not client.backend.key_press("q", hold=0.85, after=0.55, gw=client.window):
@@ -435,6 +448,7 @@ def solve(client, atlas, marker, element, survey_pass=False):
         wheel = client.wait(lambda f: inspect_wheel(f)["ok"], timeout=3)
     except ScreenTimeout:
         client.check()
+        mask_uid_image(client.frame(), str(folder / "wheel-unrecognized.png"))
         result["status"] = "wheel_not_selected"
         atomic_json(record, result)
         return result
@@ -443,7 +457,20 @@ def solve(client, atlas, marker, element, survey_pass=False):
         result["status"] = "wheel_not_selected"
         atomic_json(record, result)
         return result
-    cast = actions.kibo_puzzle(element, wait_after=0.65)
+    layout = inspect_wheel(wheel)
+    if layout.get("profile") == "five_dual":
+        mask_uid_image(wheel, str(folder / "wheel.png"))
+        slot = layout["elements"][element]
+        if inspect_wheel(client.frame()) != layout:
+            result["status"] = "wheel_not_selected"
+            atomic_json(record, result)
+            return result
+        if not client.backend.click(*slot, hold=.08, gw=client.window):
+            raise RuntimeError("Element click delivery unknown")
+        time.sleep(.65)
+        cast = {"element":element, "profile":layout["profile"], "slot":slot, "cast_dispatched":True}
+    else:
+        cast = actions.kibo_puzzle(element, wait_after=0.65)
     result["cast"] = cast
     atomic_json(record, result)
     if not cast.get("cast_dispatched"):
@@ -517,6 +544,36 @@ def solve(client, atlas, marker, element, survey_pass=False):
         result["status"] = "observed_no_increment"
     atomic_json(record, result)
     update_region_snapshot(state_dir, key.split("/")[0], after)
+    # Some casts settle only after leaving the mount. Do this in the same
+    # transaction, before visiting any other site or trying an investigation.
+    if (result["status"] == "observed_no_increment" and marker.get("task")=="puzzle"
+            and not result.get("investigated") and observed_hud(near).get("is_flying")):
+        from azur.flight import land_on_foot
+        from azur.takeoff import mount_mode
+        from azur_cloud import read_region_progress
+        loc, _ = position(client, atlas)
+        if mount_mode(field(client)) in ("flying","grounded_mount"):
+            result.update(status="pending_verification", before_landing=result["after"])
+            atomic_json(record, result)
+            if not land_on_foot(client, above_confirmed=True):
+                return result
+            landed, _ = position(client, atlas)
+            if math.dist(landed,loc)>25:
+                return result
+            field(client)
+            time.sleep(2)
+            first_frame, first = panel(client)
+            time.sleep(.7)
+            second_frame = client.frame()
+            repeat = read_region_progress(second_frame)
+            mask_uid_image(first_frame,str(folder/"landed.png"))
+            mask_uid_image(second_frame,str(folder/"landed-repeat.png"))
+            result.update(status=landing_result(before,first,repeat),
+                          after_region=first["region"], after=first["kibo_puzzles"])
+            atomic_json(record,result)
+            if result["status"] == "verified":
+                update_region_snapshot(state_dir,key.split("/")[0],first)
+            return result
     if result["status"] == "observed_no_increment" and cleared_hint and not result.get("investigated"):
         return investigate(client, atlas, marker)
     return result

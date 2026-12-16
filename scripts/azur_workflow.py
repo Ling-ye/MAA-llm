@@ -128,6 +128,7 @@ def main(argv=None):
     recover_shop = sub.add_parser("reconcile-seed-shelf",help="offline: recheck the original full shelf scan")
     recover_shop.add_argument("--execute",action="store_true",help="Store audited coverage only; no game input")
     assets = sub.add_parser("prepare", help="verify external assets")
+    assets.add_argument("--exploration", action="store_true", help="include the pinned rhythm detector")
     assets.add_argument("--download", action="store_true")
     daily = sub.add_parser("daily")
     daily.add_argument("--stage", choices=tuple(catalog()), action="append", help="select daily stages in order; repeat to compose")
@@ -140,6 +141,10 @@ def main(argv=None):
     daily.add_argument("--while-exploration-paused", action="store_true",
                        help="honor general STOP and run only daily stages alongside an explicit exploration-only pause")
     world = sub.add_parser("world")
+    world.add_argument("--full-explore", action="store_true",
+                       help="resume two-map exploration, including nearby chests and puzzles")
+    world.add_argument("--locked-trial", action="store_true",
+                       help="verify a locked cloud session and one chest and puzzle before a full run")
     world.add_argument("--stage", choices=WORLD,
                        help="default: chest, puzzle, challenge, wumi and egg with rare detection throughout")
     world.add_argument("--map", choices=SCENES)
@@ -213,6 +218,10 @@ def main(argv=None):
         prepare_home(args.download)
         guide_file(args.download)
         map_icon_file(args.download)
+        if args.exploration:
+            from azur.explore_timing import rhythm_file, REV
+            rhythm_file(args.download)
+            report["rhythm_detector"] = REV
         return {**report, **prepare(args.download)}, 0
     if args.action == "farm":
         from azur.farm import MAP, RESPAWN_SECONDS, ordered, run
@@ -244,6 +253,17 @@ def main(argv=None):
     is_world = args.action == "world"
     definitions = None if is_world else catalog()
     if is_world:
+        if args.locked_trial and not args.full_explore:
+            parser.error("--locked-trial requires --full-explore")
+        if args.full_explore:
+            if (args.stage or args.map or args.id is not None or args.dual_scan or args.city_first
+                    or args.resume_airborne or args.under_exploration_pause or args.audit_flight
+                    or args.events_only or args.flat_history or args.today or args.trial_seconds is not None
+                    or args.reroute_extra_seconds or args.close_on_finish
+                    or (args.limit is not None and args.limit < 1)):
+                parser.error("--full-explore has its own two-map route, use only --start, --limit, --locked-trial and --execute")
+            from azur.exploration import run
+            return run(args)
         if args.reroute_extra_seconds and (args.trial_seconds is None or args.reroute_extra_seconds < 0):
             parser.error("--reroute-extra-seconds requires a timed survey and a non-negative value")
         if (args.city_first or args.resume_airborne or args.under_exploration_pause or args.audit_flight

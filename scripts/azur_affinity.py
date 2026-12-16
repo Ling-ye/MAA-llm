@@ -82,15 +82,15 @@ def scan_badges(image, directory):
         if not (
             140 < x < 1130
             and 80 < y < 600
-            and 9 <= w <= 32
-            and 9 <= h <= 32
+            and 9 <= w <= 80
+            and 9 <= h <= 80
             and 0.76 < w / h < 1.23
             and 0.43 < filled / (w * h) < 0.94
         ):
             continue
         cx, cy = x + (w - 1) / 2, y + (h - 1) / 2
         # The world marker has a bright dot or a narrow stem below its white disk.
-        stem = white[y + h : y + h + 9, round(cx) - 2 : round(cx) + 3]
+        stem = white[y + h : y + h + max(9,h//3), round(cx) - 2 : round(cx) + 3]
         if np.count_nonzero(stem.any(axis=1)) < 2:
             continue
         crop = rgb[y + 2 : y + h - 2, x + 2 : x + w - 2].reshape(-1, 3)
@@ -101,10 +101,12 @@ def scan_badges(image, directory):
         hue -= hue.mean()
         hues = colors @ (hue / max(1.0, np.linalg.norm(hue)))
         scores = np.full(len(names), -1.0)
-        for scale in (0.80, 0.94, 1.08, 1.22):
+        for scale in (0.80, 0.94, 1.0, 1.08, 1.22):
             diameter = (w + h) / 2 * scale
             for dx in (-0.8, 0, 0.8):
-                for dy in (-0.8, 0, 0.8):
+                # Large world pins place the glyph slightly above the centre
+                # of the disk, leaving room for the stem.
+                for dy in ((-.1*h,-.06*h,-.8,0,.8) if h>=32 else (-.8,0,.8)):
                     step = diameter / 32
                     matrix = np.float32(
                         (
@@ -137,3 +139,28 @@ def scan_badges(image, directory):
                 }
             )
     return found
+
+
+def puzzle_wheel(frame):
+    """Support the five dual-badge layout, preserving AZP's original wheel."""
+    from azp.kibo_wheel import inspect_wheel
+    import numpy as np
+    result = inspect_wheel(frame)
+    if result.get("reason") != "unrecognized_wheel_layout":
+        return result
+    # The original detector has already verified both ends of the wheel banner.
+    pixels = np.asarray(frame.convert("RGB").resize((1280,720)),dtype=int)
+    colors = {"grass":(164,213,96),"earth":(205,155,119),"water":(132,193,243),
+              "fire":(236,127,127),"thunder":(140,157,241),"dark":(153,128,198),
+              "ice":(137,211,211),"wind":(236,159,91),"light":(220,204,112)}
+    cards = [(639,257,"water","fire"), (539,310,"dark","thunder"),
+             (738,310,"ice","earth"), (436,364,"grass","earth"), (639,364,"wind","light")]
+    slots = {}
+    for x,y,left,right in cards:
+        for cx, name in ((x-12,left),(x+11,right)):
+            patch = pixels[y-6:y+7,cx-6:cx+7]
+            distance = np.abs(patch-colors[name])
+            if np.count_nonzero((distance.max(axis=2)<=27)&(distance.sum(axis=2)<=55)) < 24:
+                return result
+            slots.setdefault(name, (round(x*1.5),round((y-18)*1.5)))
+    return {"ok":True, "profile":"five_dual", "elements":slots}

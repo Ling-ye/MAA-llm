@@ -6,7 +6,7 @@ import sys
 import time
 from uuid import uuid4
 
-from azur_cloud import Cloud, CloudWindowTakeover, check_input_pause, entrance, world, words
+from azur_cloud import Cloud, CloudWindowTakeover, InputPaused, check_input_pause, entrance, world, words
 from project_paths import runtime_root
 from runner import atomic_json, exclusive_lock
 from .state import frame_file, stops, timestamp
@@ -18,6 +18,29 @@ class Sighting(RuntimeError):
 
 class ChallengeScreenLost(RuntimeError):
     pass
+
+
+class ExplorationFrames:
+    """A static map is legitimate. Input followed by persistently identical frames is not."""
+    def __init__(self):
+        self.last = None
+        self.sent = None
+
+    def submitted(self):
+        if self.sent is None and self.last is not None:
+            self.sent = time.monotonic()
+
+    def observe(self, frame):
+        import hashlib
+        sample = frame.convert("L").resize((320,180))
+        lo, hi = sample.getextrema()
+        if hi - lo < 8:
+            raise InputPaused("unreadable_cloud_frame")
+        digest = hashlib.blake2s(sample.tobytes()).digest()
+        if digest != self.last:
+            self.last, self.sent = digest, None
+        elif self.sent is not None and time.monotonic() - self.sent > 4:
+            raise InputPaused("cloud_frame_unchanged_after_input")
 
 
 class Watch:
@@ -125,7 +148,9 @@ class Watch:
 
 
 class Session(Cloud):
-    def __init__(self, guard, watch, start=False, *, allow_daily_under_exploration_pause=False):
+    def __init__(self, guard, watch, start=False, *, allow_daily_under_exploration_pause=False,
+                 exploration_resume_id=None):
+        self.exploration_resume_id = exploration_resume_id
         self.watch = watch
         super().__init__(guard, start=start,
                          allow_daily_under_exploration_pause=allow_daily_under_exploration_pause)
@@ -141,6 +166,15 @@ class Session(Cloud):
         self.buttons = {}
         self.challenge_screen = None
         self.survey_guard = None
+
+    def check(self):
+        if getattr(self, "exploration_resume_id", None):
+            from .state import check_exploration_pause
+            check_exploration_pause(runtime_root(), self.exploration_resume_id)
+        super().check()
+        locked = getattr(self, "explore_locked_check", None)
+        if locked:
+            locked()
 
     def hover_on_sighting(self, frame):
         from .sweep_hover import stop_and_verify
@@ -187,6 +221,8 @@ class Session(Cloud):
 
     def frame(self):
         im = super().frame()
+        if getattr(self, "explore_frames", None):
+            self.explore_frames.observe(im)
         if self.watch:
             self.watch.observe(im, self.release, self.pause)
         if getattr(self, "survey_guard", None) is not None:
@@ -211,6 +247,9 @@ class Session(Cloud):
                 self.check()
         sent = self.raw._post(hwnd, msg, value, param)
         if sent:
+            if (getattr(self, "explore_frames", None) and
+                    msg in (WM_KEYDOWN, WM_LBUTTONDOWN, WM_RBUTTONDOWN, 0x0207)):
+                self.explore_frames.submitted()
             if msg == WM_KEYUP:
                 self.held.discard(value)
             elif msg == WM_KEYDOWN:
@@ -220,6 +259,29 @@ class Session(Cloud):
             elif msg in (WM_LBUTTONUP, WM_RBUTTONUP, 0x0208):
                 self.buttons.pop(msg, None)
         return sent
+
+
+def other_worker(host):
+    own = {os.getpid()}
+    # The Windows venv redirector remains alive with the same command line.
+    # Count it only when it is the actual launcher of this interpreter.
+    if os.name == "nt" and sys.prefix != sys.base_prefix:
+        import ctypes
+        from ctypes import wintypes
+        kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel.OpenProcess.restype = wintypes.HANDLE
+        parent = os.getppid()
+        handle = kernel.OpenProcess(0x1000, False, parent)
+        if handle:
+            try:
+                buf = ctypes.create_unicode_buffer(32768)
+                length = wintypes.DWORD(len(buf))
+                if (kernel.QueryFullProcessImageNameW(wintypes.HANDLE(handle),0,buf,ctypes.byref(length))
+                        and Path(buf.value) == Path(sys.executable)):
+                    own.add(parent)
+            finally:
+                kernel.CloseHandle(wintypes.HANDLE(handle))
+    return any(row["game"] == "worker" and row["pid"] not in own for row in host)
 
 
 def wait_daily_frame(client, *, seconds=30, clock=time.monotonic, sleep=time.sleep):
@@ -254,7 +316,9 @@ def wait_daily_frame(client, *, seconds=30, clock=time.monotonic, sleep=time.sle
 @contextmanager
 def connect(world_task, *, start=False, allow_daily_under_exploration_pause=False,
             verify_patrol_area=False, allow_quest_under_exploration_pause=False, farm=False, farm_under_exploration_pause=False, quest=False,
-            survey=False, survey_under_exploration_pause=False):
+            survey=False, survey_under_exploration_pause=False, exploration=False, locked_check=None):
+    if exploration and (not world_task or farm or survey or quest):
+        raise ValueError("Exploration requires its own world session")
     scoped = allow_daily_under_exploration_pause or allow_quest_under_exploration_pause
     if world_task and scoped:
         raise ValueError("Only the daily and quest workflows can use an explicitly exploration-only pause")
@@ -269,13 +333,25 @@ def connect(world_task, *, start=False, allow_daily_under_exploration_pause=Fals
     if not os.environ.get("MAA_RUNTIME_ROOT"):
         raise ValueError("Set MAA_RUNTIME_ROOT to the shared game runtime before execution")
     with exclusive_lock(root / "state/azur-kibo.lock"), ExitStack() as stack:
+        resume = os.environ.get("AZUR_EXPLORE_RESUME_ID") if exploration else None
+        if resume:
+            from .state import check_exploration_pause
+            check_exploration_pause(root, resume)
+            scoped = True
         check_input_pause(*stops(root), allow_daily_under_exploration_pause=scoped)
         daily = not (world_task or quest or farm)
         existing = []
-        if daily and start:
+        if (daily and start) or exploration:
             # Recheck under the game lock. Never launch a second shell over an unreadable one.
             from scheduled_daily import inventories, route_ready
-            existing = route_ready("azur", inventories())
+            host = inventories()
+            if exploration and other_worker(host):
+                raise InputPaused("another_game_worker")
+            existing = route_ready("azur", host)
+            if exploration and not existing and not start:
+                raise RuntimeError("No cloud window to attach to. Use --start to launch")
+            if locked_check:
+                locked_check()
         fork = Path(os.environ.get("AZP_ROOT", ""))
         if not fork.is_absolute() or not (fork / "azp/kibo_wheel.py").is_file():
             raise ValueError("Set AZP_ROOT to the installed azp-cli cloud fork with badge recognition")
@@ -299,7 +375,11 @@ def connect(world_task, *, start=False, allow_daily_under_exploration_pause=Fals
         stack.callback(cloud.set_active_cloud_backend, cloud.get_active_cloud_backend())
         monitor = stack.enter_context(coop.PhysicalInputMonitor())
         client = session_type(CloudWindowTakeover(monitor), watch, start=start and not existing,
-                         allow_daily_under_exploration_pause=scoped)
+                              allow_daily_under_exploration_pause=scoped,
+                              **({"exploration_resume_id": resume} if resume else {}))
+        if exploration:
+            client.explore_locked_check = locked_check
+            client.explore_cold_start = not existing
         if quest:
             from .rare_alerts import EncounterAlerts
             client.passive_alerts = EncounterAlerts(root, "quest")
@@ -311,10 +391,12 @@ def connect(world_task, *, start=False, allow_daily_under_exploration_pause=Fals
             _capture_fn=lambda window: client.frame())
         cloud.set_active_cloud_backend(client.backend)
         stack.callback(client.release)
-        if daily:
+        if daily or exploration:
             if existing and client.window.pid != existing[0]["pid"]:
                 raise RuntimeError("Preflight CloudShell process changed before binding")
             wait_daily_frame(client)
+        if exploration:
+            client.explore_frames = ExplorationFrames()
         if farm or quest:
             stack.enter_context(client.monitoring())
         if start:
