@@ -11,6 +11,7 @@ import subprocess
 import sys
 import time
 
+from ark_rerun import rerun_plan
 from game_report import HEADER, report, review_rows
 from project_paths import PROJECT, config_path, runtime_root
 from runner import atomic_json, exclusive_lock, game_day
@@ -29,15 +30,17 @@ MANUAL_CHECKLIST = {
         "公招补槽单列四槽计时和许可变化。只用免费刷新，不加急、不动计时和六星槽。",
         "基建核对换班、收取、订单和无人机。已提交的只复核，新增待办另列。",
         "会客室单查 1–7 号，缺号列明，齐全才开交流并验收倒计时，不送不丢。",
-        "信用直达不会访问好友。先按 friend-visit 单独核对，未访问且无提交记录时用 mumu_guest.py ark-friend-step 和当次完整探针逐帧核对好友、好友列表和已有好友基建入口。禁用合并 Mall 补访，主题首页可能误入配置。",
-        "信用领取和信用购物分别核对已领取状态、余额变化和新增售罄商品。已提交不重复购物。"),
-    "gf2": ("先核免费饮品和餐品。优先定向精研 2 次，每次 30 点。按每日订单只补缺次，见 2/2 再开自主循环。标准同调消耗全部放在后面，禁补体。",
+        "信用直达不会访问好友。先按 friend-visit 单独预约，mumu_guest.py ark-friend-step --friend-stage 依次用 friends 打开名片、list 打开好友列表、visit 仅拜访已有好友一次。前两步只导航。每步复核新图，提交不明不重放，禁用合并 Mall 补访。",
+        "信用领取和信用购物分别核对已领取状态、余额变化和新增售罄商品。已提交不重复购物。",
+        "领奖放在好友、信用购物和作战之后。领取免费邮件及日周奖励，确认日常所有档位已领。若仍缺进度，先核对免费目标，不补体、不强化、不花源石。周常单独验收。"),
+    "gf2": ("先核免费饮品和餐品。优先定向精研 2 次，每次 30 点。按每日订单只补缺次，见 2/2 再开自主循环。核对标准同调次数，禁自动补体。",
             "定向精研先核自主训练保存的关卡和配件效果。默认跳转未解锁自律不等于原配置不可用。余额自然恢复且确认未提交时按 docs/GF2-AUTONOMOUS.md 的 refresh-study 复核。",
             "用 echo-plan-signin 核实回响计划当日签到，用 rest-room-order 复查休息室订单，另查周周乐和派遣各周档，已有领取记录仅复核，不能用战前补给或循环结算替代。",
             "战前补给按 docs/MUMU-EVIDENCE.md 绑定 slot 和 confirm_xy，点击前拒绝按 recover-prewar 复核，提交不明不重试。邮件到账但未清空按 reconcile-mail 复核。",
             "确认循环结束并核对奖励后复读体力。够一场时用已授权的最高可自律突破关消耗余量，不补体，不重放已提交的批次。",
             "收尾记录每日目标完成数和总数。体力非零时记录下一场最低消耗和报价证据。活跃领满不能代替逐项核对。",
-            "按 docs/MUMU-DAILY.md 每日补办三项检查免费箱、浇水单项和活动物资。KF-1-5 过期后禁用旧凭证，按当期授权核验免费专用票、已通关、自律和扣券，不换用体力。",),
+            "检查免费箱、浇水单项、宿舍逸趣。按计划 supervised_review 逐页核对签到、当期任务、首通、专用券、活动兑换及日周月限购。旧活动 KF-1-5 已归档。",
+            "开循环前预留活动及订单缺额。先核对短效缓存密钥期限、体力空间和可用关卡。仅经授权使用临期密钥，不动永久密钥、晶条或付费资源。",),
     "endfield": ("登录后用 workflow.py step --game endfield --step regional-tickets --mode execute --home-evidence <当前帧> 核对四号谷地与武陵余额、上限和溢出。",
                  "先按地区留存尾款凭证。五仓在空箱页用 inspect-cargo 复核长按详情与释放后的空箱状态，再逐单走原监督账本，按预约、报价和白色快速转交分别验收，不重装已有报价。",
                  "分别核对两区弹性卖出 AutoSell 和弹性买入 AutoStockpile 的价格、数量、余额差。谷地礼物逐种核折扣、库存、余额与到账，仅精确 -80% 可买，其他折扣只记录未购。",
@@ -401,6 +404,33 @@ def route_plan(game, hits, policy, day=None):
         result["opening_review"] = "核验武备回执或体力跳过回执，不能仅用收尾体力推断未开战"
     if game in MANUAL_CHECKLIST:
         result["manual_checklist"] = list(MANUAL_CHECKLIST[game])
+    if game == "arknights":
+        result["rerun"] = rerun_plan()
+        if result["rerun"]["status"] == "review_required":
+            result["manual_checklist"].insert(0, "未许之地复刻仅普通 UR-6 交叉航线，聚酸酯组。先看作战截止和代理资格，核对 21 理智/次及当前上限。按 docs/MUMU-EVIDENCE.md 预约 sanity-event-stage，scheduled_rerun=true，原生代理至不足一次。遇异常或到期停刷，不换关、不补体。")
+        else:
+            result["manual_checklist"].insert(0, "没有开放的已配置复刻关，跳过战斗，不换关。")
+    if game == "endfield":
+        result["entry_review"] = ("只复用核实的 CloudWeb 窗口，查看 launch-status.json。排队仍有证据就等，"
+                                  "进服另计时。认证失效或会话结束保留现场。用两区券页确认菜单响应。")
+        result["manual_checklist"].extend([
+            "核对五级金币之祝每次 80 理智，单倍自然理智。结算后页面变化先看原回执，已出击只用 currency-check 补验。",
+            "信用先领后购。按原货位防重，同架同类分卡验收。重排须有唯一证据，不能只凭新格子购买。",
+            "货仓逐仓审阅。数字和材料详情一致才预约，使用单材料数量调节，不点自动混装。只转交白色按钮，分开记录定金和尾款。",
+            "帝江号各舱和快收分别核验。进舱前先确认已退出其它菜单。满仓、生产中与未开启分列，禁止擅自赠送或销毁。",
+            "核对行动手册 100 活跃与五档领取。最后运行 daily-audit 和 regional-audit，未通过的单独报告。",
+        ])
+    if game == "gf2":
+        from gf2_calendar import review_plan
+        result["supervised_review"] = review_plan()
+        from mumu_daily import route
+        batch = route("gf2")["opt_in_activity_scope"].get("reviewed_material_batch")
+        if batch:
+            result["reviewed_material_batch"] = batch
+            if batch["scope"]["stage"].startswith("LF-1-5 "):
+                result["manual_checklist"].append(
+                    "天命终轨仅在授权后核对 LF-1-5 三星、自律次数和枷锁券消耗。只用已有券，"
+                    "核对奖励、余券和体力。仅经授权和原生未点击复核后使用 recover-lf。")
     return result
 
 

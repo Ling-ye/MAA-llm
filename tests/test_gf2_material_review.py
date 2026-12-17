@@ -1,4 +1,5 @@
 import datetime as dt
+import json
 import sys
 import unittest
 from pathlib import Path
@@ -13,6 +14,42 @@ from supervised_evidence import Blocked, save, seal, sha
 
 
 class MaterialRolloverTests(unittest.TestCase):
+    def test_digit_ocr_keeps_two_exact_checks_and_confirmation_target(self):
+        from gf2_reward_claim import material_node
+        for count in range(1,7):
+            node = material_node(count)
+            rows = node["all_of"]
+            self.assertEqual(rows[node["box_index"]]["expected"], ["^确认$"])
+            self.assertEqual([i for i,r in enumerate(rows) if r.get("only_rec")],[2,4])
+            for i in (2,4):
+                self.assertEqual(rows[i]["expected"],[f"^{count}$"])
+            self.assertNotEqual(rows[2]["roi"], rows[4]["roi"])
+
+    def test_native_review_requires_matching_failure_without_input(self):
+        name = "SubmitReviewedDailyItem"
+        guard = "DotGF2Guarded"
+        prefix = "[2026-12-17 05:42:55.123][INF][Px123]"
+        expected = ["^自律准备$","^自律作战次数$","^1$","^消耗$","^1$","^取消$","^确认$"]
+        spec = {guard:{"next":[name]},name:{"action":"Click","all_of":[{"expected":[e]} for e in expected]}}
+        header = prefix+"[MaaTaskerPostTask] [entry=DotGF2Guarded] [pipeline_override="+json.dumps(spec)+"]"
+        def event(message, **props):
+            return prefix+" !!!OnEventNotify!!! [msg="+message+"] [details="+json.dumps(dict(task_id=12,**props))+"]"
+        lines = [header,event("Tasker.Task.Starting",entry=guard),
+                 event("Node.Action.Starting",name=guard),
+                 event("Node.Action.Succeeded",name=guard,action_details={"action":"DoNothing"}),
+                 event("Node.Recognition.Starting",name=name), event("Node.Recognition.Failed",name=name),
+                 event("Node.PipelineNode.Failed",name=guard),event("Tasker.Task.Failed",entry=guard)]
+        sent = dt.datetime(2026,12,17,5,42,54,tzinfo=daily.TZ)
+        def check(rows,units=1):
+            review.failed_recognition("\n".join(rows),sent,sent+dt.timedelta(seconds=10),units)
+        check(lines)
+        for other in (lines[:-1],lines[1:],lines+lines,lines+[event("Node.Action.Starting",name=name)],
+                      lines+[event("Node.Recognition.Succeeded",name=name)],lines[:4]+lines[6:]):
+            with self.assertRaises(Blocked):
+                check(other)
+        with self.assertRaises(Blocked):
+            check(lines,2)
+
     def setUp(self):
         tmp = TemporaryDirectory()
         self.addCleanup(tmp.cleanup)

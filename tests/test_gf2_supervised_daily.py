@@ -618,6 +618,14 @@ class SupervisedDailyTests(unittest.TestCase):
         with self.assertRaisesRegex(j.Blocked, "stale"):
             self.reserve(before, self.policy(heat.POLICY))
 
+    def test_expired_heatdeath_is_absent_at_the_combat_cutoff(self):
+        import gf2_daily_additions_audit as audit
+        for moment, visible in ((heat.END - dt.timedelta(seconds=1), True), (heat.END, False)):
+            with patch.object(j, "now", return_value=moment):
+                report = audit.audit(self.root)
+                self.assertEqual(heat.POLICY["phase"] in {s["phase"] for s in report["stages"]}, visible)
+                self.assertFalse(report["script_game_actions_executed"])
+
     def test_audit_distinguishes_missing_manual_and_pending_scopes(self):
         import gf2_daily_additions_audit as a
         self.manual(self.gift_frame(), self.gift_frame(True, 80))

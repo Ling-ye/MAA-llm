@@ -7,9 +7,12 @@ import unicodedata
 from pathlib import Path
 
 from gf2_material_review import resolved as material_reviewed
+from gf2_calendar import review_plan
 from gf2_zero_stamina import (
+    DESTINY_SCOPE, DESTINY_START, destiny_scope,
     HERO_BRANCH_SCOPE, HERO_SCOPE, MATERIAL_SCOPE, daily_material_scope, MODES, QUOTAS, RESULT, SCOPE, activity_review, key_format, scope_key,
 )
+from ark_rerun import rerun_plan, check_scheduled_batch
 from ark_recruit_refill import review_skip as recruit_refill_skip, review_slot as recruit_refill_review, slot_number
 from project_paths import config_path, require_execution, runtime_root
 from runner import exclusive_lock, read_json
@@ -17,6 +20,7 @@ from supervised_evidence import Blocked, contained, image_size, integer, need, s
 
 ROOT = runtime_root()
 TZ = dt.timezone(dt.timedelta(hours=8))
+HEATDEATH_END = dt.datetime(2026, 11, 24, 8, 59, tzinfo=TZ)
 PACKAGES = {"arknights": "com.hypergryph.arknights", "gf2": "com.Sunborn.SnqxExilium",
             "endfield": "com.hypergryph.endfield"}
 VERSIONS = {"arknights": "v6.22.0", "gf2": "v2.8.6", "endfield": "v3.1.0"}
@@ -201,18 +205,30 @@ def current_items(root, game, now):
     return names
 
 
-def route(game):
+def route(game, now=None):
+    now = now or dt.datetime.now(TZ)
     return {"game": game, "transport": "mumu", "package": PACKAGES[game],
             "reviewed_maa_version": VERSIONS[game], "validation": VALIDATION[game],
             "native_fallback": False, "game_action_performed": False,
-            "automatic_game_input": False, "checklist": checklist(game),
-            **({"opt_in_activity_scope": {
+            "automatic_game_input": False,
+            **({"rerun": rerun_plan(now)} if game == "arknights" else {}),
+            "checklist": [row for row in checklist(game) if not (
+                game == "gf2" and row["id"] == "event-material" and
+                now >= HEATDEATH_END)],
+            **({"supervised_review": review_plan(now),
+                "opt_in_activity_scope": {
                 "automatic": False, "required_input": "explicit one-stage scope",
                 "modes": sorted(MODES), "quota_types": sorted(QUOTAS),
                 "before_checks": SCOPE.split(), "after_checks": RESULT.split(),
-                "reviewed_material_batch": {"scope": daily_material_scope(game_day(dt.datetime.now(TZ))), "max_runs": 6},
-                "reviewed_story_hero": {"scope": dict(HERO_SCOPE), "battle_control": False},
-                "reviewed_story_hero_branch": {"scope": dict(HERO_BRANCH_SCOPE), "battle_control": False},
+                **({
+                    "reviewed_material_batch": {"scope": daily_material_scope(game_day(now)), "max_runs": 6},
+                    "reviewed_story_hero": {"scope": dict(HERO_SCOPE), "battle_control": False},
+                    "reviewed_story_hero_branch": {"scope": dict(HERO_BRANCH_SCOPE), "battle_control": False},
+                } if now < stamp(MATERIAL_SCOPE["cycle"]) else {}),
+                **({"reviewed_material_batch": {"scope": destiny_scope(game_day(now)),
+                                                "max_runs": 6, "reset_cn": "05:00"}}
+                   if stamp(DESTINY_START) <= now < stamp(DESTINY_SCOPE["cycle"]) and
+                   now.astimezone(TZ).hour != 4 else {}),
             }}
                if game == "gf2" else {})}
 
@@ -223,9 +239,21 @@ def path_for(root, game, item, now):
 
 def load_record(root, game, item, now):
     path = path_for(root, game, item, now)
-    if not path.exists():
+    from gf2_material_review import recovery_file
+    recovery = recovery_file(root, item) if game == "gf2" and key_format(item) else None
+    if recovery and recovery.exists():
+        original = read_json(path)
+        record = read_json(recovery)
+        need(record.get("lf_original") == original["integrity_sha256"]
+             and record.get("status") in ("reserved", "verified", "unknown")
+             and record["before"]["facts"].get("activity_scope") == original["before"]["facts"]["activity_scope"]
+             and material_reviewed(root, item, now, original)
+             and item == scope_key(destiny_scope(original["before"]["day"])),
+             "LF recovery lost its original no-submit evidence")
+    elif path.exists():
+        record = read_json(path)
+    else:
         return None
-    record = read_json(path)
     need(seal(record) == record and record.get("schema") == 1 and
          (record.get("game"), record.get("item"), record.get("period")) ==
          (game, item, period(item, now)), "unreadable or mismatched receipt; do not retry")
@@ -250,7 +278,20 @@ def reported_state(root, game, now):
         except (Blocked, OSError, ValueError, TypeError, KeyError):
             row = {"id": item, "period": period(item, now), "status": "blocked_invalid_receipt"}
         rows.append(row)
-    return {**route(game), "day": game_day(now), "items": rows}
+    report = {**route(game, now), "day": game_day(now), "items": rows}
+    if game == "gf2":
+        pending = [row["id"] for row in rows
+                   if row["status"] in {"reserved", "unknown", "blocked_invalid_receipt"}
+                   and row.get("resolution") != "reviewed_no_submission"]
+        report["review_before_input"] = pending
+        opt = report["opt_in_activity_scope"]
+        batch = opt.get("reviewed_material_batch")
+        if batch:
+            key = scope_key(batch["scope"])
+            # A reviewed no-click attempt still occupies this day's batch.
+            if pending or any(row["id"] == key and row["status"] != "unreviewed" for row in rows):
+                del opt["reviewed_material_batch"]
+    return report
 
 
 
@@ -293,7 +334,7 @@ def gf2_daily_completion(root, now, *, bind=None):
     rows, blockers, follow_up, pending = [], [], [], []
     reward_progress = None
     from gf2_cycle import AUTONOMOUS, selected_profile
-    priority = ("targeted-study",) if selected_profile()["profile"] == AUTONOMOUS else ()
+    priority = ("targeted-study", "rest-room-order") if selected_profile()["profile"] == AUTONOMOUS else ()
     required = (*priority, *GF2_DAILY_REQUIRED, *GF2_WEEKLY_CHECKS)
     for item in current_items(root, "gf2", now):
         required_item = item in required
@@ -558,6 +599,8 @@ def specific_review(item, stage, data, record):
                  and f["planned_runs"] * f["sanity_per_run"] <= f["natural_sanity_before"]
                  and f.get("refill_or_retry") is False,
                  "bounded count and sufficient current natural sanity required, no refills")
+            if f.get("scheduled_rerun") is True:
+                check_scheduled_batch(f, at)
         else:
             need("result" in data["screens"] and opened <= at and integer(f.get("completed_runs"), 1)
                  and integer(f.get("observed_sanity_spent"), 1),
@@ -584,7 +627,7 @@ def specific_review(item, stage, data, record):
         need(f.get("event") == "热寂悖论" and f.get("stage") == "DF-1-5 于乱流中 V" and
              f.get("material_mode") is True, "only the reviewed event/material stage is allowed")
         if stage == "reserve":
-            need(stamp(data["at"]) < dt.datetime(2026, 11, 24, 8, 59, tzinfo=TZ),
+            need(stamp(data["at"]) < HEATDEATH_END,
                  "reviewed event battle deadline passed; no alternative event")
     if item == "squad-duty-supply":
         need(f.get("location") == ["班组", "补给", "分配中"] and f.get("product") == "要务补给·一"
@@ -647,7 +690,7 @@ def check_material_history(root, item, now):
         if old:
             before = old["before"]
             scope = before["facts"]["activity_scope"]
-            if {k:v for k,v in scope.items() if k != "game_day"} == MATERIAL_SCOPE:
+            if {k:v for k,v in scope.items() if k != "game_day"} in (MATERIAL_SCOPE, DESTINY_SCOPE):
                 need((old["status"] == "verified" or material_reviewed(root, prior_item, now, old))
                      and before["day"] != game_day(now),
                      "Prior material batch is unsettled or already used this game day")
@@ -664,6 +707,11 @@ def mutate(root, game, item, action, review, reason, now, *, authorize=require_e
         need(not (root/"STOP").exists(), "STOP exists")
         previous = load_record(root, game, item, now)
         path = path_for(root, game, item, now)
+        lf_recovery = action == "recover-lf"
+        if lf_recovery or (previous and previous.get("lf_original")):
+            from gf2_material_review import recovery_file
+            need(game == "gf2" and key_format(item), "Only the LF material activity can recover")
+            path = recovery_file(root, item)
         refresh = action == "refresh-study"
         if refresh:
             need(game == "gf2" and item == "targeted-study", "Only targeted study can refresh")
@@ -679,11 +727,21 @@ def mutate(root, game, item, action, review, reason, now, *, authorize=require_e
         obs = frame(root, review, game, item, now, bind(game),
                     close_result=(item == "close" and action != "reserve"))
         facts = obs["facts"]
+        if lf_recovery:
+            from gf2_material_review import check_lf_recovery
+            check_lf_recovery(root, item, now, previous, obs)
+            action = "reserve"
         if refresh:
             from gf2_study_review import refresh_confirmation
             refresh_confirmation(root, previous, obs, now)
             action = "reserve"
-        if recovery:
+        if action == "recover-friend":
+            need(game == "arknights" and item == "friend-visit", "Only interrupted friend navigation")
+            from ark_friend_navigation import check_recovery
+            check_recovery(root, previous, obs)
+            recovery = True
+            action = "reserve"
+        elif recovery:
             from gf2_prewar import check_recovery
             check_recovery(root, previous, obs)
             action = "reserve"
@@ -703,7 +761,7 @@ def mutate(root, game, item, action, review, reason, now, *, authorize=require_e
                 from mumu_guest import guard_native_overlap, guard_replay
                 guard_replay(root)
                 guard_native_overlap(root,item,now)
-            need(recovery or refresh or not previous or previous["status"] == "observed_ineligible",
+            need(lf_recovery or recovery or refresh or not previous or previous["status"] == "observed_ineligible",
                  "existing attempt or prior completion; inspect and do not replay")
             if slot_number(item) is not None and previous:
                 need(previous.get("reason") == "no_permit",
@@ -740,6 +798,8 @@ def mutate(root, game, item, action, review, reason, now, *, authorize=require_e
                          "activity quota or window changed since prior attempt")
             data = {"schema": 1, "game": game, "item": item, "period": period(item, now),
                     "status": "reserved", "before": obs, "history": previous.get("history", []) if previous else []}
+            if lf_recovery:
+                data["lf_original"] = previous["integrity_sha256"]
             if recovery or refresh:
                 data["history"] = [previous]
             if item == "rest-room-order":
@@ -829,14 +889,14 @@ def mutate(root, game, item, action, review, reason, now, *, authorize=require_e
         else:
             raise Blocked("unknown action")
         path.parent.mkdir(parents=True, exist_ok=True)
-        save(path, data, exclusive=previous is None)
+        save(path, data, exclusive=lf_recovery or previous is None)
         return {"game": game, "item": item, "period": data["period"], "status": data["status"],
                 "game_action_performed": False, "operator_must_recheck_live_scope": True}
 
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=("plan", "status", "verify-complete", "activity-key", "reserve", "verify", "observe", "mark-unknown", "recover-prewar", "refresh-study"))
+    parser.add_argument("action", choices=("plan", "status", "verify-complete", "activity-key", "reserve", "verify", "observe", "mark-unknown", "recover-lf", "recover-prewar", "recover-friend", "refresh-study"))
     parser.add_argument("--game", choices=PACKAGES, required=True)
     parser.add_argument("--item")
     parser.add_argument("--review", type=Path)

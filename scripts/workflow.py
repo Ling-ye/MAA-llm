@@ -18,6 +18,8 @@ GF_NATIVE = {f"native-{phase}":{"id":f"native-{phase}","adapter":"gf2-native","p
              for phase in GF_NATIVE_PHASES}
 GF_PROFILE_STEPS = {step["id"]:step for step in (
     {"id":"targeted-study","adapter":"gf2-ledger"},
+    {"id":"rest-room-order","adapter":"gf2-ledger"},
+    {"id":"echo-plan-signin","adapter":"gf2-ledger"},
     {"id":"autonomous-cycle","adapter":"gf2-cycle","phase":"cycle"},
     {"id":"dorm-recreation-rewards","adapter":"gf2-cycle","phase":"dorm"},
 )}
@@ -422,6 +424,24 @@ def main(argv=None):
                 choice = selected_profile(a.gf2_profile)
                 result["daily_profile"] = choice
                 result["dorm_reward"] = "dorm-recreation-rewards"
+                from gf2_calendar import review_plan
+                review = result["supervised_review"] = review_plan()
+                # Existing installations keep their local workflow JSON across releases.
+                excluded = {"event-material"}
+                if "回响计划" not in review["signins"]:
+                    excluded.add("echo-plan-signin")
+                steps = result["steps"] = [s for s in result["steps"] if s["id"] not in excluded]
+                insert = next((i for i,s in enumerate(steps) if s["id"] in
+                               {"daily-rewards","verify-complete","close-guest"}),len(steps))
+                extra = ["rest-room-order","dorm-recreation-rewards"]
+                if "回响计划" in review["signins"]:
+                    extra.append("echo-plan-signin")
+                for name in extra:
+                    if any(s["id"] == name for s in steps):
+                        continue
+                    entry = GF_PROFILE_STEPS[name]
+                    steps.insert(insert, {**entry, "command":step_command("gf2",entry,a,"preview")})
+                    insert += 1
                 if choice["profile"] == AUTONOMOUS:
                     result["cycle_core"] = "autonomous-cycle"
                     remainder = [s for s in result["steps"] if s["id"] == "breakthrough-sweep"]

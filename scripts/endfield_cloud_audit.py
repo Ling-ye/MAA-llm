@@ -164,6 +164,13 @@ def checked_step(root, day, step, *, include_post_fight=True, receipt=None):
         if outcome not in OUTCOMES[extra["phase"]] or ((outcome in NO_ACTION) != (status == "observed")):
             raise ValueError("Invalid phase outcome")
         verify_record_evidence(root, extra)
+        if extra["phase"] == "credit-buy" and "-slot" in step:
+            from endfield_cloud_shopping import slot_number
+            offer = extra["review"]
+            slot = slot_number(offer.get("original_card_roi", offer.get("card_roi")))
+            if (outcome != "purchased" or step != f"credit-{scope[2]}-{scope[3]}-slot{slot}" or
+                    extra["result_review"].get("balance_after") != offer["balance"] - extra["reserved_cost"]):
+                raise ValueError("Original credit slot or actual debit mismatch")
         if extra["phase"] == "gifts" and outcome == "purchased":
             from endfield_extras import verify_mxu_effect
             verify_mxu_effect(extra, outcome, extra["result_review"], proof)
@@ -197,6 +204,9 @@ def audit(root, day):
     state_dir = root / "state"
     refreshes = [c for c in range(4) if (state_dir / f"endfield-cloud-{day}-credit-refresh-{c}.attempt.json").is_file()]
     last_shelf = max(refreshes, default=-1) + 1
+    prefix = f"endfield-cloud-{day}-"
+    for extra in sorted(state_dir.glob(prefix + "credit-*-slot*.attempt.json")):
+        steps.append({"id": extra.name[len(prefix):-len(".attempt.json")]})
     from endfield_cloud_regions import review as review_regions
     regional = review_regions(root, day)
     checks = {}

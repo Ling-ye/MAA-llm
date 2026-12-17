@@ -79,7 +79,9 @@ STEPS = {STEP: (ENTRY, "dijiang-navigation-only-v1"), INVENTORY: (INVENTORY_ENTR
          CREDIT_NOOP: ("CreditShoppingShopping", "credit-arsenal-zero-action-v1"),
          CURRENCY_NOOP: (INVENTORY_ENTRY, "currency-no-weekdays-no-action-v1")}
 NOOP = {CREDIT_NOOP, CURRENCY_NOOP}
-RETRYABLE = {STEP, CURRENCY, *NOOP}
+CABINS = "dijiang-cabins"
+STEPS[CABINS] = (ENTRY, "cabins-exit-only-v1")
+RETRYABLE = {STEP, CURRENCY, CABINS, *NOOP}
 EVENT = re.compile(r"^\[([^]]+)\].*?\[Px(\d+)\].*?\[msg=([^]]+)\] \[details=(\{.*\})\]\s*$")
 RELEVANT = {"Tasker.Task.Starting", "Tasker.Task.Failed", "Tasker.Task.Succeeded",
             "Node.Action.Starting", "Node.Action.Succeeded", "Node.Action.Failed", "Node.PipelineNode.Failed"}
@@ -301,9 +303,61 @@ def events_from_log(path, before, after):
     return events
 
 
+CABIN_FAILURES = [("SceneAnyEnterWorld", "recognition_timeout"), ("SceneEnterMenuDijiangControlNexus", "action_failed")]
+CABIN_REASON = "action_failed"
+
+
+def validate_cabin_exit(events, start):
+    """Bind the complete nested return-to-world attempt, never any cabin action."""
+    error = "Expected only the original Dijiang menu navigation and Escape keys"
+    main = start[3]["task_id"]
+    if len(events) < 11 or any(row[1] != start[1] for row in events):
+        raise ValueError(error)
+    actions = [row for row in events if row[2].startswith("Node.Action.")]
+    failures = [(d.get("name"), d.get("reason")) for _, _, kind, d in events
+                if kind == "Node.PipelineNode.Failed"]
+    names = [d.get("name") for _, _, kind, d in actions if kind == "Node.Action.Starting"]
+    expected = ["DijiangRewards", "SceneEnterMenuDijiangControlNexus", "SceneEnterWorldDijiang",
+                "SceneAnyEnterWorld"]
+    if names[:4] != expected or not 1 <= len(names) - 4 <= 100 or set(names[4:]) != {"__ScenePrivateAnyExit"}:
+        raise ValueError(error)
+    parent = actions[4][3]["action_id"]
+    child = actions[5][3]["task_id"]
+    if type(child) is not int or child == main:
+        raise ValueError(error)
+    stack, ids = [], []
+    for _, _, kind, d in actions:
+        name, action_id = d.get("name"), d.get("action_id")
+        if name in expected[:3]:
+            if d.get("task_id") != main:
+                raise ValueError(error)
+        elif (d.get("task_id") != child or d.get("parent_task_id") != main
+              or d.get("task_parent") != {"id": parent, "kind":"action"}):
+            raise ValueError(error)
+        if kind == "Node.Action.Starting":
+            if type(action_id) is not int or (ids and action_id != ids[-1]+1):
+                raise ValueError(error)
+            ids.append(action_id)
+            stack.append((name,action_id))
+            continue
+        if not stack or stack.pop() != (name,action_id):
+            raise ValueError(error)
+        a = d.get("action_details", {})
+        if name == "SceneEnterWorldDijiang":
+            if kind != "Node.Action.Failed" or a.get("action") != "Custom":
+                raise ValueError(error)
+        elif kind != "Node.Action.Succeeded" or a.get("action") != (
+                "ClickKey" if name == "__ScenePrivateAnyExit" else "DoNothing"):
+            raise ValueError(error)
+        elif name == "__ScenePrivateAnyExit" and a.get("detail", {}).get("keycode") != [27]:
+            raise ValueError(error)
+    if stack or failures != CABIN_FAILURES:
+        raise ValueError(error)
+
+
 def validate_trace(events, before, after, step=STEP, *, tracked=False):
     minimum = 0 if step == CURRENCY_NOOP else 0.000001
-    if not minimum <= after - before <= (600 if step == MONITORING else 90):
+    if not minimum <= after - before <= (900 if step == CABINS else 600 if step == MONITORING else 90):
         raise ValueError("Unexpected task duration")
     bounds = [i for i, row in enumerate(events) if row[2].startswith("Tasker.Task.")]
     if len(bounds) != 2:
@@ -316,10 +370,16 @@ def validate_trace(events, before, after, step=STEP, *, tracked=False):
         if not start[3].get(key) or start[3][key] != end[3].get(key):
             raise ValueError(err)
     entry, reason = STEPS[step][0], "recognition_timeout" if step in RETRYABLE else "action_failed"
+    if step == CABINS:
+        reason = CABIN_REASON
     if start[3].get("entry") != entry or end[3].get("entry") != entry or end[3].get("reason") != ("completed" if step in NOOP else reason):
         raise ValueError(err)
     if any(not before - 2 <= datetime.fromisoformat(r[0]).timestamp() <= after + .5 for r in events):
         raise ValueError(err)
+    if step == CABINS:
+        if bounds != [0, len(events)-1]:
+            raise ValueError("Unexpected event outside cabin task")
+        return validate_cabin_exit(events[1:-1], start)
     if step in NOOP:
         log = events[bounds[0] + 1:bounds[1]]
         expected = (["CreditShoppingShopping", "CreditShoppingScanItem", "CreditShoppingNothingToBuy"]
@@ -462,7 +522,7 @@ def validate(root, original, day, commit, marker=None, *, step=STEP):
 
 def persist(root, original, day, commit, write, *, step=STEP, reviewed_after=None):
     run = artifacts(root, original, day, commit, step)
-    if step in {MONITORING, CURRENCY, *NOOP} and (reviewed_after is None or reviewed_after.resolve(strict=True) != run / "after.png"):
+    if step in {CABINS, MONITORING, CURRENCY, *NOOP} and (reviewed_after is None or reviewed_after.resolve(strict=True) != run / "after.png"):
         raise ValueError("Review the exact original post-task frame showing the not-yet-completed scene")
     logs = root / "cache/endfield-cloud/debug/maafw.log"
     before, after = ((run / file).stat().st_mtime for file in ("before.png", "after.png"))

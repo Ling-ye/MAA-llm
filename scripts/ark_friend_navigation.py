@@ -2,7 +2,7 @@
 from io import BytesIO
 import time
 
-from supervised_evidence import contained, need, save, seal, sha, stamp
+from supervised_evidence import Blocked, contained, need, save, seal, sha, stamp
 
 # Only the visible text/icon masks, never a player's name, portrait or ID.
 HOME = "a2ad71153259292ce70965bf2ace326264e4181a1a24a72feed21e66afa4172c"
@@ -36,9 +36,85 @@ def destination(masks):
     raise ValueError("Unrecognized theme, overlay or friend control. No input.")
 
 
-def checked_step(guest, receipt, authorize):
+def same_first_friend(old, new):
+    # Avatars animate. Compare the name, discriminator and remark without saving identity data.
+    from PIL import ImageChops
+    box = (586, 181, 994, 275)
+    a, b = (im.convert("RGB").crop(box) for im in (old, new))
+    low, high = a.convert("L").getextrema()
+    return high - low >= 60 and ImageChops.difference(a, b).getbbox() is None
+
+
+def check_recovery(root, previous, obs):
+    """Only a stopped card opening can resume. Never replay a visit or overwrite its latch."""
+    from mumu_guest import load
+    facts = obs["facts"]
+    need(previous and previous["status"] == "unknown" and not previous.get("history")
+         and previous["before"]["binding"] == obs["binding"]
+         and previous["integrity_sha256"] == facts.get("reviewed_receipt_sha256")
+         and facts.get("navigation_only_reviewed") is True
+         and facts.get("visit_task_zero_of_one") is True
+         and "daily" in obs["screens"]
+         and all(stamp(s["captured_at"]) > stamp(previous["finished_at"]) for s in obs["screens"].values()),
+         "Review the original interrupted navigation, fresh home and uncompleted visit task")
+    prefix = f"ark-{obs['day']}-friend-"
+    directory = root / "state/guest-steps"
+    card = directory / (prefix + "friends.json")
+    need(set(directory.glob(prefix + "*.json")) == {card}, "List, visit or recovery exists")
+    row = load(card)
+    need(row == seal(row) and row["stage"] == "friends" and row["status"] == "captured_unverified"
+         and all(row["identity"].get(k) == v for k,v in obs["binding"].items())
+         and stamp(previous["before"]["at"]) <= stamp(row["submitted_at"]) < stamp(previous["finished_at"]),
+         "Original card navigation is unresolved")
+    after = load(contained(root, row["after_probe"]))
+    image = contained(root, after["frame"]["path"]).read_bytes()
+    need(after == seal(after) and after["identity"] == row["identity"]
+         and sha(image) == after["frame"]["sha256"]
+         and destination(screen_masks(image))[0] == "list", "Expected the personal card after opening friends")
+    home = contained(root, obs["screens"]["primary"]["path"]).read_bytes()
+    need(destination(screen_masks(home))[0] == "friends", "Expected home before resuming")
+
+
+def submit_once(guest, name, point, current, path, row):
+    from mumu_guest import record_frame
+    save(path, row, exclusive=True)
+    sent = None
+    try:
+        guest.adb("shell", "input", "tap", *map(str, point))
+        sent = True
+        time.sleep(5 if name == "visit" else 2)
+        for attempt in range(4):
+            try:
+                after = guest.capture()
+                break
+            except Blocked as exc:
+                if "flat or blank" not in str(exc) or attempt == 3:
+                    raise
+                time.sleep(1)
+        need(after[0] == current, "Guest changed following input")
+        result = record_frame(guest.root, after)
+        save(path, dict(row, status="captured_unverified", after_probe=result["probe"]))
+        if name == "visit":
+            return dict(result, stage=name, visit_submitted=True, status="input_sent_effect_unverified",
+                        game_action_performed=True)
+        next_stage = {"friends": "list", "list": "visit"}[name]
+        try:
+            reached = destination(screen_masks(after[1]))[0] == next_stage
+        except ValueError:
+            reached = False
+        return dict(result, stage=name, visit_submitted=False, next_stage=next_stage if reached else None,
+                    status="navigation_verified" if reached else "navigation_review_required",
+                    game_action_performed=True)
+    except Exception as exc:
+        # The command may have reached Android. Keep the original latch even on a capture failure.
+        return dict(stage=name, visit_submitted=sent if name == "visit" else False,
+                    status="unknown_after_submission", do_not_retry=True,
+                    game_action_performed=sent, reason=str(exc))
+
+
+def checked_step(guest, receipt, authorize, *, expected=None):
     from mumu_daily import game_day, load_record
-    from mumu_guest import guard_replay, load, proof, record_frame, stop, utcnow
+    from mumu_guest import guard_replay, load, proof, stop, utcnow
     from runner import exclusive_lock
     from scheduled_daily import inventories
     root = guest.root
@@ -60,11 +136,16 @@ def checked_step(guest, receipt, authorize):
         need("navigation_anchor" not in original, "Review the entire friend page")
         frame = contained(root, original["frame"]["path"]).read_bytes()
         name, point = destination(screen_masks(frame))
+        need(expected == name, "Explicit friend stage does not match the reviewed screen")
         directory = root/"state/guest-steps"
         directory.mkdir(exist_ok=True)
         def latch(stage):
-            return directory/f"ark-{day}-friend-{stage}.json"
+            # Recovery may need to reopen the card after a restart. The visit latch is always shared.
+            prefix = "resume-" if record.get("history") and stage == "friends" else ""
+            return directory/f"ark-{day}-friend-{prefix}{stage}.json"
         order = ("friends","list","visit")
+        need(not any(latch(s).exists() for s in order[order.index(name):]),
+             "This stage or a later action already exists. Inspect without replay.")
         if name == "friends":
             need(before["screens"]["primary"]["sha256"] == original["frame"]["sha256"],
                  "Use the exact home probe used to reserve the visit")
@@ -78,21 +159,12 @@ def checked_step(guest, receipt, authorize):
         need(current == original["identity"] and sha(frame) == original["frame"]["sha256"]
              and destination(screen_masks(pixels)) == (name, point), "Friend page changed")
         if name == "visit":
-            from PIL import Image, ImageChops, ImageStat
+            from PIL import Image
             with Image.open(BytesIO(frame)) as old, Image.open(BytesIO(pixels)) as new:
-                box = (386,166,908,327)
-                delta = ImageChops.difference(old.convert("RGB").crop(box), new.convert("RGB").crop(box))
-                need(max(ImageStat.Stat(delta).mean) < 2, "First friend changed")
+                need(same_first_friend(old, new), "First friend changed")
         stop(root)
         need(game_day(utcnow()) == day and guest.identity() == current, "Guest changed before input")
         proof(root, receipt, guest.game, guest.cfg, utcnow())
         row = dict(stage=name, identity=current, status="reserved_no_replay",
                    submitted_at=utcnow().isoformat(), probe_sha256=original["integrity_sha256"])
-        save(latch(name),row,exclusive=True)
-        guest.adb("shell","input","tap",*map(str,point))
-        time.sleep(5 if name == "visit" else 2)
-        after = guest.capture()
-        need(after[0] == current, "Guest changed following input")
-        result = record_frame(root,after)
-        save(latch(name),dict(row,status="captured_unverified",after_probe=result["probe"]))
-        return dict(result,stage=name,status="input_sent_effect_unverified",game_action_performed=True)
+        return submit_once(guest, name, point, current, latch(name), row)

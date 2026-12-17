@@ -17,6 +17,12 @@ MATERIAL_SCOPE = {
     "difficulty": "物资模式", "cycle": "2026-12-15T08:59:00+08:00",
     "attempt": 1, "quota_type": "existing-ticket",
 }
+DESTINY_SCOPE = {
+    "mode": "event-material-sweep", "activity": "天命终轨·上篇", "stage": "LF-1-5 后勤调度V",
+    "difficulty": "物资模式", "cycle": "2027-01-26T08:59:00+08:00",
+    "attempt": 1, "quota_type": "existing-ticket",
+}
+DESTINY_START = "2026-12-15T12:00:00+08:00"
 QUOTAS = {"first-clear", "free-attempt", "existing-ticket"}
 
 
@@ -41,16 +47,30 @@ def text_id(value):
             and value.isprintable() and not any(c in value for c in "\\/"))
 
 
-def daily_material_scope(day):
+def daily_material_scope(day, template=MATERIAL_SCOPE):
     from datetime import date
     need(isinstance(day, str) and date.fromisoformat(day).isoformat() == day, "Invalid material game day")
-    return {**MATERIAL_SCOPE, "game_day": day}
+    need(template in (MATERIAL_SCOPE, DESTINY_SCOPE), "Unsupported material stage")
+    return {**template, "game_day": day}
+
+
+def destiny_scope(day):
+    return daily_material_scope(day, DESTINY_SCOPE)
+
+
+def material_terms(scope):
+    if "game_day" in scope and scope == destiny_scope(scope["game_day"]):
+        return "枷锁券", "真理法槌"
+    need({k:v for k,v in scope.items() if k != "game_day"} == MATERIAL_SCOPE,
+         "material sweep must match the reviewed exact event stage and cutoff")
+    return "真爱勋章", "粉丝点赞"
 
 
 def scope_key(scope):
     need(isinstance(scope, dict), "Invalid activity scope")
     if "game_day" in scope:
-        need(scope == daily_material_scope(scope["game_day"]), "Game-day scope is for the fixed material stage")
+        need(scope in (daily_material_scope(scope["game_day"]), destiny_scope(scope["game_day"])),
+             "Game-day scope is for the fixed material stage")
     need(set(scope) - {"game_day"} == {
         "mode", "activity", "stage", "difficulty", "cycle", "attempt", "quota_type"
     }, "exact mode/activity/stage/difficulty/current cycle/quota/attempt required")
@@ -62,7 +82,7 @@ def scope_key(scope):
     if scope["quota_type"] == "first-clear":
         need(scope["attempt"] == 1, "first clear is never replayed")
     if scope["mode"] == "event-material-sweep":
-        need({k:v for k,v in scope.items() if k != "game_day"} == MATERIAL_SCOPE, "material sweep must match the reviewed exact event stage and cutoff")
+        material_terms(scope)
     if scope["activity"] == HERO_SCOPE["activity"] and scope["stage"] in HERO_PROFILES:
         need(scope == HERO_PROFILES[scope["stage"]][0], "match the reviewed story-Hero first-clear scope")
     # Quota type is intentionally not part of the identity: relabeling cannot replay an attempt.
@@ -99,9 +119,16 @@ def activity_review(item, action, data, record):
         need(scope["game_day"] == game_day(now), "Material scope must match this game day")
     units = 1
     if scope["mode"] == "event-material-sweep":
-        need(closed == stamp(MATERIAL_SCOPE["cycle"]) and f.get("all_three_stage_objectives") is True,
+        need(closed == stamp(scope["cycle"]) and f.get("all_three_stage_objectives") is True,
              "reviewed combat deadline and three-star auto-resolve eligibility required")
-        need(f["ticket"] == "真爱勋章" and type(f.get("ticket_capacity")) is int
+        ticket, reward_name = material_terms(scope)
+        if ticket == "枷锁券":
+            from datetime import timedelta, timezone
+            cn = timezone(timedelta(hours=8))
+            need(opened == stamp(DESTINY_START) and now.astimezone(cn).hour != 4 and
+                 not any(stamp(s["captured_at"]).astimezone(cn).hour == 4 for s in shots.values()),
+                 "check the new LF ticket window after its 05:00 reset")
+        need(f["ticket"] == ticket and type(f.get("ticket_capacity")) is int
              and f["ticket_capacity"] == 6 and remaining <= f["ticket_capacity"],
              "actual event ticket and six-ticket storage cap required")
         units = f.get("selected_runs")
@@ -112,7 +139,7 @@ def activity_review(item, action, data, record):
                  f.get("confirmation_control") == "确认" and f.get("confirmation_enabled") is True,
                  "exact enabled self-discipline confirmation required")
         else:
-            need("reward" in shots and f.get("reward_name") == "粉丝点赞" and
+            need("reward" in shots and f.get("reward_name") == reward_name and
                  type(f.get("reward_quantity")) is int and f["reward_quantity"] == 1000 * units,
                  "expected live reward and exact quantity must match requested sweep count")
     hero = HERO_PROFILES.get(scope["stage"])

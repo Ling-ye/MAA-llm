@@ -63,6 +63,15 @@ submitting/running/unknown、完整流程已完成、计划目录已有执行产
 
 少前 2 邮件若已弹出「获得道具」但列表里仍有已读邮件，可运行 `gf2_native.py reconcile-mail --phase mail --execute`。它只复核原始领取与关闭回调、奖励弹窗和稳定的返回帧，单独记录到账。邮箱是否清空继续保留原结论，同日领取禁止重发。复核后在 `daily.py verify-gf2` 的 `native_evidence.mail` 中区分奖励到账、无可领或库存已满与证据未决，前两种都不表示邮箱已清空。
 
+### 少前 2 天命终轨物资自律
+
+「天命终轨·上篇」只核对物资模式 LF-1-5 后勤调度 V。使用当前枷锁券，05:00 重置前后分开核实。04:00 至 05:00 不预约。检查三星、剩余券、消耗图标、次数、体力与活动期限。已有领取或零券时不要提交。
+
+- 正常流程使用当日 destiny_scope 和原生 source-material-sweep。先在单独数字区域核对次数和消耗，再以同一组七项识别条件做无点击预检。只有确认按钮、同一实例、票价及预约都匹配时才允许一次点击。
+- 原生识别失败先查原回执和日志。仅在原日志中能确认唯一任务只执行 DoNothing、点击节点识别失败、确认页仍在、取消后券数不变时，才可使用下方 gf2_material_review.py 命令另加 --reviewed-native-failure 核验当日日志，再用 --record 保存未提交复核。日志路径为 evidence/guest/<活动键>-native.log。下文的跨日限制仅针对旧 KF 活动。
+- 仅经当次明确授权，使用 mumu_daily.py recover-lf --game gf2 --item <当日键> --review <新审核文件>。保留原预约字段，补充 explicit_recovery_authorized=true 和 reviewed_no_submit_sha256（原 unknown 回执的 integrity_sha256）。重新取同一账号的 primary、quota、balance 三张画面，数量必须与原审阅库存一致。确认后只用原生入口，不使用坐标重发。
+- 恢复回执单独写入 .lf-recovery.json，引用原回执，原始失败记录保持不变。存在未决点击、无法证明未提交、画面或券数改变、已尝试恢复时停止。验收需核对每张券 1,000 真理法槌、余券及体力，使用原活动键 verify。
+
 ### 少前 2 跨日未提交的活动预约
 
 活动记录为 unknown 时，先停止重复操作。旧 KF-1-5 物资模式预约只有在原生工具明确返回 game_action_performed=false、当时的确认页仍打开、取消返回后票数未变，且没有提交锁时，才可由监督者复核。

@@ -431,6 +431,65 @@ class MuMuDailyTests(unittest.TestCase):
         end = dict(after, activity_scope=daily_scope, selected_runs=6, reward_quantity=6000)
         activity_review(daily_item, "verify", dict(result,facts=end), {"before":dict(d,facts=six)})
 
+    def test_gf2_status_hides_used_material_and_pending_inputs_without_changing_receipts(self):
+        now = m.stamp("2026-12-17T11:00:00+08:00")
+        stage = m.scope_key(m.destiny_scope("2026-12-17"))
+        def status(item, state, resolved=False):
+            with patch.object(m, "current_items", return_value=[item]), \
+                 patch.object(m, "load_record", return_value={"status":state} if state else None), \
+                 patch.object(m, "material_reviewed", return_value=resolved):
+                return m.reported_state(self.root, "gf2", now)
+        fresh = status("breakthrough-sweep", None)
+        self.assertEqual(fresh["review_before_input"], [])
+        self.assertIn("reviewed_material_batch", fresh["opt_in_activity_scope"])
+        for item, state, resolved, expected in (
+                ("breakthrough-sweep","reserved",False,["breakthrough-sweep"]),
+                (stage,"verified",False,[]), (stage,"unknown",True,[]),
+                (stage,"unknown",False,[stage])):
+            view = status(item, state, resolved)
+            self.assertEqual(view["items"][0]["status"], state)
+            self.assertEqual(view["review_before_input"], expected)
+            self.assertNotIn("reviewed_material_batch", view["opt_in_activity_scope"])
+        with patch.object(m, "load_record", side_effect=m.Blocked("bad evidence")):
+            invalid = m.reported_state(self.root, "gf2", now)
+            self.assertIn("tea", invalid["review_before_input"])
+            self.assertNotIn("reviewed_material_batch", invalid["opt_in_activity_scope"])
+        self.assertFalse((self.root/"state").exists())
+
+    def test_lf15_only_accepts_live_material_window_exact_ticket_and_reward(self):
+        from gf2_zero_stamina import DESTINY_SCOPE, DESTINY_START, activity_review, destiny_scope
+        at = "2026-12-17T05:00:00+08:00"
+        scope = destiny_scope("2026-12-17")
+        key = m.scope_key(scope)
+        def plan(when):
+            return m.route("gf2", m.stamp(when))["opt_in_activity_scope"].get("reviewed_material_batch")
+        self.assertEqual(plan(at)["scope"], scope)
+        self.assertIsNone(plan("2026-12-17T04:59:59+08:00"))
+        self.assertIsNone(plan(DESTINY_SCOPE["cycle"]))
+        for invalid in (DESTINY_SCOPE, dict(scope, stage="LF-1-4"), dict(scope, activity="直播重连世界海")):
+            with self.assertRaises(m.Blocked):
+                m.scope_key(invalid)
+        shots = {k:dict(captured_at=at) for k in ("primary","quota")}
+        facts = dict(activity_scope=scope, window_start=DESTINY_START, window_end=scope["cycle"],
+                     stamina_cost=0, stamina=80, quota_remaining=3, ticket="枷锁券", ticket_per_attempt=1,
+                     ticket_capacity=6, selected_runs=3, exact_batch_authorized=True, all_three_stage_objectives=True,
+                     confirmation_title="自律准备",confirmation_control="确认",confirmation_enabled=True,
+                     purchase_or_refill_prompt=False,use_existing_ticket_authorized=True,entry_tap_xy=[11,11],
+                     explicitly_selected_current_attempt=True)
+        before = dict(facts=facts, guest_identity={"pid":1}, at=at, screens=shots)
+        activity_review(key,"reserve",before,None)
+        for bad in (dict(ticket="真爱勋章"),dict(stamina_cost=1),dict(selected_runs=4),
+                    dict(window_end="2027-02-01T04:59:00+08:00"),dict(all_three_stage_objectives=False)):
+            with self.assertRaises(m.Blocked):
+                activity_review(key,"reserve",dict(before,facts=dict(facts,**bad)),None)
+        result = dict(facts,no_stamina_use_verified=True,quota_remaining=0,result="sweep-complete",
+                      reward_name="真理法槌",reward_quantity=3000)
+        after = dict(before,facts=result,screens=dict(shots,reward=dict(captured_at=at)))
+        activity_review(key,"verify",after,dict(before=before))
+        for bad in (dict(reward_name="粉丝点赞"),dict(reward_quantity=1000),dict(quota_remaining=2)):
+            with self.assertRaises(m.Blocked):
+                activity_review(key,"verify",dict(after,facts=dict(result,**bad)),dict(before=before))
+
     def test_story_hero_stage_uses_distinct_first_clear_proofs(self):
         from gf2_zero_stamina import HERO_SCOPE, activity_review
         at = "2026-11-26T20:00:00+08:00"

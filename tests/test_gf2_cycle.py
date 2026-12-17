@@ -37,6 +37,64 @@ class CycleTests(unittest.TestCase):
         i = order.index("tea")
         self.assertEqual(order[i:i+5], ["tea", "cooking", "targeted-study", "autonomous-cycle", "breakthrough-sweep"])
         self.assertEqual(plan["daily_profile"]["before_start"], order[i:i+3])
+        self.assertNotIn("event-material", order)
+        for item in ("rest-room-order", "dorm-recreation-rewards"):
+            self.assertEqual(order.count(item),1)
+            self.assertLess(order.index(item),order.index("daily-rewards"))
+        self.assertFalse(plan["supervised_review"]["automatic_input"])
+
+    def test_cn_activity_windows_are_separate(self):
+        from gf2_calendar import review_plan
+        from mumu_daily import route
+        def at(value):
+            return dt.datetime.fromisoformat(value + "+08:00")
+        old = "直播重连世界海（仅兑换）"
+        for minute, active in (("08:58",True),("08:59",False)):
+            opt = route("gf2", at("2026-12-15T"+minute))["opt_in_activity_scope"]
+            self.assertEqual("reviewed_material_batch" in opt,active)
+        early = review_plan(at("2026-12-21T04:59"))
+        self.assertIn(old,early["exchange"])
+        self.assertNotIn("庆典补给", early["signins"])
+        self.assertIn("运动转播站第二场开放状态", early["check_availability"])
+        self.assertTrue(any("裂变" in name for name in early["check_availability"]))
+        self.assertNotIn("运动转播站第三场开放状态", early["check_availability"])
+        new = review_plan(at("2026-12-21T05:00"))
+        self.assertIn("庆典补给",new["signins"])
+        self.assertIn("运动转播站第三场开放状态", new["check_availability"])
+        self.assertFalse(any("裂变" in name for name in new["check_availability"]))
+        self.assertTrue(any("索米的关怀" in name for name in new["check_availability"]))
+        self.assertTrue(any("同行预演" in name for name in new["check_availability"]))
+        self.assertIn("活动层寻宝 30 份，回看其他途径", new["check_availability"])
+        self.assertNotIn(old,new["exchange"])
+        self.assertNotIn("回响计划",review_plan(at("2027-01-01T05:00"))["signins"])
+        late = review_plan(at("2027-01-27T12:00"))
+        self.assertIn("天命终轨",late["exchange"])
+        self.assertNotIn("活动层寻宝 30 份，回看其他途径", late["check_availability"])
+        self.assertFalse(any("索米的关怀" in name for name in late["check_availability"]))
+        self.assertNotIn("枷锁券库存与 LF 物资首通", late["check_availability"])
+        self.assertFalse(review_plan(at("2027-02-01T05:00"))["exchange"])
+        self.assertNotIn("event-material",[x["id"] for x in route("gf2",at("2026-12-17T05:00"))["checklist"]])
+        self.assertFalse(review_plan(at("2027-02-01T05:00"))["signins"])
+        with self.assertRaises(ValueError):
+            review_plan(dt.datetime(2026,12,17))
+
+    def test_offer_reset_labels_and_expiry_are_separate_read_only_checks(self):
+        from gf2_calendar import review_plan
+        from mumu_daily import route
+        now = dt.datetime.fromisoformat("2026-12-17T11:00:00+08:00")
+        plan = review_plan(now)
+        self.assertEqual(route("gf2", now)["supervised_review"], plan)
+        self.assertNotIn("supervised_review", route("arknights", now))
+        self.assertFalse(plan["automatic_input"])
+        self.assertIn("48 小时", "".join(plan["before_cycle"]))
+        offers = plan["shop_checks"]
+        self.assertIn("每日补给箱", "".join(offers["daily"]))
+        self.assertIn("周周乐", "".join(offers["weekly"]))
+        self.assertIn("增域存量条", "".join(offers["weekly"]))
+        self.assertNotIn("调度商店", "".join(offers["monthly"]))
+        self.assertIn("讯段交易查访问许可", offers["monthly"])
+        self.assertTrue(any("讯段交易查基原信息核" in t for t in offers["weekly"]))
+        self.assertIn("荣誉商行", "".join(offers["limited"]))
 
     def test_targeted_order_gate_requires_same_guest_and_day(self):
         from supervised_evidence import Blocked

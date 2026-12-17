@@ -12,6 +12,7 @@ import time
 import uuid
 
 from maa_source import PINS, catalog, checkout, definition, verify
+from endfield_queue import LaunchWatch, configure_login
 from project_paths import config_path, require_execution, runtime_root
 from endfield_extras import cloud_extra, cloud_extra_request
 import endfield_cloud_navigation as navigation
@@ -159,7 +160,10 @@ def request(step, index, review=None):
         override = json.loads(tasks()[0]["pipeline_override"])
         override.update(navigation.teleport_patch())
     elif step in ("visit-friends", "dijiang-cabins", "elastic-buy"):
-        override = daily_policy()["native"][step]["pipeline_override"]
+        override = dict(daily_policy()["native"][step]["pipeline_override"])
+        if step == "dijiang-cabins":
+            # A stalled stream must not receive the upstream default of 100 Escape presses.
+            override["__ScenePrivateAnyExit"] = {"max_hit": 6}
     elif cloud_extra(step):
         _, entry, override = cloud_extra_request(step, review or {})
         if step.startswith("tail-") and (review or {}).get("screen") == "transferred_orders":
@@ -575,6 +579,10 @@ def attach_task_evidence(tasker, ctl, run, stack, step):
               "AutoSellLocalPriceUnExpected", "AutoSellSellPageTotalFits", "AutoSellFriendsPricesExpectedBuyClick",
               "AutoSellSlideNoRoom", "SceneNoticeRewardsConfirm"}
 
+    if step == "dijiang-cabins":
+        prefix = ("RecoveryEmotion", "ReceptionRoom", "MFGCabin", "GrowthChamber")
+        frames = {"ControlNexus", "RecoveryEmotionMain", "ReceptionRoomMain", "MFGCabinMain",
+                  "GrowthChamberMain", "RecoveryEmotionSelectCurrentOperator", "DijiangRewardsEnd"}
     if step == "elastic-buy":
         prefix = "AutoStockpile"
         frames = {"AutoStockpileCheckBuy", "AutoStockpileCheckQuota", "AutoStockpileBuy",
@@ -657,6 +665,30 @@ def checked_extra(root, step, review):
             if record["status"] not in ("visually_verified", "observed"):
                 raise ValueError("A prior cloud transaction is unresolved")
             history.append(record["extra"])
+    if plan["phase"] == "credit-buy" and ("-slot" in step or review.get("screen") == "shelf"):
+        from endfield_cloud_shopping import checked_card_step
+        original = review.get("card_roi")
+        if "original_card_roi" in review:
+            from endfield_cloud_shopping import original_card, native_shelf
+            from endfield_mxu_basic import digest
+            old = review["previous_shelf"]
+            past = [row for row in cloud_attempts(root, plan["game_day"]) if row.get("extra",{}).get("cycle") == plan["cycle"]
+                    and row["extra"].get("outcome") == "purchased" and row["extra"]["phase"] == "credit-buy"]
+            if (len(past)!=1 or past[0]["verification_evidence"] != old or
+                    digest(Path(old["path"])) != old["sha256"] or
+                    digest(Path(review["evidence"]["path"])) != review["evidence"]["sha256"]):
+                raise ValueError("Card mapping requires one settled same-shelf purchase")
+            src = checkout("endfield")
+            _, before = native_shelf(root,src,saved_screen=Path(old["path"]))
+            _, live = native_shelf(root,src,saved_screen=Path(review["evidence"]["path"]))
+            offers = [o for o in live["cards"] if o.get("card_roi") == original and o.get("unit")==plan["unit"]]
+            if (len(offers) != 1 or offers[0]["price"] != review["price"] or
+                    original_card(before, live, offers[0]) != review["original_card_roi"]):
+                raise ValueError("Cannot bind the original unsold card")
+            original = review["original_card_roi"]
+        if (review.get("screen") != "shelf" or review.get("outcome") or
+                checked_card_step(plan["unit"], plan["cycle"], original, history) != step):
+            raise ValueError("Credit receipt must match the exact available shelf slot")
     cost = preflight_budget(plan, review, root, cloud_records=history, cloud_policy=True)
     return {key: plan[key] for key in ("phase", "region", "unit", "cycle")} | {"review": review, "reserved_cost": cost}
 
@@ -821,6 +853,8 @@ INSPECTION_ENTRIES = {
     "friends": "SceneEnterMenuFriendsList",
     "daily-orders": "SceneEnterMenuOperationalManualDaily",
     "valley-hub": "SceneEnterWorldValleyIVTheHubHubBase",
+    "stock-valley": "SceneEnterMenuBackpackWithDepotValleyIVProduct",
+    "stock-wuling": "SceneEnterMenuBackpackWithDepotWulingProduct",
     "credit": "CreditShoppingMain",
     "map": "SceneEnterMapAny",
     "currency-tier": "ProtocolSpaceSchedule",
@@ -872,12 +906,6 @@ def queue_reconnect(overrides):
     portal["next"].insert(0, "[JumpBack]"+name)
 
 
-def queue_deadline(start, last_queue):
-    # Leave three minutes for login after the most recent positive queue
-    # recognition. Never submit StartGame again or extend unrelated pages.
-    return min(start + 1800, max(start, last_queue) + 180)
-
-
 def inspect_page(root, src, page, review=None, *, expected_window=None):
     """Use a navigation entry ending at the requested page, without invoking its daily task."""
     from endfield_mxu_basic import match_review
@@ -921,6 +949,7 @@ def inspect_page(root, src, page, review=None, *, expected_window=None):
         if page == "credit":
             # Use only the official shop tab navigation; never claim or buy during inspection.
             overrides["CreditShoppingInShop"] = {"next": []}
+        watch = None
         def navigate(node, pipeline, timeout):
             if (root / "STOP").exists():
                 raise RuntimeError("STOP prevents navigation")
@@ -932,15 +961,20 @@ def inspect_page(root, src, page, review=None, *, expected_window=None):
             try:
                 started = next_check = time.monotonic()
                 while not job.done:
-                    deadline = queue_deadline(started, last_queue) if last_queue else started + timeout
+                    now = time.monotonic()
                     if (root / "STOP").exists():
                         raise RuntimeError("STOP prevents navigation")
-                    if time.monotonic() > deadline:
-                        raise RuntimeError("Cloud queue wait limit reached" if last_queue else "Source navigation stopped or timed out")
-                    if last_queue and time.monotonic() >= next_check:
-                        if window(src) != expected_window[0] or window_pid(expected_window[0]) != expected_window[1]:
-                            raise RuntimeError("CloudShell changed while queueing")
-                        next_check = time.monotonic() + 2
+                    if watch:
+                        watch.check(now)
+                    elif now > started + timeout:
+                        raise RuntimeError("Source navigation stopped or timed out")
+                    if expected_window and now >= next_check:
+                        hwnd = window(src)
+                        if (hwnd, window_pid(hwnd)) != expected_window:
+                            raise RuntimeError("CloudShell changed during navigation")
+                        if watch:
+                            atomic_json(run / "launch-status.json", watch.status(now))
+                        next_check = now + 3
                     time.sleep(.2)
             finally:
                 if not job.done:
@@ -952,16 +986,20 @@ def inspect_page(root, src, page, review=None, *, expected_window=None):
             with Image.open(before) as screen:
                 if not any(high - low >= 8 for low, high in screen.convert("RGB").getextrema()):
                     raise RuntimeError("CloudShell capture became blank; no game-entry input sent")
-        last_queue = 0
+
         if page == "world" and expected_window:
             from maa.context import ContextEventSink
             from maa.event_sink import NotificationType
 
+            if "__ScenePrivateCloudWebLogin" in overrides:
+                configure_login(overrides, definition(src / "assets/resource/pipeline/SceneManager/SceneLogin.json"))
+                overrides[entry]["next"][:0] = ["CloudAuthenticationExpired", "CloudIdleSessionEnded"]
+            watch = LaunchWatch(time.monotonic())
+
             class QueueObserver(ContextEventSink):
                 def on_node_recognition(self, context, noti_type, detail):
-                    nonlocal last_queue
-                    if noti_type == NotificationType.Succeeded and detail.name == "__ScenePrivateCloudWebQueue":
-                        last_queue = time.monotonic()
+                    if noti_type == NotificationType.Succeeded:
+                        watch.observe(detail.name, time.monotonic())
 
             sink = QueueObserver()
             handle = tasker.add_context_sink(sink)
@@ -969,7 +1007,22 @@ def inspect_page(root, src, page, review=None, *, expected_window=None):
                 raise RuntimeError("Could not observe the cloud queue")
             stack.callback(tasker.remove_context_sink, handle)
 
-        reached = navigate(entry, overrides, 180)
+        try:
+            reached = navigate(entry, overrides, 180)
+            if watch:
+                watch.check(time.monotonic())
+                hwnd = window(src)
+                if (hwnd, window_pid(hwnd)) != expected_window:
+                    raise RuntimeError("CloudShell changed on game entry")
+                if not reached or watch.phase != "world":
+                    raise RuntimeError("Cloud world not confirmed during " + watch.phase)
+        except RuntimeError as exc:
+            if watch and not watch.reason:
+                watch.reason = str(exc)
+            raise
+        finally:
+            if watch:
+                atomic_json(run / "launch-status.json", watch.status(time.monotonic()))
         if not reached and ticket_page:
             from endfield_cloud_regions import leave_ticket_menu
             capture(ctl, run / "stalled.png")
@@ -1136,7 +1189,7 @@ def run_task(root, src, step, review, transaction=None, *, recover_valley=False,
             unknown = {name for name in unknown if not name.startswith("Dot")}
         if unknown:
             raise ValueError("Pipeline nodes absent in this source: " + ", ".join(sorted(unknown)))
-        if step in {"elastic-sell", "elastic-buy", "environment-monitoring", "safe-maintenance", "recycle-valleyiv", "recycle-wuling"} or step.startswith(("tail-", "gift-")):
+        if step in {"elastic-sell", "elastic-buy", "environment-monitoring", "safe-maintenance", "dijiang-cabins", "recycle-valleyiv", "recycle-wuling"} or step.startswith(("tail-", "gift-")):
             attach_task_evidence(tasker, ctl, run, stack, step)
         before = capture(ctl, run / "before.png")
         match_review(before, review)

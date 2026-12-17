@@ -119,6 +119,49 @@ def read_shelf(frame, ocr, official):
     return {"balance":balance,"remaining":remaining,"refresh_price":expected_cost,"cards":cards,"claim":claim}
 
 
+def slot_number(roi):
+    slots = [[x, y, 149, 191] for y in (106, 312) for x in (82, 243, 404, 565, 727, 887, 1049)]
+    if not isinstance(roi, list) or any(type(n) is not int for n in roi) or roi not in slots:
+        raise ValueError("Credit card is not an exact shelf slot")
+    return slots.index(roi) + 1
+
+
+def original_card(previous, current, offer):
+    """A reopened shelf can move all sold cards to the end. Require an exact stable partition."""
+    if any(previous[k] != current[k] for k in ("balance", "remaining", "refresh_price")):
+        raise ValueError("Credit balance or refresh counter changed")
+    def key(card):
+        return tuple(card.get(k) for k in ("title", "unit", "sold", "price", "discount"))
+    ordered = sorted(previous["cards"], key=lambda c: c["sold"])
+    if [key(c) for c in ordered] != [key(c) for c in current["cards"]]:
+        raise ValueError("Unrecognized reordering of the credit shelf")
+    matches = [card for card in ordered if key(card) == key(offer)]
+    if offer["sold"] or len(matches) != 1:
+        raise ValueError("Original unsold card is not unique")
+    return matches[0]["card_roi"]
+
+
+def checked_card_step(unit, cycle, roi, history):
+    """First purchase retains its legacy ID. Other cards need distinct receipts on this shelf."""
+    slot = slot_number(roi)
+    base = f"credit-{unit}-{cycle}"
+    seen = set()
+    same_kind = False
+    for receipt in history:
+        if receipt["phase"] != "credit-buy" or receipt["cycle"] != cycle:
+            continue
+        if receipt["outcome"] != "purchased":
+            if receipt["unit"] == unit:
+                raise ValueError("Earlier review of this item conflicts with the new offer")
+            continue
+        prior = slot_number(receipt["review"].get("original_card_roi", receipt["review"].get("card_roi")))
+        if prior in seen or prior == slot:
+            raise ValueError("Credit shelf slot already purchased")
+        seen.add(prior)
+        same_kind |= receipt["unit"] == unit
+    return f"{base}-slot{slot}" if same_kind else base
+
+
 def decide(shelf, budget):
     """Prioritize whitelisted offers, then refresh; never return a generic purchase."""
     balance = shelf["balance"]
@@ -214,7 +257,7 @@ def native_read(root, src, parser, *, saved_screen=None, recognition_only=False)
 def auto_shop(root,src):
     """Run the same narrow receipts as a supervised series, but decide from local OCR."""
     from datetime import datetime, timezone
-    from endfield_cloud import active_attempt_file, observe_extra, prior_attempts, run_task, verify_visual
+    from endfield_cloud import active_attempt_file, cloud_attempts, observe_extra, prior_attempts, run_task, verify_visual
     from endfield_mxu_basic import digest
     from endfield_extras import policy
     from runner import game_day
@@ -281,24 +324,44 @@ def auto_shop(root,src):
                            "evidence_sha256":digest(path),"balance_after":shelf["balance"]},locked=True)
 
     costs=policy()["limits"]
-    for _ in range(26): # at most four buys and one refresh per shelf under existing receipts
+    for _ in range(5 * (14 + 1)):  # At most 14 cards per shelf, four refreshes and a final review.
         if today!=game_day() or (root/"STOP").exists():
             raise ValueError("Game day changed or STOP set")
         cycle=4-shelf["remaining"]
         if any(not ledger(f"credit-refresh-{i}") for i in range(cycle)):
             raise ValueError("Current refresh counter does not match today's ledger")
-        prior=[ledger(f"credit-{u}-{i}") for i in range(cycle+1) for u in TITLES]
-        prior.extend(ledger(f"credit-refresh-{i}") for i in range(cycle))
+        prior = [r for r in cloud_attempts(root, today)
+                 if r.get("step", "").startswith("credit-") and "extra" in r
+                 and r.get("status") in ("visually_verified", "observed")]
         claim=ledger("credit-claim")["extra"]
         spent=sum(r["extra"]["reserved_cost"] for r in prior if r)+claim["review"].get("opening_public_shelf_sold_out_cost",0)
         budget=max(0,costs["credit_daily_spend"]-spent)
         choice=decide(shelf,budget)
         if choice["next"]=="buy":
-            item=choice["offer"]; u=item["unit"]; step=f"credit-{u}-{cycle}"
+            item=choice["offer"]; u=item["unit"]
+            history = [r["extra"] for r in prior]
+            original = item["card_roi"]
+            remap = {}
+            purchases = [r for r in prior if r["extra"]["phase"]=="credit-buy"
+                         and r["extra"]["cycle"] == cycle and r["extra"]["outcome"] == "purchased"]
+            # The whole shelf may have shifted, including cards outside the old slot.
+            if any(not any(card.get("card_roi") == r["extra"]["review"].get("card_roi")
+                           and card.get("unit") == r["extra"]["unit"] and card.get("sold")
+                           for card in shelf["cards"]) for r in purchases):
+                if len(purchases) != 1:
+                    raise ValueError("Multiple historical purchases require manual slot reconciliation")
+                evidence = purchases[0]["verification_evidence"]
+                old_path = Path(evidence["path"])
+                if digest(old_path) != evidence["sha256"]:
+                    raise ValueError("Original shelf evidence changed")
+                _, old_shelf = native_shelf(root,src,saved_screen=old_path)
+                original = original_card(old_shelf, shelf, item)
+                remap = {"original_card_roi": original, "previous_shelf": evidence}
+            step=checked_card_step(u, cycle, original, history)
             if ledger(step):
-                raise ValueError("An additional same-kind offer needs its own receipt; no blind refresh")
+                raise ValueError("Card already settled; no blind refresh")
             cost=item["price"]
-            execute(step,review("credit-buy",u,cycle,screen="shelf",price=cost,
+            execute(step,review("credit-buy",u,cycle,screen="shelf",price=cost,**remap,
                     **{k:item[k] for k in ("card_roi","item_name_roi","discount_roi","discount")}),
                     "purchased",-cost,lambda b,a: b["remaining"]==a["remaining"] and
                     any(c.get("card_roi")==item["card_roi"] and c.get("unit")==u and c["sold"] for c in a["cards"]))

@@ -4,9 +4,19 @@
 
 ## 主题首页的好友访问
 
-先核实没有在跑的商城或好友任务，以及当日访问未提交。在 1920×1080 官服 MuMu 首页用完整 guest 探针为 friend-visit 预约。操作员逐次完整看图，在首页、个人名片页、已有好友列表分别运行一次下面的命令，每次替换成当前页探针。
+先核实没有在跑的商城或好友任务，以及当日访问未提交。在 1920×1080 官服 MuMu 首页用完整 guest 探针为 friend-visit 预约。对照每次新图选择一个阶段。
 
-`python scripts/mumu_guest.py ark-friend-step --game arknights --item friend-visit --reviewed-frame --probe-proof <当前完整探针>`
+| 当前画面 | --friend-stage | 本次操作 |
+| --- | --- | --- |
+| 首页 | friends | 打开名片 |
+| 个人名片 | list | 展开列表 |
+| 已有好友列表 | visit | 进入首位好友基建一次 |
+
+`python scripts/mumu_guest.py ark-friend-step --friend-stage <阶段> --game arknights --item friend-visit --reviewed-frame --probe-proof <当前完整探针>`
+
+前两步的 visit_submitted=false 只表示没有提交拜访。先核对目标页再继续。最后一步独立核对基建、信用提示与日常任务。加载空白只补截图，unknown_after_submission 时核对原回执与当前实景，不重发。
+
+仅原名片已打开且列表与拜访均未提交、原账 unknown、当前日常仍为 0/1 时，经操作者授权可用 mumu_daily.py recover-friend 代替 reserve 一次。复核旧名片结果图，提供新首页 primary 和任务页 daily，在原预约字段外提供 reviewed_receipt_sha256、navigation_only_reviewed=true、visit_task_zero_of_one=true。保留原账历史和名片记录，同日共享唯一 visit 记录。
 
 仅识别已核对主题的「好友」文字、未选中的「好友列表」和选中该页时首位好友的基建图标。无任意坐标或社交操作。核实首位好友后再进入，逐步记录不可重放的输入。最终以好友基建、信用提示和余额核验。任何阶段探针异常、主题变动或未决输入均不重复，不能再次启动整个 Mall。
 
@@ -91,6 +101,8 @@
 - 「往期活动 → 悖论操演·第十二期」的 `LP-1-1` 实见预设队伍、一回合手动战术题且自动按钮不可用。仅探索到入口，未验证通关；不进入通用自动战斗分支、不重放输入。常驻「遗珍回收 → 烬墟逸闻」另有路径，仅探索，不推定免费、领取或通关。
 
 ## 明日方舟：仅记录明确授权的短期活动代理
+
+定时复刻策略见 [每日清单](SCHEDULED-DAILY.md#方舟复刻和满档奖励)。使用本地启用的计划时，预约仍走下列监督入口，额外填写 scheduled_rerun=true 和实测 reviewed_batch_limit。按计划核对关卡、单价、战斗窗口和当前可用自然理智。只有实机结算和理智变化共同吻合才验收。
 
 可选项 sanity-event-stage 不属于默认关卡，不改 runner.py 的 TL-9 限制，不会点击、不调用 MAA Fight。只有当次明确给出关卡与授权时段，且核对游戏内**战斗**起止时间、精确普通关和可代理时才预约；活动商店关闭不是战斗截止。OS-7 是原生代理案例，不是配置、默认关或持续授权。
 

@@ -12,11 +12,45 @@ from supervised_evidence import Blocked
 
 
 class BackgroundRecoveryTests(TestCase):
-    def test_queue_extends_only_after_positive_recognition_and_is_bounded(self):
-        self.assertEqual(cloud.queue_deadline(20, 0), 200)
-        self.assertEqual(cloud.queue_deadline(20, 170), 350)
-        self.assertEqual(cloud.queue_deadline(20, 1020), 1200)
-        self.assertEqual(cloud.queue_deadline(20, 1780), 1820)
+    def test_queue_survives_thirty_minutes_but_requires_live_evidence(self):
+        from endfield_queue import LaunchWatch, QUEUE
+        watch = LaunchWatch(10)
+        for tick in range(11, 4000, 60):
+            watch.observe(QUEUE, tick)
+            watch.check(tick + 59)
+        with self.assertRaisesRegex(RuntimeError, "no longer recognized"):
+            watch.check(tick + 180)
+
+    def test_authentication_is_not_queue_timeout(self):
+        from endfield_queue import LaunchWatch, QUEUE, STREAM, AUTH
+        watch = LaunchWatch(1)
+        watch.observe(QUEUE, 50)
+        watch.observe(STREAM, 132)
+        watch.check(400)
+        watch.observe(AUTH, 401)
+        watch.observe(QUEUE, 402)
+        with self.assertRaisesRegex(RuntimeError, "authentication expired"):
+            watch.check(403)
+
+    def test_stuck_login_cannot_extend_its_own_timeout(self):
+        from endfield_queue import LaunchWatch, STREAM, STARTING
+        w = LaunchWatch(12)
+        w.observe(STARTING, 100)
+        w.observe(STREAM, 200)
+        w.observe(STREAM, 480)
+        with self.assertRaisesRegex(RuntimeError, "login timed out"):
+            w.check(501)
+
+    def test_queue_and_auth_never_click(self):
+        from endfield_queue import configure_login, AUTH, ENDED, QUEUE
+        portal = {"any_of": [], "next": []}
+        graph = {"__ScenePrivateCloudWebLogin":portal}
+        configure_login(graph,{name:{"next":["existing"]} for name in
+                                ("__ScenePrivateLoginContinue","__ScenePrivateLoginContinueDisappeared")})
+        for node in (QUEUE, AUTH, ENDED):
+            self.assertEqual(graph[node]["action"], "DoNothing")
+            self.assertEqual(len(graph[node]["all_of"]), 2)
+        self.assertEqual(portal["next"][:2], [AUTH, ENDED])
 
     def test_no_trade_requires_complete_ordered_price_trace(self):
         names = """Main ScanValleyIVMain ScanValleyIVSwitchTab ScanValleyIVSwitchTabSuccess

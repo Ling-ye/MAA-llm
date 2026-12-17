@@ -22,6 +22,10 @@ description: 在 Windows 的指定 MuMu 实例中准备、监督和核验官服�
 
 参见 [新版方舟清单](../../../docs/MUMU-DAILY.md#明日方舟基础与非战斗)。
 
+## 复刻和奖励收尾
+
+先查[定时复刻计划](../../../docs/SCHEDULED-DAILY.md#方舟复刻和满档奖励)与当日回执，仅在本地明确授权且窗口有效时按计划执行游戏内代理。到期不换关。好友按[三步核验](../../../docs/MUMU-EVIDENCE.md#主题首页的好友访问)区分名片、列表和拜访。作战与好友访问后再收取日周奖励，核对每日满档并记录未满原因。
+
 ## 固定流程
 
 1. 从仓库根运行 python scripts/daily_pipeline.py status、python scripts/daily_audit.py。北京时间 04:00 切日。核对旧工作副本与本副本账本；不能用新目录避开当天已执行记录。

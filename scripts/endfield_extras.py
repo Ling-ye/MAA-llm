@@ -645,6 +645,9 @@ def cloud_extra(step):
     if step in ("credit-claim", "credit-review"):
         return step, None, None, 0
     if step.startswith("credit-"):
+        card = re.fullmatch(r"credit-(Oroberyl|ArsenalTicket|Protoprism|TCreds)-([0-4])-slot([1-9]|1[0-4])", step)
+        if card:
+            return "credit-buy", None, card[1], int(card[2])
         _, unit, cycle = step.split("-")
         if unit == "refresh":
             return "credit-refresh", None, None, int(cycle)

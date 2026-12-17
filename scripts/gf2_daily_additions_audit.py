@@ -5,14 +5,16 @@ import gf2_supervised_daily as journal
 from gf2_daily_free_gift import POLICY as GIFT
 from gf2_squad_daily import POLICIES as SQUAD
 from gf2_dispatch_daily import POLICIES as DISPATCH, TIERS, weekly_policy
-from gf2_heatdeath_supply import POLICY as EVENT
+from gf2_heatdeath_supply import POLICY as EVENT, END
 
 from project_paths import runtime_root
 ROOT = runtime_root()
 
 
 def audit(root=ROOT):
-    policies = [GIFT, *SQUAD.values(), *DISPATCH.values(), *(weekly_policy(n) for n in TIERS), EVENT]
+    policies = [GIFT, *SQUAD.values(), *DISPATCH.values(), *(weekly_policy(n) for n in TIERS)]
+    if journal.now() < END:
+        policies.append(EVENT)
     stages = []
     for policy in policies:
         try:

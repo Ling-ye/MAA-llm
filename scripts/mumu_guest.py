@@ -575,6 +575,8 @@ def gesture(root, guest, action, receipt, xy, *, reviewed, navigation, item, aut
                          and not expected.get("navigation_anchor"), "Review the same pending study within five minutes")
                     same_confirmation(contained(root, original_study["frame"]["path"]).read_bytes(),
                                       contained(root, expected["frame"]["path"]).read_bytes(), xy)
+            if row.get("lf_original"):
+                need(material_batch, "LF recovery requires the native material gate")
             if key_format(item):
                 activity_end = stamp(before["facts"]["window_end"])
                 need((material_batch or (action == "tap" and list(xy) == before["facts"]["entry_tap_xy"])) and
@@ -606,6 +608,8 @@ def gesture(root, guest, action, receipt, xy, *, reviewed, navigation, item, aut
             from mumu_daily import game_day
             source_day = game_day(utcnow())
             tag = "source-daily-reward" if item == "daily-rewards" else item
+            if material_batch and row.get("lf_original"):
+                tag += "-lf-recovery"
             source_latch = contained(root, f"state/guest-steps/gf2-{source_day}-{tag}.json")
             need(not source_latch.exists(), "daily source reward already submitted; review the original receipt")
         if source_claim:
@@ -765,12 +769,14 @@ def main(argv=None, *, root=ROOT, load_config=config, command=run, authorize=req
     p.add_argument("--anchor-profile",choices=("exact",DARK_GLYPH,*FIXED_TEXT),default="exact",
                    help="optional isolated dark control for a non-spending navigation tap")
     p.add_argument("--reason")
+    p.add_argument("--friend-stage",choices=("friends","list","visit"))
     a=p.parse_args(argv)
     try:
         need(a.game in PACKAGES,"Endfield PC is not a MuMu guest; no ADB route enabled")
         root=Path(root).resolve()
         stop(root)
         guest=Guest(root,a.game,load_config(a.game),command=command)
+        need(not a.friend_stage or a.action == "ark-friend-step", "Friend stage requires ark-friend-step")
         if a.action == "probe":
             need(not (a.probe_proof or a.reviewed_frame or a.navigation or a.item or a.xy or a.reason),
                  "probe never accepts input arguments")
@@ -784,7 +790,7 @@ def main(argv=None, *, root=ROOT, load_config=config, command=run, authorize=req
                  and not (a.xy or a.navigation or a.anchor or a.reason),
                  "Use the full reviewed Arknights friend-visit probe only")
             from ark_friend_navigation import checked_step
-            result = checked_step(guest, a.probe_proof, authorize)
+            result = checked_step(guest, a.probe_proof, authorize, expected=a.friend_stage)
         elif a.action == "acknowledge":
             need(a.probe_proof and a.anchor_profile=="exact" and not (a.xy or a.item or a.navigation or a.anchor),
                  "acknowledgment takes a fresh probe and reason, never input")
@@ -795,7 +801,7 @@ def main(argv=None, *, root=ROOT, load_config=config, command=run, authorize=req
             result=gesture(root,guest,a.action,a.probe_proof,a.xy,reviewed=a.reviewed_frame,
                            navigation=a.navigation,item=a.item,authorize=authorize)
         print(json.dumps(result,ensure_ascii=False))
-        return 3 if result.get("status") == "unknown_after_submission" else 0
+        return 3 if result.get("status") in ("unknown_after_submission", "navigation_review_required") else 0
     except (Blocked, OSError, ValueError, TypeError, KeyError, RuntimeError, AttributeError, ImportError, subprocess.SubprocessError, zlib.error) as exc:
         print(json.dumps({"status":"blocked","reason":str(exc),"game_action_performed":False},ensure_ascii=False))
         return 2

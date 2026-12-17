@@ -47,6 +47,32 @@ def material_controls(units):
             ([761,526,158,76], "^确认$")]
 
 
+def material_node(units):
+    from gf2_native import and_node
+    anchors = material_controls(units)
+    node = and_node(anchors, box_index=len(anchors)-1)
+    # Batch text detection drops isolated single-digit costs. Read exactly the two
+    # digit regions while retaining both amount checks and the original button target.
+    for index, roi in ((2, [628,274,24,28]), (4, [676,430,21,30])):
+        node["all_of"][index].update(only_rec=True, roi=roi)
+    return node
+
+
+def preflight_material(tasker, root, units):
+    """Run the exact final AND on a fresh capture, without arming the click."""
+    from gf2_native import poll
+    node = material_node(units)
+    node.update(action="DoNothing", next=[], on_error=[], timeout=1000)
+    job = tasker.post_task("MaterialPreflight", {
+        "MaterialPreflight": {"timeout": 2000, "next": ["ReadMaterialQuote"], "on_error": []},
+        "ReadMaterialQuote": node})
+    try:
+        poll(job, root, 12)
+    finally:
+        if not job.done:
+            tasker.post_stop().wait()
+
+
 def prepare(guest, item, before, expected, check):
     from gf2_cycle import click_once
     from gf2_native import native_session
@@ -58,15 +84,16 @@ def prepare(guest, item, before, expected, check):
     classifier = claim_controls
     material = item not in ITEMS
     if material:
-        from gf2_zero_stamina import daily_material_scope, scope_key
+        from gf2_zero_stamina import daily_material_scope, destiny_scope, material_terms, scope_key
         from mumu_guest import checked_png, utcnow
         from mumu_daily import game_day
         facts = before["facts"]
-        scope = daily_material_scope(game_day(utcnow()))
+        day = game_day(utcnow())
+        scope = facts["activity_scope"]
         units = facts["selected_runs"]
-        need(item == scope_key(scope) and facts["activity_scope"] == scope and
-             1 <= units <= facts["quota_remaining"] <= 6 and facts["ticket"] == "真爱勋章"
-             and facts["stamina_cost"] == 0, "Wrong daily medal reservation")
+        need(scope in (daily_material_scope(day), destiny_scope(day)) and item == scope_key(scope)
+             and 1 <= units <= facts["quota_remaining"] <= 6 and facts["ticket"] == material_terms(scope)[0]
+             and facts["stamina_cost"] == 0, "Wrong daily material reservation")
         anchors = material_controls(units)
         def classifier(phase, scan):
             return anchors if all(len(scan(*anchor)) == 1 for anchor in anchors) else []
@@ -82,13 +109,17 @@ def prepare(guest, item, before, expected, check):
              "Paid balance differs from the reviewed offer")
     ctl, resource, tasker, live = native_session(root, src, guest, classifier=classifier)
     need(live(item) == controls, "Live page, price, balance, eligibility or row changed")
+    if material:
+        check()
+        preflight_material(tasker, root, units)
     def submit():
         # Bind recognition and the single final click in one native node.
         if material:
             ident, image, _, _ = guest.capture()
             need(ident == expected["identity"] and checked_png(image, cost_panel, "exact")[1] == reviewed_cost,
                  "Reviewed material cost or guest changed")
-        return click_once(tasker, root, "SubmitReviewedDailyItem", controls, check)
+        return click_once(tasker, root, "SubmitReviewedDailyItem", controls, check,
+                          recognition=material_node(units) if material else None)
     return submit, {"item":item,"controls":[pattern for _,pattern in controls]}
 
 
@@ -96,7 +127,7 @@ def finish_reward(item, *, action="dismiss"):
     """Close only the reward overlay of a submitted, still-reserved daily item."""
     from gf2_cycle import click_once
     from gf2_native import native_session
-    from gf2_zero_stamina import MATERIAL_SCOPE, daily_material_scope, scope_key
+    from gf2_zero_stamina import MATERIAL_SCOPE, daily_material_scope, destiny_scope, scope_key
     from maa_source import verify
     from mumu_daily import load_record
     from mumu_guest import Guest, config, load, record_frame, stop, unresolved, utcnow
@@ -106,7 +137,8 @@ def finish_reward(item, *, action="dismiss"):
     root = runtime_root()
     require_execution("gf2")
     day = game_day()
-    need(item in (*ITEMS, scope_key(daily_material_scope(day)), scope_key(MATERIAL_SCOPE)),
+    daily_maps = {scope_key(s):s["stage"].split()[0] for s in (daily_material_scope(day), destiny_scope(day))}
+    need(item in (*ITEMS, *daily_maps, scope_key(MATERIAL_SCOPE)),
          "Unsupported reward dismissal")
     with exclusive_lock(root/"state/pipeline.lock"):
         row = load_record(root, "gf2", item, utcnow())
@@ -130,8 +162,8 @@ def finish_reward(item, *, action="dismiss"):
                  "Different reward submission")
             verify_record_evidence(root,dismissal)
             if action in ("review-quota", "review-stamina"):
-                need(item == scope_key(daily_material_scope(day)), "Review only today's material batch")
-                controls = [([540,24,195,75],"^物资模式$"), ([746,311,130,75],"^KF-1-5$")]
+                need(item in daily_maps, "Review only today's material batch")
+                controls = [([540,24,195,75],"^物资模式$"), ([746,311,130,75],rf"^{daily_maps[item]}$")]
                 if action == "review-quota":
                     controls.append(([868,185,165,71],"^挑战目标$"))
                     target = [45,43,1,1]
