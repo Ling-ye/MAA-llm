@@ -254,6 +254,24 @@ def native_read(root, src, parser, *, saved_screen=None, recognition_only=False)
 
 
 
+def resume_refresh(done, previous, shelf, budget):
+    """The prior observation can only be superseded by its exact, now affordable refresh."""
+    extra = done["extra"]
+    review = extra["review"]
+    cycle = 4 - shelf["remaining"]
+    cost = shelf["refresh_price"]
+    if (done["status"] != "observed" or extra["outcome"] != "refresh_unaffordable"
+            or review.get("outcome") != extra["outcome"] or extra["reserved_cost"] != 0
+            or review.get("shelf_cycle") != cycle or not 0 <= cycle < 4
+            or review.get("balance") != previous["balance"]
+            or review.get("next_refresh_price") != cost or cost != (80,120,160,200)[cycle]
+            or not previous["balance"] < cost <= min(shelf["balance"], budget)
+            or shelf["claim"] != "empty" or previous != {**shelf, "balance":previous["balance"]}
+            or decide(shelf, budget)["next"] != "refresh"):
+        raise ValueError("Credit continuation requires the same shelf and affordable refresh")
+    return cycle
+
+
 def auto_shop(root,src):
     """Run the same narrow receipts as a supervised series, but decide from local OCR."""
     from datetime import datetime, timezone
@@ -284,7 +302,7 @@ def auto_shop(root,src):
     def execute(step,req,outcome,delta,prove):
         nonlocal path,shelf
         before=shelf
-        r=run_task(root,src,step,path,req)
+        r=run_task(root,src,step,path,req,resume_credit=resume)
         if r.get("status")!="awaiting_visual_verification":
             raise ValueError("MaaEnd did not settle "+step+"; do not replay")
         result_path=Path(r["run"])/"after.png"
@@ -298,12 +316,27 @@ def auto_shop(root,src):
         actions.append({"step":step,"outcome":outcome,"balance":shelf["balance"],"cost":-delta})
 
     done=ledger("credit-review")
+    resume = None
     if done:
-        return {"status":"already_reviewed","actions":actions,"remaining_credit":shelf["balance"]}
+        from endfield_cloud_audit import checked_step
+        extra = done["extra"]
+        if extra["review"].get("shelf_cycle") != 4 - shelf["remaining"]:
+            raise ValueError("Live refresh counter differs from the recorded credit review")
+        if (extra.get("outcome") != "refresh_unaffordable" or
+                shelf["balance"] < extra["review"]["next_refresh_price"]):
+            return {"status":"already_reviewed","actions":actions,"remaining_credit":shelf["balance"]}
+        current = active_attempt_file(root,today,"credit-review")
+        if checked_step(root,today,"credit-review") != "recorded_limited":
+            raise ValueError("Missing verified credit shortage")
+        resume = digest(current)
     blockers=prior_attempts(root,today,"credit-review")
+    if resume and blockers == [current]:
+        blockers = []
     if blockers:
         raise ValueError("A prior game action blocks new shop writes: "+", ".join(p.name for p in blockers))
     initial=ledger("credit-claim")
+    if resume and not initial:
+        raise ValueError("Cannot resume without the original credit claim")
     if initial is None:
         if shelf["claim"]=="empty":
             observe_extra(root,"credit-claim",review("credit-claim",outcome="nothing_claimable"),locked=True)
@@ -337,6 +370,16 @@ def auto_shop(root,src):
         spent=sum(r["extra"]["reserved_cost"] for r in prior if r)+claim["review"].get("opening_public_shelf_sold_out_cost",0)
         budget=max(0,costs["credit_daily_spend"]-spent)
         choice=decide(shelf,budget)
+        if resume:
+            proof = done["verification_evidence"]
+            previous_path = Path(proof["path"])
+            if proof != extra["review"]["evidence"] or digest(previous_path) != proof["sha256"]:
+                raise ValueError("Previous credit evidence changed")
+            _, previous = native_shelf(root,src,saved_screen=previous_path)
+            resume_refresh(done, previous, shelf, budget)
+            for unit in TITLES:
+                if checked_step(root,today,f"credit-{unit}-{cycle}") != "verified":
+                    raise ValueError("Unverified prior shelf target")
         if choice["next"]=="buy":
             item=choice["offer"]; u=item["unit"]
             history = [r["extra"] for r in prior]
@@ -395,6 +438,8 @@ def auto_shop(root,src):
                     "remaining_credit":shelf["balance"]}
         cost=choice["price"]
         execute(f"credit-refresh-{cycle}",review("credit-refresh",cycle=cycle,
-                targets_reviewed_first=True,price=cost),"refreshed",-cost,
+                targets_reviewed_first=True,price=cost,
+                **({"resume_review_sha256":resume} if resume else {})),"refreshed",-cost,
                 lambda b,a: a["remaining"]==b["remaining"]-1 and b["cards"]!=a["cards"])
+        resume = None
     raise ValueError("Bounded shop loop exhausted")

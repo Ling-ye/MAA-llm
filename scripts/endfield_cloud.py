@@ -279,8 +279,41 @@ def reconciled_tier_five(root, day):
     return None
 
 
+def credit_step(step):
+    return bool(re.fullmatch(
+        r"credit-(?:claim|review|refresh-[0-3]|(?:Oroberyl|ArsenalTicket|Protoprism|TCreds)-[0-4](?:-slot(?:[1-9]|1[0-4]))?)", step))
+
+
+def current_credit_review(root, day):
+    """Only a verified refresh bound to the previous shortage opens a new review."""
+    from endfield_cloud_audit import checked_step
+    path = attempt_file(root, day, "credit-review")
+    for cycle in range(4):
+        refresh = attempt_file(root, day, f"credit-refresh-{cycle}")
+        child = attempt_file(root, day, f"credit-review-after-{cycle+1}")
+        row = definition(refresh) if refresh.exists() else {}
+        link = row.get("extra", {}).get("review", {}).get("resume_review_sha256")
+        if not link:
+            if child.exists():
+                raise ValueError("Credit review has no matching refresh")
+            continue
+        if not path.exists() or link != navigation.digest(path):
+            raise ValueError("Credit shortage receipt missing or changed")
+        old = definition(path)["extra"]
+        if (old["outcome"] != "refresh_unaffordable" or
+                row["extra"].get("outcome") != "refreshed" or
+                old["review"].get("shelf_cycle") != cycle or
+                checked_step(root, day, "credit-review", receipt=path) != "recorded_limited" or
+                checked_step(root, day, f"credit-refresh-{cycle}") != "verified"):
+            raise ValueError("Unverified credit continuation")
+        path = child
+    return path
+
+
 def active_attempt_file(root, day, step):
     original = attempt_file(root, day, step)
+    if step == "credit-review":
+        return current_credit_review(root, day)
     if step == "elastic-sell" and navigation.retry_file(original).exists():
         child = navigation.retry_file(original)
         if json.loads(child.read_text("utf8")).get("recovery") != price_failure_proof(root, day):
@@ -379,11 +412,11 @@ def price_only(events, start, end):
 
 
 def separate_reception_timeout(root, day, candidate, step):
-    """A full own clue library does not overlap friend visits or camera routes."""
+    """Only the reviewed clue-library timeout can release independent operations."""
     from endfield_valley_transfer import NODES, WULING
     from endfield_cloud_regions import groups
     independent = set(groups()["gifts"]) | {"elastic-sell","elastic-buy","tail-valleyiv","tail-wuling"}
-    if step not in ("visit-friends", "environment-monitoring", "close", *independent,
+    if not credit_step(step) and step not in ("visit-friends", "environment-monitoring", "close", *independent,
                     *("transfer-" + node for node in (NODES | WULING)),
                     "claim-daily-rewards", "claim-daily-rewards-post-fight"):
         return False
@@ -411,7 +444,7 @@ def separate_reception_timeout(root, day, candidate, step):
                 and bounds[0]["entry"] == "DijiangRewards" and len({e[1] for e in events}) == 1
                 and all(bounds[0][k] and bounds[0][k] == bounds[1][k] for k in ("entry","task_id","hash","uuid"))
                 and failures == ["ReceptionRoomSendCluesClueCollectionOpen"]
-                and all(not d.get("name","").startswith(("VisitFriends","EnvironmentMonitoring","AutoSell","AutoStock","ClaimDeliveryJobs"))
+                and all(not d.get("name","").startswith(("VisitFriends","EnvironmentMonitoring","AutoSell","AutoStock","ClaimDeliveryJobs","Credit"))
                         for _,_,_,d in events))
     except (OSError, ValueError, KeyError, TypeError, AttributeError, IndexError):
         return False
@@ -429,6 +462,12 @@ def prior_attempts(root, day, step):
             parent = attempt_file(root, day, phase)
             if navigation.retry_file(parent).exists() and checked_step(root, day, phase) == "verified":
                 resolved.add(parent)
+    if credit_step(step):
+        from endfield_cloud_audit import checked_step
+        monitor = attempt_file(root, day, navigation.MONITORING)
+        if (navigation.retry_file(monitor).exists() and
+                checked_step(root, day, navigation.MONITORING) == "verified"):
+            resolved.add(monitor)
     credit_label = reconciled_credit_label(root, day)
     if credit_label:
         resolved.add(credit_label)
@@ -646,13 +685,16 @@ def cleanup_agent(client, proc):
             proc.wait(timeout=10)
 
 
-def checked_extra(root, step, review):
+def checked_extra(root, step, review, *, resume_credit=None):
     from endfield_extras import attempted, preflight_budget
     if not review:
         raise ValueError("This scope requires its existing structured --review JSON")
     plan, _, _ = cloud_extra_request(step, review)
     attempted(plan, root)
     history = []
+    if credit_step(step):
+        current = current_credit_review(root, plan["game_day"])
+        active = definition(current) if current.exists() else None
     for record in cloud_attempts(root, plan["game_day"]):
         if (record.get("step") == navigation.CREDIT_NOOP
                 and record.get("status") == "awaiting_visual_verification"
@@ -666,6 +708,21 @@ def checked_extra(root, step, review):
         if "extra" in record:
             if record["status"] not in ("visually_verified", "observed"):
                 raise ValueError("A prior cloud transaction is unresolved")
+            if credit_step(step) and record.get("step") == "credit-review":
+                if record != active:
+                    prior_cycle = record["extra"]["review"]["shelf_cycle"]
+                    refresh = attempt_file(root, plan["game_day"], f"credit-refresh-{prior_cycle}")
+                    if (record["extra"]["outcome"] != "refresh_unaffordable" or not refresh.exists()
+                            or not definition(refresh)["extra"]["review"].get("resume_review_sha256")):
+                        raise ValueError("Unlinked prior credit review")
+                    continue
+                old = record["extra"]
+                if (plan["phase"] == "credit-refresh" and old["outcome"] == "refresh_unaffordable"
+                        and old["review"]["shelf_cycle"] == plan["cycle"]
+                        and resume_credit == review.get("resume_review_sha256") == navigation.digest(current)
+                        and review.get("price") == old["review"]["next_refresh_price"]
+                        and old["review"]["balance"] < review["price"] <= review["balance"]):
+                    continue
             history.append(record["extra"])
     if plan["phase"] == "credit-buy" and ("-slot" in step or review.get("screen") == "shelf"):
         from endfield_cloud_shopping import checked_card_step
@@ -1068,11 +1125,12 @@ def currency_prior(root, day, prior):
 
 
 def run_task(root, src, step, review, transaction=None, *, recover_valley=False, finish_form=False, resume_price=False,
-             currency_batch=None, resume_monitoring=False, finish_monitor_maps=False, resume_tracked=False):
+             currency_batch=None, resume_monitoring=False, finish_monitor_maps=False, resume_tracked=False,
+             resume_credit=None):
     from endfield_mxu_basic import digest, match_review
     index = catalog("endfield")
     entry, overrides = request(step, index, transaction)
-    extra = checked_extra(root, step, transaction) if cloud_extra(step) else None
+    extra = checked_extra(root, step, transaction, resume_credit=resume_credit) if cloud_extra(step) else None
     if extra:
         if transaction.get("outcome") or digest(review) != transaction["evidence"]["sha256"]:
             raise ValueError("Use the current pre-submission review and matching screen")
@@ -1246,7 +1304,8 @@ def observe_extra(root, step, review, *, locked=False):
         extra["outcome"] = outcome
         report = {"step": step, "game_day": today, "controller": "CloudWeb", "status": "observed",
                   "extra": extra, "verification_evidence": review["evidence"]}
-        with attempt_file(root, today, step).open("x", encoding="utf8") as f:
+        target = current_credit_review(root, today) if step == "credit-review" else attempt_file(root, today, step)
+        with target.open("x", encoding="utf8") as f:
             json.dump(report, f, ensure_ascii=False)
     return report
 
@@ -1408,11 +1467,12 @@ def main(argv=None):
                     from endfield_cloud_shopping import auto_shop
                     if not a.home_evidence:
                         raise ValueError("Supply a current session screen to enter the credit shop")
-                    credit_review = attempt_file(root,game_day(),"credit-review")
+                    credit_review = active_attempt_file(root,game_day(),"credit-review")
                     blockers = [x for x in prior_attempts(root,game_day(),"credit-review")
                                 if x!=credit_review or json.loads(x.read_text("utf8")).get("status")!="observed"]
                     if blockers:
-                        raise ValueError("Unsettled game action; do not navigate to the credit shelf")
+                        raise ValueError("Unsettled game action; do not navigate to the credit shelf: "
+                                         + ", ".join(p.name for p in blockers))
                     view = inspect_page(root,src,"credit",a.home_evidence)
                     if view["status"]!="page_reached":
                         raise ValueError("MaaEnd did not reach the credit shelf")

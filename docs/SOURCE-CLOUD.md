@@ -160,6 +160,10 @@ python scripts/workflow.py step --game endfield --step recover-activity-rewards 
 
 历史有界补刷（不再是默认策略）：仅在上述库存预战失败已证实、原培养素材页审核通用货币低于配置目标时，使用 `endfield_cloud.py run --step inventory-currency-fallback --execute --home-evidence <当前云画面> --review <库存审核JSON>`。审核记录真实 `currency_stock`、`stock_evidence_sha256`（原库存失败后帧哈希），并显式确认 `stock_verified`、`fixed_level_one_single_natural_only`。MaaEnd 只选通用货币 I，最多三次成功或首次失败即停，单倍自然理智、不使用药或双倍券。保留独立记录，不把补刷等同于按库存全套完成。若先领过部分日活，则补刷验收后只允许一次独立 `claim-daily-rewards-post-fight`，再核对活跃和档位。 云端「进入协议空间」的按钮检测失败若有完整未入场动作链，可凭原失败画面解析并从同一锡币之祝一级页一次性恢复；确认同时识别关卡标题、40 理智和完整按钮文字，成功进场后不再重放。
 
+信用补办仍使用 `credit-auto`。会客室仅在原件、审核摘要与完整轨迹证明打开线索库超时后放行信用操作。监测须由关联补办回执验收通过。舱室原失败仍保留，其他未决操作继续拦截。
+
+上次因余额不足停止刷新时，重新核对同日原货架、四类商品、刷新次数、报价和剩余预算。仅余额增加且可以刷新时继续。货架改变、已有待确认扣款或出现可优先购买的商品时停下复核。新刷新绑定原审核摘要，验收后另存下一架审核，原记录保留。其他停止原因不重新开启。实机刷新次数和原审核不一致时停止，保留独立证据，不补造刷新回执。
+
 信用商店可用 `inspect --page credit` 只查看，不领不买。第一轮武库配额仅在原始识别任务全程无点击、货架和余额不变时支持一次 OCR 补救。补救仍必须经过原商品、价格和余额校验。报价或购买结果未得到验收时保留原记录和后续刷新门禁。
 
 每次提交前创建共享游戏日的独占 attempt，会话、资源或任务失败均保留原结果。回调结束后仍要核对实际画面。部分完成时可在当前空闲画面审核后调用 `close --mode execute` 对应的 workflow 步骤，附 `--home-evidence` 与 `--partial-close-reason`。收尾只记录云窗口退出。
