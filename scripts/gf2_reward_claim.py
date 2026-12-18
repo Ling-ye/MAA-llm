@@ -1,11 +1,15 @@
 """Narrow GF2 native actions for daily claims and the reviewed event-ticket batch."""
 import re
 
-from supervised_evidence import need
+from supervised_evidence import need, stamp
+from gf2_calendar import RELIC_SUPPLY
 
 BOX = "daily-free-box"
 REST = "commission-rest-rewards"
-ITEMS = (BOX, REST)
+ITEMS = (BOX, REST, RELIC_SUPPLY)
+RELIC_REWARD = (([24,300,295,90], "^获得道具$"), ([490,567,300,93], "^点击空白区域关闭$"))
+
+
 TITLE = ([372, 117, 238, 74], "^每日补给箱$")
 FREE = ([1036, 121, 145, 74], "^免费$")
 LIMIT = ([165, 309, 161, 64], r"^日限购\s*1\s*/\s*1$")
@@ -14,6 +18,13 @@ BALANCE = [1140, 12, 124, 57]
 ORDERS = ([496, 12, 235, 77], "^每日订单$")
 ACTIVITY = ([16, 91, 226, 64], "^日活跃度报酬$")
 WATER = "^在活动层中绿意栽培浇水一次$"
+
+
+def relic_controls(depth):
+    need(type(depth) is int and 1 <= depth <= 3, "Unsupported Suomi depth")
+    return [([495,95,320,85], "^索米的关怀$"),
+            ([512,166,343,54], rf"^当前探遗深度{depth}[，,]可获取以下权益$"),
+            ([553,222,203,62], "^每日补给$"), ([545,484,235,75], "^领取$")]
 
 
 def claim_controls(item, scan):
@@ -95,12 +106,15 @@ def prepare(guest, item, before, expected, check):
              and 1 <= units <= facts["quota_remaining"] <= 6 and facts["ticket"] == material_terms(scope)[0]
              and facts["stamina_cost"] == 0, "Wrong daily material reservation")
         anchors = material_controls(units)
-        def classifier(phase, scan):
-            return anchors if all(len(scan(*anchor)) == 1 for anchor in anchors) else []
         # Include the actual ticket icon, not just a numeric cost. The opaque
         # cost panel must match the reviewed full-frame reservation pixel for pixel.
         cost_panel = [856,630,1062,700]
         _, reviewed_cost = checked_png(path.read_bytes(), cost_panel, "exact")
+    if item == RELIC_SUPPLY:
+        anchors = relic_controls(before["facts"]["depth"])
+    if material or item == RELIC_SUPPLY:
+        def classifier(phase, scan):
+            return anchors if all(len(scan(*anchor)) == 1 for anchor in anchors) else []
     _, _, _, replay = native_session(root, src, frame=path, classifier=classifier)
     controls = replay(item)
     need(controls, "No exact eligible reward on the reserved frame")
@@ -184,6 +198,13 @@ def finish_reward(item, *, action="dismiss"):
         need(not latch.exists(), "Reward dismissal already requested")
         overlay = ([465,55,355,95], "^获得道具$")
         close = ([470,573,360,99], "^点击空白处关闭$")
+        if item == RELIC_SUPPLY:
+            from mumu_guest import proof
+            before = row["before"]
+            source = proof(root, before["guest_proof"]["path"], "gf2", guest.cfg, stamp(before["at"]))
+            need(last["probe_sha256"] == source["integrity_sha256"] and last["action"] == "source-free-claim",
+                 "Require the original native Suomi submission")
+            overlay, close = RELIC_REWARD
         def is_reward(phase, scan):
             return all(len(scan(*anchor)) == 1 for anchor in (overlay,close))
         ctl, res, tasker, observe = native_session(root,verify("gf2"),guest,classifier=is_reward)

@@ -2,6 +2,11 @@
 from datetime import datetime, timedelta, timezone
 
 CN = timezone(timedelta(hours=8))
+RELIC_SUPPLY = "relic-daily-supply"
+
+
+def relic_open(now):
+    return datetime(2026, 12, 15, 12, tzinfo=CN) <= now < datetime(2027, 1, 25, 5, tzinfo=CN)
 
 
 def shop_checks():
@@ -42,7 +47,7 @@ def review_plan(now=None):
         if now < datetime(2027, 1, 5, 9, tzinfo=CN):
             signins.append("荣光议程")
             modes.append("同行预演，按莉丝贝特、针、威玛西娜、埃芙各自的首通勾核对")
-        if now < datetime(2027, 1, 25, 5, tzinfo=CN):
+        if relic_open(now):
             modes.append("危区探遗，深度不超过 3 时复核索米的关怀每日补给")
         if now < datetime(2026, 12, 21, 5, tzinfo=CN):
             modes.append("裂变·补给作战和心智勘测，分别核实今日加成次数")
@@ -65,6 +70,7 @@ def review_plan(now=None):
         "as_of": now.isoformat(timespec="minutes"),
         "signins": signins, "check_availability": modes, "exchange": exchange,
         "shop_checks": shop_checks(),
+        "optional_claims": [RELIC_SUPPLY] if relic_open(now) and now.hour != 4 else [],
         "before_cycle": ["现场核对活动页和订单缺额", "调度储备和自然恢复空间",
                          "短效缓存密钥按最早到期复查，建议提前 48 小时预警。核实单枚恢复量、可用空间和当场自律报价",
                          "确认标准同调的次数上限，避免消耗全部挤占活动体力"],

@@ -20,6 +20,7 @@ GF_PROFILE_STEPS = {step["id"]:step for step in (
     {"id":"targeted-study","adapter":"gf2-ledger"},
     {"id":"rest-room-order","adapter":"gf2-ledger"},
     {"id":"echo-plan-signin","adapter":"gf2-ledger"},
+    {"id":"relic-daily-supply","adapter":"gf2-ledger"},
     {"id":"autonomous-cycle","adapter":"gf2-cycle","phase":"cycle"},
     {"id":"dorm-recreation-rewards","adapter":"gf2-cycle","phase":"dorm"},
 )}
@@ -150,7 +151,9 @@ def step_command(game, step, args, mode):
             return ["gf2_source.py","plan"]
         if mode == "execute":
             xy = getattr(args,"xy",None)
-            if sid in {"daily-free-box", "commission-rest-rewards"} and xy is None:
+            if sid == "relic-daily-supply" and xy is not None:
+                raise ValueError("Suomi supply accepts native recognition only")
+            if sid in {"daily-free-box", "commission-rest-rewards", "relic-daily-supply"} and xy is None:
                 return ["mumu_guest.py","source-free-claim","--game","gf2","--item",sid,
                         "--probe-proof",get("probe_proof"),"--reviewed-frame"]
             if sid == "daily-rewards" and xy is None:
@@ -424,16 +427,19 @@ def main(argv=None):
                 choice = selected_profile(a.gf2_profile)
                 result["daily_profile"] = choice
                 result["dorm_reward"] = "dorm-recreation-rewards"
-                from gf2_calendar import review_plan
+                from gf2_calendar import review_plan, RELIC_SUPPLY
                 review = result["supervised_review"] = review_plan()
                 # Existing installations keep their local workflow JSON across releases.
                 excluded = {"event-material"}
+                if RELIC_SUPPLY not in review["optional_claims"]:
+                    excluded.add(RELIC_SUPPLY)
                 if "回响计划" not in review["signins"]:
                     excluded.add("echo-plan-signin")
                 steps = result["steps"] = [s for s in result["steps"] if s["id"] not in excluded]
                 insert = next((i for i,s in enumerate(steps) if s["id"] in
                                {"daily-rewards","verify-complete","close-guest"}),len(steps))
                 extra = ["rest-room-order","dorm-recreation-rewards"]
+                extra.extend(review["optional_claims"])
                 if "回响计划" in review["signins"]:
                     extra.append("echo-plan-signin")
                 for name in extra:

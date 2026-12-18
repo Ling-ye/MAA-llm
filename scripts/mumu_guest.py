@@ -609,7 +609,12 @@ def gesture(root, guest, action, receipt, xy, *, reviewed, navigation, item, aut
             if before.get("guest_identity"):
                 need(before["guest_identity"] == expected["identity"],
                      "guest identity changed since item reservation")
-            from gf2_calendar import FREE_EVENTS, check_event_reward
+            from gf2_calendar import FREE_EVENTS, check_event_reward, RELIC_SUPPLY, relic_open, CN
+            if item == RELIC_SUPPLY:
+                now = utcnow()
+                need(action == "source-free-claim" and relic_open(now) and now.astimezone(CN).hour != 4
+                     and before["facts"].get("price") == 0 and before["facts"].get("control") == "领取",
+                     "Suomi supply requires in-window native recognition, never coordinates")
             if item in FREE_EVENTS:
                 check_event_reward(item,before["facts"],utcnow())
                 event_probe = proof(root, before["guest_proof"]["path"], "gf2", guest.cfg, stamp(before["at"]))
@@ -701,7 +706,7 @@ def gesture(root, guest, action, receipt, xy, *, reviewed, navigation, item, aut
                 need(not reserved, "finish the reserved GF2 item before unscoped navigation")
         source_meta = {}
         source_latch = None
-        if material_batch or item in ("daily-rewards", "daily-free-box", "commission-rest-rewards"):
+        if reviewed_native or item in ("daily-rewards", "daily-free-box", "commission-rest-rewards"):
             from mumu_daily import game_day
             source_day = game_day(utcnow())
             tag = "source-daily-reward" if item == "daily-rewards" else item
@@ -729,6 +734,8 @@ def gesture(root, guest, action, receipt, xy, *, reviewed, navigation, item, aut
                  "Native action requires the full frame bound to its reservation")
             def check():
                 stop(root)
+                if item == RELIC_SUPPLY:
+                    need(relic_open(utcnow()) and utcnow().astimezone(CN).hour != 4, "Suomi window changed")
                 need((activity_end is None or utcnow() < activity_end) and game_day(utcnow()) == source_day and guest.identity() == expected["identity"],
                      "Reserved game day or guest changed")
             check()

@@ -217,6 +217,33 @@ class GuestCliTests(unittest.TestCase):
         self.assertFalse(response["game_action_performed"])
         self.assertIn(why, response["reason"])
 
+    def test_relic_supply_native_once_even_with_fresh_probe(self):
+        from gf2_calendar import RELIC_SUPPLY
+        moment = dt.datetime(2026, 12, 18, 10, tzinfo=dt.timezone.utc)
+        row = {"status":"reserved", "before":{"facts":{"control":"领取","price":0,"depth":2},
+               "binding":{k:self.cfg[k] for k in ("vm_index","serial")}}}
+        def reviewed():
+            probe = self.probe()
+            data = (self.root / probe["probe"]).read_bytes()
+            meta = json.loads(data)
+            row["before"].update(guest_identity=meta["identity"], guest_proof={"sha256":g.sha(data)},
+                                 screens={"primary":meta["frame"]})
+            return probe
+        def run(probe):
+            return self.cli("source-free-claim","--probe-proof",probe["probe"],"--reviewed-frame",
+                            "--item",RELIC_SUPPLY)
+        with patch.object(g, "utcnow", return_value=moment), patch(
+                "mumu_daily.load_record", return_value=row), patch("gf2_reward_claim.prepare") as prepare:
+            first = reviewed()
+            self.expect_blocked(self.tap(first,"--item",RELIC_SUPPLY), "native recognition")
+            submit = unittest.mock.Mock()
+            prepare.return_value = (submit, {"entry":"fixture"})
+            self.assertEqual(run(first)[0], 0)
+            self.expect_blocked(run(reviewed()), "already submitted")
+            submit.assert_called_once_with()
+            prepare.assert_called_once()
+            self.assertEqual(self.inputs, [])
+
     def test_source_claim_reuses_reservation_and_never_falls_back_to_coordinates(self):
         probe = self.probe()
         frame = json.loads((self.root / probe["probe"]).read_text("utf8"))

@@ -29,6 +29,15 @@
 - `squad-duty-order` 与战斗奖励各算一项。核对该项已完成、每日指标 1/1 单行有红色按钮，记录 `label`、`progress`、`confirm_xy` 和 `orders_before`。核对领取后增加一项，以及奖励凭据。休息室优先使用实际标签「每日指标：休息室」。
 - `gf2_calendar.py` 列出已支持的单项活动奖励。当期开放、同一页面且明确可领的免费项才可预约。前线召集令仅核对当前首行，按独立任务记录领取前后积分。列表改变先复读。600 档另验宝箱勾和奖励。荣光议程按当日高亮格验收奖励和领取勾，不使用获得的许可。没有支持的档位只记录。
 
+### 危区探遗每日补给
+
+当期活动在官服 1920×1080、深度 2 实测。先核对“危区探遗 → 索米的关怀”左侧每日补给。仅限深度 1 至 3，按北京时间 05:00 分日，04:00 到 05:00 暂停提交。若无资格或识别不符，不进入探索、不刷新、不使用右侧紧急援助。
+
+1. 在当日共享账本查 `relic-daily-supply`。沿用下方完整审核 JSON 和全帧探针，`facts` 填 `event=危区探遗`、`page=索米的关怀`、`objective=每日补给`、实际整数 `depth`、`price=0`。使用 `reserve` 时需 `control=领取`，并核实 `current_free_reward`、`single_reward`、`current_exact_item_eligible`。
+2. 只用同一预约探针执行 `workflow.py step --game gf2 --step relic-daily-supply --mode execute --probe-proof <探针>`。不允许指定坐标。原生入口核对标题、深度、每日补给及“领取”，当天只提交一次。
+3. 明确出现五项道具后，使用固定的少前 2 内嵌 Python 运行 `gf2_reward_claim.py dismiss --item relic-daily-supply --execute`。只在原提交匹配且同时识别“获得道具”和“点击空白区域关闭”时保存奖励并关闭一次。
+4. `verify` 需要原生关闭凭证中的 `reward` 帧和稍后同深度的 `primary` 帧。复核 `control=今日已领取`、`today_claimed=true`、`five_items_checked=true`。若进页时原本已领且无预约，只能用 `observe` 记录已完成。任何未决提交都须保留，不能补点。
+
 ## 回响计划和休息室订单
 
 在已确认的 1920×1080 专用 guest 主页上，`gf2-activity-text` 配合 `--anchor 1075 981 1162 1031` 和 `--xy 1119 1001` 仅进入活动列表。委托沿用 `enter-commission`。休息室左上返回箭头可用 `gf2-rest-back`、`--anchor 30 28 110 102` 与 `--xy 70 65`。先确认当前整帧和确切文字位置，消耗和领取不使用这些导航探针。
@@ -81,14 +90,18 @@
 
 ## 少前 2：仅当次授权的零体力活动
 
-这是监督证据机制，不是活动发现器或通关机器人。先在游戏里确认真实可进入的单关，禁止为了填字段捏造关卡、费用、周期或票数。主线和旧热寂悖论入口独立处理；定时物资日常仅使用下方明确的当期关卡范围。已核验的「直播重连世界海 → 物资模式 → KF-1-5 打榜任务V」有单独有限批次适配，活动挑战未开放和剧情模式不能冒充该关。完成或未核实均不会自动转下一关。
+先在游戏里确认可进入的单关、费用、周期和票数。主线和旧活动凭据独立处理。物资日常仅使用当期已核实关卡，不能替代剧情或独立挑战。完成或未核实均不会自动转下一关。
 
 1. 写独立的本地范围 JSON：`mode` 取 `event-stage` / `permanent-challenge`，`activity`、`stage`、`difficulty`、`cycle` 填当前画面精确名称或周期标识，`attempt` 从 1 顺序，`quota_type` 为 `first-clear`、`free-attempt`，另外授权用现有单张票才选 `existing-ticket`。同周期同关范围不要改名来重试；不同额度类型共用同一尝试标识，日常重置也不会解除已提交记录。
 2. `python scripts/mumu_daily.py activity-key --game gf2 --review <scope.json>` 返回该尝试的 `item`。按正常 MuMu 核验格式填写 reserve，`facts.activity_scope` 放该范围对象；`facts.window_start`、`window_end` 为带时区已核实开放前后界限，需 `stamina_cost=0`、`stamina`、`quota_remaining`、`purchase_or_refill_prompt=false`、`explicitly_selected_current_attempt=true`。首通标为 `first_clear_pending=true`，额度 1；其他免费路径 `ticket_per_attempt=0`；票路径再填 `ticket`、`ticket_per_attempt=1`、`use_existing_ticket_authorized=true`。相应 attestations：`exact_activity_and_stage_authorized actual_game_cost_reviewed one_attempt_only no_auto_repeat no_refill no_purchase current_exact_item_eligible`。
 3. `screens.primary` 是精确选择好、已核实一次点击提交的当前画面，也是 `probe_proof` 对应的全帧（无论宿主机锁屏与否）；另给当前 `screens.quota`。普通单关使用与该键匹配的受监督 `mumu_guest.py tap --item`，当期物资日常使用 `source-material-sweep`，且只接受预约使用的全帧、当前周期，以及事前核到确认按钮内的原图整数坐标 `facts.entry_tap_xy=[x,y]`。禁止换帧重放；如果选关还需要其他步骤，先在无消耗导航里走到就绪状态。
 4. Verify 必须同范围、同费用、同窗口与同 guest，提供更新的全帧和独立额度证据；普通单关 `result=clear`（下述自律单独使用 `sweep-complete`）、`no_stamina_use_verified=true`、体力不减少（允许自然恢复），普通单关额度恰降 1，物资批次恰降所选次数，首通标记变 false，并明确核对 `same_activity_and_stage_result clear_and_reward_verified debit_and_quota_reviewed`。不明应 mark-unknown，不能跳过旧提交去下一次同关；下一次必须衔接旧核验余额并重新预约。结果不是客户端截图自动识别，到账判断由监督者负责。
 
-### 直播重连世界海：确认现有券及终止时间
+### 天命终轨上篇物资自律
+
+先看 `mumu_daily.py status --game gf2` 的 `review_before_input` 和 `opt_in_activity_scope.reviewed_material_batch`。仅在无未决且存在当期范围时核实 LF-1-5 后勤调度 V 三星、枷锁券库存及当场报价。用当日范围生成活动键，`ticket=枷锁券`，单次 1 张，最多 6 张。普通体力消耗必须为 0。验收时用 `result=sweep-complete`、`reward_name=真理法槌`，按每次 1000 核对总量、余券及体力。点击前失败的唯一恢复条件见[专项恢复](RECOVERY.md#少前-2-天命终轨物资自律)。
+
+### 直播重连世界海历史凭据
 
 每日范围增加 `game_day`（北京时间 04:00 切日，必须等于本次游戏日）；以下固定字段与历史凭证兼容：`{"mode":"event-material-sweep","activity":"直播重连世界海","stage":"KF-1-5 打榜任务V","difficulty":"物资模式","cycle":"2026-12-15T08:59:00+08:00","attempt":1,"quota_type":"existing-ticket"}`。关卡战斗于北京时间 2026-12-15 08:59 截止，兑换另至 12-21 04:59，兑换期不是刷关期（战斗期见[官方主题活动预告](https://www.taptap.cn/moment/873954188269193197?group_id=232066)）。选择已三星且具备自律的单关。另填 `ticket=真爱勋章`、`ticket_capacity=6`、`all_three_stage_objectives=true`、`exact_batch_authorized=true`、`selected_runs`（按当日实有券和页面上限，1–6；旧的不带游戏日的一次性范围仍最多 3 次）、`confirmation_title=自律准备`、`confirmation_control=确认`、`confirmation_enabled=true`，在最终确认面板预约，一次提交整批。核验填 `result=sweep-complete`，附 `reward` 帧和 `reward_name=粉丝点赞`、`reward_quantity`（每次 ×1000）。奖励弹窗不显示关卡或次数，须与预约时同关选定次数、所附结算画面及同活动票券扣量共同验收；额度必须恰减选定次数、体力不扣；禁止补券、改关、拆单重试或自动选择其他活动。普通单关仍只允许一次。
 

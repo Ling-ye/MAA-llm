@@ -49,6 +49,9 @@ def mumu_review(root, game, now):
         from mumu_daily import GF2_DAILY_REQUIRED, GF2_WEEKLY_CHECKS
         required = ("targeted-study", "rest-room-order", *GF2_DAILY_REQUIRED, *GF2_WEEKLY_CHECKS)
         result["unreviewed"] = [key for key in required if key not in result["do_not_repeat"]]
+        result["optional_claims_to_review"] = [
+            key for key in state.get("supervised_review", {}).get("optional_claims", [])
+            if key not in result["do_not_repeat"] and not result["check_before_input"]]
         result["review_order"] = ["tea", "cooking", "targeted-study", "rest-room-order",
                                   "activity-review", "autonomous", "breakthrough-sweep", "daily-rewards"]
         batch = state["opt_in_activity_scope"].get("reviewed_material_batch")

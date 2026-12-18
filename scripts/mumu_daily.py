@@ -7,7 +7,7 @@ import unicodedata
 from pathlib import Path
 
 from gf2_material_review import resolved as material_reviewed
-from gf2_calendar import FREE_EVENTS, review_plan
+from gf2_calendar import FREE_EVENTS, RELIC_SUPPLY, relic_open, review_plan
 from gf2_zero_stamina import (
     DESTINY_SCOPE, DESTINY_START, destiny_scope,
     HERO_BRANCH_SCOPE, HERO_SCOPE, MATERIAL_SCOPE, daily_material_scope, MODES, QUOTAS, RESULT, SCOPE, activity_review, key_format, scope_key,
@@ -86,6 +86,7 @@ ITEMS = {
         "commission-rest-rewards": ("water_and_cooking_daily_rewards_only", "both_rest_rewards_accounted"),
         "rest-room-order": ("rest_room_one_of_one single_free_reward", "rest_room_reward_claimed"),
         "squad-duty-order": ("daily_duty_one_of_one single_free_reward", "daily_duty_reward_claimed"),
+        RELIC_SUPPLY: ("current_free_reward single_reward", "today_claimed five_items_checked"),
         **{event: ("current_free_reward single_reward", "reward_observed") for event in FREE_EVENTS},
         "echo-plan-signin": ("echo_plan_visible selected_current_day free_reward_only", "same_slot_claimed"),
         "prewar-signin": ("active_prewar_supply selected_current_day", "current_signin_claimed"),
@@ -156,8 +157,8 @@ def game_day(now):
 def period(item, now):
     if key_format(item):
         return "activities"
-    # Keep targeted study and drink evidence in the same 05:00 CN cycle.
-    if item in ("tea", "targeted-study"):
+    # These daily rewards and actions reset at 05:00 CN, after the general ledger day.
+    if item in ("tea", "targeted-study", RELIC_SUPPLY):
         return (now.astimezone(TZ) - dt.timedelta(hours=5)).date().isoformat()
     day = game_day(now)
     if item not in WEEKLY:
@@ -187,7 +188,9 @@ def checklist(game):
                 if item == "targeted-study" else {}),
              **({"reset_cn": "05:00", "before_roles": ["primary", "confirm"],
                  "after_roles": ["primary", "drink_effect"]} if item == "tea" else {}),
-             **({"before_roles": ["primary", "recipe"], "after_roles": ["primary", "meal_effect"],
+            **({"reset_cn": "05:00", "optional_explicit_scope": True, "after_roles": ["primary","reward"]}
+               if item == RELIC_SUPPLY else {}),
+            **({"before_roles": ["primary", "recipe"], "after_roles": ["primary", "meal_effect"],
                  "ineligible_roles": ["primary", "regular"]} if item == "cooking" else {})}
             for item, (before, after) in ITEMS[game].items()]
 
@@ -214,7 +217,7 @@ def route(game, now=None):
             "native_fallback": False, "game_action_performed": False,
             "automatic_game_input": False,
             **({"rerun": rerun_plan(now)} if game == "arknights" else {}),
-            "checklist": [row for row in checklist(game) if not (
+            "checklist": [row for row in checklist(game) if (row["id"] != RELIC_SUPPLY or relic_open(now)) and not (
                 game == "gf2" and row["id"] == "event-material" and
                 now >= HEATDEATH_END)],
             **({"supervised_review": review_plan(now),
@@ -475,6 +478,8 @@ def frame(root, review, game, item, now, bound, *, close_result=False):
         doc = proof(root,ref,game,bound,now)
         need("navigation_anchor" not in doc, "use a full-frame proof for daily evidence, not a navigation anchor")
         primary, guest_frame = by_role["primary"], doc["frame"]
+        if item == RELIC_SUPPLY:
+            need(guest_frame["raw_size"] == [1920,1080], "Unsupported Suomi layout")
         need(primary["path"] == guest_frame["path"] and primary["sha256"] == guest_frame["sha256"] and
              stamp(primary["captured_at"]) == stamp(doc["captured_at"]),
              "review must cover the exact current ADB guest frame")
@@ -519,6 +524,22 @@ def reviewed_production(root, obs):
 def specific_review(item, stage, data, record):
     f = data["facts"]
     before = record["before"]["facts"] if record and stage == "verify" else None
+    if item == RELIC_SUPPLY:
+        now = stamp(data["at"])
+        need(relic_open(now) and now.astimezone(TZ).hour != 4 and data.get("guest_proof")
+             and all(period(item, stamp(s["captured_at"])) == period(item, now) for s in data["screens"].values())
+             and f.get("event") == "危区探遗" and f.get("page") == "索米的关怀"
+             and f.get("objective") == "每日补给" and integer(f.get("depth"), 1) and f["depth"] <= 3
+             and integer(f.get("price")) and f["price"] == 0 and "confirm_xy" not in f,
+             "Review the current free Suomi supply at depth 1 to 3")
+        if stage == "reserve":
+            need(f.get("control") == "领取", "Need the available Suomi claim")
+        else:
+            need(f.get("control") == "今日已领取", "Review the claimed Suomi page")
+            if before:
+                need(f["depth"] == before["depth"] and "reward" in data["screens"]
+                     and stamp(data["screens"]["reward"]["captured_at"]) < stamp(data["screens"]["primary"]["captured_at"]),
+                     "Review Suomi reward then the same depth with five checked items")
     if (slot := slot_number(item)) is not None:
         recruit_refill_review(slot, stage, data, record)
     if item == "targeted-study":
@@ -881,6 +902,14 @@ def mutate(root, game, item, action, review, reason, now, *, authorize=require_e
                 need(facts.get("slot") == start["facts"]["slot"] and "reward" in obs["screens"],
                      "Review prewar reward and same slot claimed")
             specific_review(item, action, obs, previous)
+            if item == RELIC_SUPPLY:
+                from mumu_guest import load
+                key = load(contained(root, start["guest_proof"]["path"]))["integrity_sha256"]
+                dismissal = load(contained(root, f"state/guest-steps/{key}-dismiss.json"))
+                need(dismissal == seal(dismissal) and dismissal["item"] == item
+                     and dismissal["original_probe"] == key
+                     and dismissal["reward"]["frame"]["sha256"] == obs["screens"]["reward"]["sha256"],
+                     "Suomi loot must match the original dismissal evidence")
             data = {**previous, "status": "verified", "after": obs}
             if "study_settlement" in obs:
                 data["history"] = [previous]
