@@ -45,3 +45,63 @@ def refresh_confirmation(root, prior, obs, now):
     same_confirmation(contained(root, first["path"]).read_bytes(),
                       contained(root, latest["path"]).read_bytes(), new["confirm_xy"], reviewing_balance=True)
     obs["screens"] = {**old["screens"], "primary":latest}
+
+
+def review_settlement(root, prior, review, bound, now):
+    """Audit a historical upgrade during a submitted study. Never supplies a live input proof."""
+    from mumu_guest import load, proof
+    from mumu_daily import PACKAGES, VERSIONS, evidence, period, specific_review
+    from supervised_evidence import integer, seal, sha
+
+    item = "targeted-study"
+    need(prior and prior["status"] == "reserved" and review["reservation"] == prior["integrity_sha256"],
+         "Need the original pending study reservation")
+    before = prior["before"]
+    need(before["binding"] == bound and before["package"] == PACKAGES["gf2"]
+         and before["maa_version"] == VERSIONS["gf2"] and before.get("guest_identity")
+         and review["reviewed_same_stage_rewards_and_orders"] is True,
+         "Review the same guest, order, stage and rewards")
+    specific_review(item, "reserve", before, None)
+    original = proof(root, before["guest_proof"]["path"], "gf2", bound, stamp(before["at"]))
+    need(original["identity"] == before["guest_identity"] and "navigation_anchor" not in original
+         and original["frame"]["sha256"] == before["screens"]["primary"]["sha256"],
+         "Mismatched study confirmation")
+    key = original["integrity_sha256"]
+    latch = contained(root, f"state/guest-steps/{key}.json")
+    tap = load(latch)
+    need(tap == seal(tap) and tap["status"] == "reserved_no_replay" and tap["action"] == "tap"
+         and tap["probe_sha256"] == key and tap["game"] == "gf2" and tap["item"] == item,
+         "No matching study submission")
+    submitted = stamp(tap["submitted_at"])
+    need(stamp(before["at"]) <= submitted and period(item, submitted) == period(item, now),
+         "Incorrect study submission time")
+    proof(root, before["guest_proof"]["path"], "gf2", bound, submitted)
+    refs = review["probes"]
+    roles = ("level_up", "reward", "balance", "primary")
+    need(set(refs) == set(roles), "Need upgrade, loot, balance and 2/2 order probes")
+    screens, sources = {}, {"tap": {"path": latch.relative_to(root).as_posix(), "sha256": sha(latch.read_bytes())}}
+    last = submitted
+    for role in roles:
+        path = contained(root, refs[role])
+        need(path.is_relative_to(contained(root, "evidence/guest")) and path.suffix == ".json"
+             and path.stat().st_size <= 65536, "Invalid archived probe")
+        captured = stamp(load(path)["captured_at"])
+        need(last < captured <= now and (captured - submitted).total_seconds() <= 300,
+             "Review consecutive study probes within five minutes of the original tap")
+        doc = proof(root, path, "gf2", bound, captured)
+        need(doc["identity"] == original["identity"] and "navigation_anchor" not in doc
+             and stamp(doc["captured_at"]) == captured and doc["frame"]["raw_size"] == original["frame"]["raw_size"],
+             "Changed study guest or screen")
+        sources[role] = {"path": path.relative_to(root).as_posix(), "sha256": sha(path.read_bytes())}
+        screens[role] = {**doc["frame"], "captured_at": captured.isoformat()}
+        last = captured
+    need(len({s["sha256"] for s in screens.values()}) == len(roles), "Repeated settlement frame")
+    facts = review["facts"]
+    need(integer(facts["commander_level"], 2) and facts["commander_level"] == facts["reward_level"]
+         and integer(facts["reward_level"]) and integer(facts["level_up_stamina"])
+         and facts["level_up_stamina"] == 30 and facts["level_up_visually_confirmed"] is True,
+         "Review a single +30 commander upgrade and matching reward level")
+    return {"at": last.isoformat(), "reviewed_at": now.isoformat(), "binding": bound,
+            "package": before["package"], "maa_version": before["maa_version"], "desktop_state": "unknown",
+            "day": before["day"], "guest_identity": original["identity"], "facts": facts,
+            "study_settlement": sources, "screens": {k: evidence(root, v, last) for k,v in screens.items()}}

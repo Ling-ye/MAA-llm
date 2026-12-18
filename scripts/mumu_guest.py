@@ -67,15 +67,17 @@ def occupied_tiles_digest(core, width, height, step=3):
     return hashlib.sha256(bytes(n >= 2 for n in tiles)).hexdigest()
 
 
-def check_rest_order(original, live, xy):
+def check_rest_order(original, live, xy, *, duty=False):
     import io
     from PIL import Image
     with Image.open(io.BytesIO(original)) as a, Image.open(io.BytesIO(live)) as b:
-        need(a.size == b.size == (1920, 1080) and list(xy) == [1710, 468],
-             "Unexpected rest-room order layout")
-        for box in ((595,408,1060,525), (1600,434,1822,498), (793,54,1000,91), (594,159,837,207)):
+        offset = 248 if duty else 0
+        need(a.size == b.size == (1920, 1080) and list(xy) == [1710, 468+offset],
+             "Unexpected daily order layout")
+        for box in ((595,408+offset,1060,525+offset), (1600,434+offset,1822,498+offset),
+                    (793,54,1000,91), (594,159,837,207)):
             need(a.crop(box).tobytes() == b.crop(box).tobytes(), "Daily order changed")
-        colors = b.convert("RGB").crop((1610,445,1810,491)).getcolors(10000)
+        colors = b.convert("RGB").crop((1610,445+offset,1810,491+offset)).getcolors(10000)
         need(sum(n for n,(r,g,blue) in colors if r>110 and r>1.5*max(g,blue)) > 5000
              and sum(n for n,color in colors if min(color)>210) > 65, "No red claim button")
 
@@ -528,6 +530,54 @@ def acknowledge(root, guest, receipt, reason, reviewed, authorize):
         return {"status":"acknowledged_no_replay","game_action_performed":False}
 
 
+def check_first_daily_supply(original, reviewed, live):
+    """The only mutable region is the first row's countdown, above the claim button."""
+    import io
+    from PIL import Image, ImageChops
+    def pixels(raw):
+        with Image.open(io.BytesIO(raw)) as frame:
+            need(frame.size == (1920, 1080), "Unknown supply layout")
+            image = frame.convert("RGB")
+        r,g,b = image.getpixel((1610,370))
+        need(r > 115 and r > 1.6 * max(g,b) and image.crop((1640,358,1735,403)).convert("L").getextrema()[1] > 210,
+             "Missing individual supply claim")
+        image.paste((0,0,0), (1648,315,1760,345))
+        return image
+    first = pixels(original)
+    for frame in (reviewed, live):
+        need(ImageChops.difference(first, pixels(frame)).getbbox() is None,
+             "Supply page changed outside the countdown")
+
+
+def check_duty_deployment(original, reviewed, live):
+    """Compare the reviewed deployment, allowing only the map and units to animate."""
+    import io
+    from PIL import Image, ImageChops, ImageStat
+    images = []
+    for raw in (original, reviewed, live):
+        with Image.open(io.BytesIO(raw)) as frame:
+            need(frame.size == (1920, 1080), "Unknown duty deployment layout")
+            images.append(frame.convert("RGB"))
+    # Objective, deployment count and power, own roster tab, portraits, start caption.
+    boxes = ((105, 154, 223, 190), (675, 42, 1245, 79), (1375, 29, 1787, 86),
+             (1378, 286, 1880, 680), (886, 940, 1033, 978))
+    for im in images:
+        r, g, b = im.getpixel((804, 944))
+        need(r > 200 and g > 130 and b < 130, "Missing duty start button")
+        for box in boxes:
+            dark, light = im.crop(box).convert("L").getextrema()
+            need(light-dark > 85, "Obscured deployment")
+    for other in images[1:]:
+        diff = ImageChops.difference(images[0], other)
+        need(max(ImageStat.Stat(diff).mean) < 5, "Different deployment page")
+        for box in boxes:
+            area = diff.crop(box)
+            need(max(ImageStat.Stat(area).mean) < 1.5
+                 and all(sum(channel[40:]) <= area.width*area.height*0.001
+                         for channel in (c.histogram() for c in area.split())),
+                 "Deployment team, power, objective or start changed")
+
+
 def gesture(root, guest, action, receipt, xy, *, reviewed, navigation, item, authorize=require_execution):
     need(guest.game == "gf2" and reviewed, "only explicitly reviewed GF2 guest gestures are enabled")
     need(bool(navigation) != bool(item), "choose non-spending navigation or a reserved daily item")
@@ -559,12 +609,59 @@ def gesture(root, guest, action, receipt, xy, *, reviewed, navigation, item, aut
             if before.get("guest_identity"):
                 need(before["guest_identity"] == expected["identity"],
                      "guest identity changed since item reservation")
+            from gf2_calendar import FREE_EVENTS, check_event_reward
+            if item in FREE_EVENTS:
+                check_event_reward(item,before["facts"],utcnow())
+                event_probe = proof(root, before["guest_proof"]["path"], "gf2", guest.cfg, stamp(before["at"]))
+                need(action == "tap" and list(xy) == before["facts"]["confirm_xy"]
+                     and event_probe["identity"] == expected["identity"]
+                     and stamp(event_probe["captured_at"]) <= stamp(expected["captured_at"])
+                     and 0 <= (utcnow() - stamp(before["at"])).total_seconds() < 600
+                     and not event_probe.get("navigation_anchor")
+                     and not expected.get("navigation_anchor"), "Only the original event reservation")
+            if item == "squad-duty-order":
+                from mumu_daily import game_day
+                duty_order = proof(root, before["guest_proof"]["path"], "gf2", guest.cfg, stamp(before["at"]))
+                need(action == "tap" and not expected.get("navigation_anchor") and not duty_order.get("navigation_anchor")
+                     and duty_order["identity"] == expected["identity"] and before["day"] == game_day(utcnow())
+                     and stamp(expected["captured_at"]) >= stamp(duty_order["captured_at"])
+                     and before["facts"]["confirm_xy"] == list(xy) == [1710,716],
+                     "Review the same completed squad duty order")
             if item in ("echo-plan-signin", "rest-room-order"):
                 from mumu_daily import game_day
                 need(action == "tap" and list(xy) == before["facts"].get("confirm_xy")
                      and before["day"] == game_day(utcnow()) and not expected.get("navigation_anchor")
                      and before["guest_proof"]["sha256"] == sha(contained(root,receipt).read_bytes()),
                      "Only the original full-frame reward reservation may be used")
+            if item == "squad-daily-supply":
+                from mumu_daily import game_day
+                facts = before["facts"]
+                need(action == "tap" and list(xy) == facts.get("confirm_xy") == [1682,380]
+                     and facts.get("product") == "每日补给·五" and facts.get("source") == "每日刷新"
+                     and facts.get("location") == ["班组","补给","分配中"] and facts.get("claim_all") is False
+                     and facts.get("selected_claim_available") is True and before["day"] == game_day(utcnow())
+                     and not expected.get("navigation_anchor"), "Review the first daily supply only")
+                supply = proof(root, before["guest_proof"]["path"], "gf2", guest.cfg, stamp(before["at"]))
+                need(supply["identity"] == expected["identity"] and "navigation_anchor" not in supply
+                     and supply["frame"]["sha256"] == before["screens"]["primary"]["sha256"]
+                     and 0 <= (utcnow()-stamp(before["at"])).total_seconds() < 900
+                     and stamp(expected["captured_at"]) >= stamp(supply["captured_at"]),
+                     "Review the original supply reservation on this guest")
+            if item == "squad-duty":
+                from mumu_daily import game_day
+                facts = before["facts"]
+                need(action == "tap" and list(xy) == [959,957] and not expected.get("navigation_anchor")
+                     and before["day"] == game_day(utcnow()) and "stage" in before["screens"]
+                     and facts.get("stage") == "每日要务III" and facts.get("deployed") == 5
+                     and facts.get("objective") == "全部歼灭" and facts.get("no_extra_spend") is True
+                     and facts.get("current_duty_and_existing_team") is True,
+                     "Review the existing five-person squad on the free duty III deployment")
+                deployment = proof(root, before["guest_proof"]["path"], "gf2", guest.cfg, stamp(before["at"]))
+                need(deployment["identity"] == expected["identity"] and "navigation_anchor" not in deployment
+                     and deployment["frame"]["sha256"] == before["screens"]["primary"]["sha256"]
+                     and 0 <= (utcnow()-stamp(before["at"])).total_seconds() < 900
+                     and stamp(expected["captured_at"]) >= stamp(deployment["captured_at"]),
+                     "Review the original duty reservation on the same active guest")
             if item == "targeted-study":
                 from gf2_study_review import same_confirmation
                 need(action == "tap" and list(xy) == before["facts"]["confirm_xy"],
@@ -694,6 +791,21 @@ def gesture(root, guest, action, receipt, xy, *, reviewed, navigation, item, aut
             original = contained(root, expected["frame"]["path"]).read_bytes()
             need(sha(original) == expected["frame"]["sha256"], "Prewar proof changed")
             check_before_input(root, expected, original, image, xy)
+        elif item and item in FREE_EVENTS:
+            from gf2_calendar import check_event_frame
+            reserved_frame = contained(root, event_probe["frame"]["path"]).read_bytes()
+            check_event_frame(item, reserved_frame, contained(root, expected["frame"]["path"]).read_bytes(), xy)
+            check_event_frame(item, reserved_frame, image, xy)
+        elif item == "squad-duty-order":
+            reserved_frame = contained(root, duty_order["frame"]["path"]).read_bytes()
+            check_rest_order(reserved_frame, contained(root, expected["frame"]["path"]).read_bytes(), xy, duty=True)
+            check_rest_order(reserved_frame, image, xy, duty=True)
+        elif item == "squad-daily-supply":
+            check_first_daily_supply(contained(root, supply["frame"]["path"]).read_bytes(),
+                                     contained(root, expected["frame"]["path"]).read_bytes(), image)
+        elif item == "squad-duty":
+            check_duty_deployment(contained(root, deployment["frame"]["path"]).read_bytes(),
+                                  contained(root, expected["frame"]["path"]).read_bytes(), image)
         elif not reviewed_native:
             need(sha(image) == expected["frame"]["sha256"],
                  "guest state or frame changed; capture and review again")
@@ -718,6 +830,14 @@ def gesture(root, guest, action, receipt, xy, *, reviewed, navigation, item, aut
                          "navigation tap must target the verified visible control bounds")
         # A fresh reading of the same study must never mint another submission key.
         key_probe = original_study if item == "targeted-study" else expected
+        if item == "squad-duty":
+            key_probe = deployment
+        elif item == "squad-daily-supply":
+            key_probe = supply
+        elif item == "squad-duty-order":
+            key_probe = duty_order
+        elif item and item in FREE_EVENTS:
+            key_probe = event_probe
         used = contained(root,"state/guest-steps/"+key_probe["integrity_sha256"]+".json")
         used.parent.mkdir(parents=True,exist_ok=True)
         stop(root)

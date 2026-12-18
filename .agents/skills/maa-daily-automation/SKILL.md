@@ -18,8 +18,9 @@ description: 管理 MAA-llm 的三游戏日常编排、共享运行目录、证�
 
 ## 05:00 四款游戏定时批次
 
-按 [定时批次](../../../docs/SCHEDULED-DAILY.md) 从 `python scripts/scheduled_daily.py next`
-开始。返回 `ready` 时运行所选游戏。两款 MuMu 均已记录并汇报后，新批次默认并行监督云终末地和云蓝原。
+按 [定时入口与中断接续](../../../docs/SCHEDULED-DAILY.md#定时入口与中断接续) 先核对触发时间、实际目录和同步版本。
+各进程绑定同一私有配置及共享账本。运行 `python scripts/scheduled_daily.py audit` 和 `preflight`，先检查已交付、未决项与原窗口。
+仅由派发者调用 `python scripts/scheduled_daily.py next`。核对 `ledger_review`，以当期配置和画面为准，不沿用历史关卡。返回 `ready` 时运行所选游戏。两款 MuMu 均已记录并汇报后，新批次默认并行监督云终末地和云蓝原。
 `next` 或 `wait` 首次返回 `parallel_ready` 时，由同一监督者并发启动 `games` 内两条已授权阶段，分别使用各游戏的专用进程、窗口和回执；每款游戏内部逐阶段核对实机证据。
 只有一款就绪时先做该款。`parallel_in_progress` 表示该组已分派，接手时先查在跑进程和原回执，勿重复启动。
 蓝原探索暂停仅使用日常专用选项；遇到其他 STOP 按原范围停手。两边输入进程结束后各自核对退出、记录和汇报。

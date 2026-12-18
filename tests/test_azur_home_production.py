@@ -12,6 +12,16 @@ import azur_workflow
 from azur_cloud import ScreenTimeout
 
 
+class CropBagTests(unittest.TestCase):
+    def test_crop_bag_tolerates_only_ocr_jitter(self):
+        from azur.home_crops import same_crop_bag
+        at = (1395,975)
+        self.assertTrue(same_crop_bag(at,(1395,976.5)))
+        for changed in (None, (1398,975), (1395,972), (1300,880)):
+            self.assertFalse(same_crop_bag(at,changed))
+        self.assertFalse(same_crop_bag((50,50),(50,51)))
+
+
 class HomeProductionTests(unittest.TestCase):
     def setUp(self):
         self.mill=hp.policies()[hp.MILL]
@@ -265,6 +275,35 @@ class HomeProductionTests(unittest.TestCase):
             self.assertEqual(r["scopes"]["building"]["status"],"unverified")
             self.assertFalse(r["drained_confirmed"])
             self.assertFalse(hp.home_complete({"harvest":r}))
+
+    def test_commission_artwork_is_not_a_safe_field(self):
+        from azur import daily_tasks
+        with patch.object(daily_tasks, "world", return_value=True), patch.object(daily_tasks, "words") as words:
+            for title in ("委托", "入门训练", "奇波对决"):
+                words.return_value = [{"text": title}]
+                self.assertFalse(daily_tasks.daily_field(object()))
+            words.return_value = [{"text": "Esc"}]
+            self.assertTrue(daily_tasks.daily_field(object()))
+
+    def test_cookie_display_change_requires_all_three_deltas(self):
+        from azur.bobo_table import Table, receipt
+        from dataclasses import replace
+        before = Table(110, 235, {56: 2, 27: 1}, {55: (9, 1), 41: (3, 2)})
+        after = Table(220, 235, {55: 4, 27: 1}, {55: (7, 1), 41: (3, 2)})
+        self.assertEqual(receipt(before, after)["quantity"], 2)
+        for wrong in (replace(after, fullness=221), replace(after, servings={55: 4}),
+                      replace(after, bags={55: (7, 1)}), replace(after, bags={55: (8, 1), 41: (3, 2)})):
+            self.assertIsNone(receipt(before, wrong))
+
+    def test_queued_mill_protected_without_claiming_output(self):
+        from scheduled_review import cloud_review
+        from tempfile import TemporaryDirectory
+        rows = {hp.MILL: {"status": "queued", "recipe": "玉米粉", "quantity": 400, "produced": 0}}
+        with TemporaryDirectory() as tmp, patch("azur.state.read", return_value=rows):
+            report = cloud_review(Path(tmp), "azur", "2026-12-18")
+        self.assertIn(hp.MILL, report["do_not_repeat"])
+        self.assertEqual(report["production"][hp.MILL]["quantity"], 400)
+        self.assertFalse(report["home"]["mill"])
 
     def test_queue_does_not_complete_daily(self):
         rows={"harvest":{"scopes":{"building":{"status":"collected"},"ranch":{"status":"collected"}}},

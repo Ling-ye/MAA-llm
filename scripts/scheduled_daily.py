@@ -12,6 +12,7 @@ import sys
 import time
 
 from ark_rerun import rerun_plan
+from scheduled_review import AZUR_SUPPLIES, inspect_game, overview
 from game_report import HEADER, report, review_rows
 from project_paths import PROJECT, config_path, runtime_root
 from runner import atomic_json, exclusive_lock, game_day
@@ -34,20 +35,21 @@ MANUAL_CHECKLIST = {
         "信用领取和信用购物分别核对已领取状态、余额变化和新增售罄商品。已提交不重复购物。",
         "领奖放在好友、信用购物和作战之后。领取免费邮件及日周奖励，确认日常所有档位已领。若仍缺进度，先核对免费目标，不补体、不强化、不花源石。周常单独验收。"),
     "gf2": ("先核免费饮品和餐品。优先定向精研 2 次，每次 30 点。按每日订单只补缺次，见 2/2 再开自主循环。核对标准同调次数，禁自动补体。",
-            "定向精研先核自主训练保存的关卡和配件效果。默认跳转未解锁自律不等于原配置不可用。余额自然恢复且确认未提交时按 docs/GF2-AUTONOMOUS.md 的 refresh-study 复核。",
+            "定向精研先核自主训练保存的关卡和配件效果。默认跳转未解锁自律不等于原配置不可用。余额自然恢复且确认未提交时按 docs/GF2-AUTONOMOUS.md 的 refresh-study 复核。已提交后出现升级 +30，核实奖励、体力和订单 2/2 后用 reconcile-study 补验，不重刷。同一模拟器重登后按 --session-review 复核三张新图。",
             "用 echo-plan-signin 核实回响计划当日签到，用 rest-room-order 复查休息室订单，另查周周乐和派遣各周档，已有领取记录仅复核，不能用战前补给或循环结算替代。",
             "战前补给按 docs/MUMU-EVIDENCE.md 绑定 slot 和 confirm_xy，点击前拒绝按 recover-prewar 复核，提交不明不重试。邮件到账但未清空按 reconcile-mail 复核。",
             "确认循环结束并核对奖励后复读体力。够一场时用已授权的最高可自律突破关消耗余量，不补体，不重放已提交的批次。",
             "收尾记录每日目标完成数和总数。体力非零时记录下一场最低消耗和报价证据。活跃领满不能代替逐项核对。",
-            "检查免费箱、浇水单项、宿舍逸趣。按计划 supervised_review 逐页核对签到、当期任务、首通、专用券、活动兑换及日周月限购。旧活动 KF-1-5 已归档。",
+            "核对班组要务、要务订单和单条补给。调度室产出下箭头会直接收取。检查免费箱、浇水单项、宿舍逸趣。按计划 supervised_review 逐页核对签到、当期任务、首通、专用券、活动兑换及日周月限购。旧活动 KF-1-5 已归档。",
             "开循环前预留活动及订单缺额。先核对短效缓存密钥期限、体力空间和可用关卡。仅经授权使用临期密钥，不动永久密钥、晶条或付费资源。",),
     "endfield": ("登录后用 workflow.py step --game endfield --step regional-tickets --mode execute --home-evidence <当前帧> 核对四号谷地与武陵余额、上限和溢出。",
                  "先按地区留存尾款凭证。五仓在空箱页用 inspect-cargo 复核长按详情与释放后的空箱状态，再逐单走原监督账本，按预约、报价和白色快速转交分别验收，不重装已有报价。",
-                 "分别核对两区弹性卖出 AutoSell 和弹性买入 AutoStockpile 的价格、数量、余额差。谷地礼物逐种核折扣、库存、余额与到账，仅精确 -80% 可买，其他折扣只记录未购。",
+                 "分别核对两区弹性卖出 AutoSell 和弹性买入 AutoStockpile 的价格、数量、余额差。谷地礼物按本机已授权的折扣规则逐种核库存、余额与到账，记录未购数量。独立 -80% 入口仍只允许精确 -80%。",
                  "两区回收和两处环境监测单独验收。监测每处核三张卡。单项终止后继续检查独立项目，最后执行 regional-audit。"),
     "azur": ("开场调用 azur_workflow.py daily --stage weapon-dungeon。蓝原无窗口且预检通过时加 --start，锁屏或断开时仍须核验原会话和实时画面。严格 >200，只打当天武备获取目标，确认选中第五级后自动战斗，手动三倍仅领一次。单列奇波因子突变。",
              "每天执行 home-shop，从栗栗花小铺首行扫到末页，按现有家园币买尽所有可购种子；逐项报告包数、到账粒数、总价及未购原因。",
              "独立核对三处家园收获和两条产线。家园补给按 daily --stage home-shop --stage home-refill-seeds --stage home-feed-bobo 执行，仅添加背包里已有的波波饼，不制作。分别验收全货架、种子仓库和奇波餐桌。作坊另用 daily --stage home-workshop --finish-activity；报告灵角摆饰当日排产数量、缺口及日周活跃五档。",
+             "核对种植顺序、免费礼包和旅记。磨坊和工作室已排产的单据不能重复下单，单列入库。日活 80 且只差末档时按 docs/AZUR.md 复查免费奇波定位训练和参与任务，结束后用 --activity-only-recovery 核日周五档。禁止耗券、改队或重赛。",
              "大地图找奇波蛋：手动巡查，独立记录已查区域、未覆盖区域和确认拾取数。",
              "按该批次的授权收尾。只关窗用 close-idle --game azur --window-only；含落点与难度的日常用 return-morphole 并验收后关窗。"),
 }
@@ -321,6 +323,31 @@ def facts(root, record, game, day, timestamp, max_attempts):
         stable["checklist"] = record["checklist"]
         if status == "complete" and any(row[3] for row in items):
             stable["status"] = "partial"
+    if game in ("arknights", "gf2"):
+        review = inspect_game(root, game, timestamp)
+        gaps = []
+        if review.get("input_blocked") or review.get("check_before_input"):
+            gaps.append("存在未决或无法核验的原始回执")
+        if game == "arknights" and not review.get("input_blocked"):
+            from mumu_daily import load_record
+            required = {"friend-visit": "好友访问"}
+            plan = review["rerun"]
+            if plan["status"] == "review_required":
+                required["sanity-event-stage"] = plan["stage"]
+            for key, label in required.items():
+                if key in review["check_before_input"]:
+                    continue
+                row = load_record(root, game, key, timestamp) or {}
+                if key == "sanity-event-stage":
+                    before = row.get("before", {}).get("facts", {})
+                    if (row.get("status") != "verified" or before.get("stage") != plan["stage"]
+                            or before.get("scheduled_rerun") is not True):
+                        gaps.append(label + " 本轮代理未核实")
+                elif row.get("status") not in {"verified", "observed_already_done"}:
+                    gaps.append(label + "未核实")
+        if gaps and stable["status"] == "complete":
+            stable["status"] = "partial"
+            stable["progress"] = "、".join(gaps) + "。" + progress
     if game == "gf2":
         orders = record.get("daily_orders")
         gaps = []
@@ -377,22 +404,36 @@ def facts(root, record, game, day, timestamp, max_attempts):
             stable["status"] = "partial"
         stable["home_checklist"] = home_checklist(azul)
         stable["home_verified"] = home_verified(azul)
+        for key, title in AZUR_SUPPLIES.items():
+            outcome = azul.get(key, {}).get("status", "missing")
+            stable["home_verified"][key] = outcome == "verified" or (
+                key != "home-shop" and outcome == "nothing_available")
+            label = {"verified": "已核实", "nothing_available": "无可用项", "missing": "缺少回执",
+                     "pending": "提交待核实", "partial": "部分完成"}.get(outcome, "未核实")
+            stable["home_checklist"][key] = f"{title}：{label}"
+        if stable["status"] == "complete" and any(
+                entry.get("status") in {"pending", "unknown"} for entry in azul.values()):
+            stable["status"] = "partial"
+            stable["progress"] = "尚有未决日常操作，保留原回执。" + progress
         if stable["status"] == "complete" and (weapon["mutation_open"] or not (weapon["verified"] or weapon["skipped"])
                                                or not all(stable["home_verified"].values())):
             stable["status"] = "partial"
     if game == "endfield":
-        from endfield_cloud_regions import review as review_regions
-        regional = review_regions(root, day)
+        from endfield_cloud_audit import audit
+        audited = audit(root, day)
+        regional = audited["regional"]
+        stable["daily_checks"] = audited["checks"]
         stable["regional_checks"] = regional["checks"]
         stable["ticket_balances"] = {
             key: row["display"] for key,row in regional["tickets"].items()
             if row["status"] == "verified"}
-        if stable["status"] == "complete" and not regional["verified_complete"]:
+        if stable["status"] == "complete" and not audited["verified_complete"]:
             stable["status"] = "partial"
+            stable["progress"] = "云端日常或地区回执未通过完整验收。" + progress
     return stable
 
 
-def route_plan(game, hits, policy, day=None):
+def route_plan(game, hits, policy, day=None, now=None):
     result = {**policy["games"][ORDER.index(game)], "attempt_limit": policy["max_attempts"],
               "plan": PLAN[game], "close_route": CLOSE[game], "existing_client": hits}
     if game == "azur":
@@ -405,7 +446,7 @@ def route_plan(game, hits, policy, day=None):
     if game in MANUAL_CHECKLIST:
         result["manual_checklist"] = list(MANUAL_CHECKLIST[game])
     if game == "arknights":
-        result["rerun"] = rerun_plan()
+        result["rerun"] = rerun_plan(now)
         if result["rerun"]["status"] == "review_required":
             result["manual_checklist"].insert(0, "未许之地复刻仅普通 UR-6 交叉航线，聚酸酯组。先看作战截止和代理资格，核对 21 理智/次及当前上限。按 docs/MUMU-EVIDENCE.md 预约 sanity-event-stage，scheduled_rerun=true，原生代理至不足一次。遇异常或到期停刷，不换关、不补体。")
         else:
@@ -422,9 +463,9 @@ def route_plan(game, hits, policy, day=None):
         ])
     if game == "gf2":
         from gf2_calendar import review_plan
-        result["supervised_review"] = review_plan()
+        result["supervised_review"] = review_plan(now)
         from mumu_daily import route
-        batch = route("gf2")["opt_in_activity_scope"].get("reviewed_material_batch")
+        batch = route("gf2", now)["opt_in_activity_scope"].get("reviewed_material_batch")
         if batch:
             result["reviewed_material_batch"] = batch
             if batch["scope"]["stage"].startswith("LF-1-5 "):
@@ -443,6 +484,9 @@ def step(args, root, policy, *, observe=inventories, ready=route_ready, targets=
     if expected_day is not None and day != expected_day:
         return {"status": "game_day_changed", "game_day": expected_day}, 2
     state = root / "state" / "scheduled-daily" / (day + ".json")
+    if args.action == "audit":
+        data = read(state) if state.exists() else {"game_day": day, "results": {}}
+        return overview(root, data, ORDER, now), 0
     if args.action == "status":
         return (read(state) if state.exists() else {"game_day": day, "results": {}}), 0
     if (root / "STOP").exists():
@@ -519,7 +563,29 @@ def step(args, root, policy, *, observe=inventories, ready=route_ready, targets=
                 except OBSERVATION_ERRORS as exc:
                     waiting[game] = str(exc)
                     continue
-                plans.append(route_plan(game, hits, policy, day))
+                review = inspect_game(root, game, now)
+                if review.get("input_blocked"):
+                    waiting[game] = review["review_error"]
+                    continue
+                plan = route_plan(game, hits, policy, day, now)
+                plan["ledger_review"] = review
+                if game == "gf2":
+                    plan["session_check"] = "python scripts/gf2_locked.py session-guest"
+                if game == "gf2" and "material_review_only" not in review:
+                    plan.pop("reviewed_material_batch", None)
+                if game == "azur" and review["weapon_record_exists"]:
+                    plan.pop("opening_command", None)
+                    plan["manual_checklist"][0] = (
+                        "已有当日体力本记录，先审原始回执，不重发挑战或领奖。单列奇波因子突变。")
+                if review.get("check_before_input"):
+                    plan.pop("opening_command", None)
+                    plan["manual_checklist"].insert(0, "先核对原预约和实时画面，未决项不得重放。")
+                if game == "azur" and review["exploration_paused"]:
+                    if "opening_command" in plan and review["daily_only_pause"]:
+                        plan["opening_command"] += " --while-exploration-paused"
+                    plan["manual_checklist"] = [s for s in plan["manual_checklist"] if not s.startswith("大地图")]
+                    plan["manual_checklist"].insert(0, "保留探索暂停。只按日常专用选项执行，禁止巡查。")
+                plans.append(plan)
                 if not can_pair:
                     break
             if not plans:
@@ -550,6 +616,16 @@ def step(args, root, policy, *, observe=inventories, ready=route_ready, targets=
         if review.suffix.lower() != ".json" or not 0 < review.stat().st_size <= 64 * 1024:
             raise ValueError("Report review must be a local JSON file up to 64 KiB")
         evidence = facts(root, read(review), game, day, now, policy["max_attempts"])
+        if game == "gf2" and evidence["status"] == "complete":
+            from mumu_daily import gf2_daily_completion
+            try:
+                coverage = gf2_daily_completion(root, now)
+                missing = coverage["blocked_items"]
+            except OBSERVATION_ERRORS:
+                missing = ["无法核对专用实例和任务凭证"]
+            if missing:
+                evidence["status"] = "partial"
+                evidence["progress"] = "仍需核查 " + "、".join(missing) + "。" + evidence["progress"]
         evidence["exit_verified"] = True
         results[game] = {"reported": False, "evidence": evidence,
                          "report": report(policy["games"][ORDER.index(game)]["label"], evidence)}
@@ -562,7 +638,7 @@ def step(args, root, policy, *, observe=inventories, ready=route_ready, targets=
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=("preflight", "status", "next", "wait", "record", "reported", "close-idle"))
+    parser.add_argument("action", choices=("preflight", "audit", "status", "next", "wait", "record", "reported", "close-idle"))
     parser.add_argument("--game", choices=ORDER)
     parser.add_argument("--receipt", type=Path)
     parser.add_argument("--execute", action="store_true")

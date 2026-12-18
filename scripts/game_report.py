@@ -86,6 +86,18 @@ def report(label, evidence):
             locked = "、".join(k for k, v in track["tiers"].items() if v == "locked")
             rows.append((title, track_line(title, track), "可领档已核清" if checked else "",
                          locked if checked else "档位复核", ("未解锁" if locked else "") if checked else "记录不完整或需复核"))
+    if "daily_checks" in evidence:
+        labels = {"safe-maintenance": "维护收取", "currency-highest": "理智本", "visit-friends": "好友访问",
+                  "dijiang-cabins": "帝江号舱室", "credit-review": "信用商店复核",
+                  "claim-daily-rewards": "每日奖励", "recover-activity-rewards": "活跃奖励复查"}
+        for key, state in evidence["daily_checks"].items():
+            if state in {"verified", "verified_supervised"}:
+                continue
+            title = labels.get(key, "信用商店" if key.startswith("credit-") else None)
+            if title:
+                reason = {"recorded_limited": "已有受限回执", "missing": "缺少回执",
+                          "failed": "执行失败"}.get(state, "原记录未通过核验")
+                rows.append((title, key, "", "待核实", reason))
     if "regional_checks" in evidence:
         from endfield_cloud_regions import checklist_rows
         rows.extend(checklist_rows(evidence["regional_checks"], evidence["ticket_balances"]))

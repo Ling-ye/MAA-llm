@@ -1,0 +1,125 @@
+"""Read the same ledgers as the game adapters. Missing entries never authorize input."""
+from runner import game_day
+
+AZUR_SUPPLIES = {"home-shop": "栗栗花小铺", "home-refill-seeds": "种子仓库",
+                 "home-feed-bobo": "奇波餐桌", "free-gift": "免费礼包", "travelogue": "旅记"}
+
+
+def mumu_review(root, game, now):
+    from mumu_daily import reported_state
+    state = reported_state(root, game, now)
+    rows = state["items"]
+    native = root / "state"
+    day = game_day(now)
+    result = {
+        "check_before_input": [r["id"] for r in rows if
+            r["status"] in {"unknown", "reserved", "blocked_invalid_receipt"}
+            and r.get("resolution") != "reviewed_no_submission"],
+        "do_not_repeat": [r["id"] for r in rows if r["status"] != "unreviewed"],
+    }
+    if game == "arknights":
+        result["native_attempts_do_not_repeat"] = [
+            step for step in ("recruit", "infrast", "mall", "final-awards")
+            if (native / f"arknights-{day}.operations.{step}.attempt.json").exists()]
+        from mumu_daily import load_record
+        result["rerun"] = state["rerun"]
+        # Re-read sealed receipts independently of the first report, which may predate recovery.
+        verified = {}
+        for key in ("friend-visit", "sanity-event-stage", "daily-rewards"):
+            if not any(row["id"] == key and row["status"] == "verified" for row in rows):
+                continue
+            row = load_record(root, game, key, now)
+            facts = row["after"]["facts"]
+            if key == "sanity-event-stage":
+                if row["before"]["facts"].get("scheduled_rerun") is not True:
+                    continue
+                fields = ("stage", "completed_runs", "observed_sanity_spent", "sanity_after")
+            elif key == "friend-visit":
+                fields = ("visit_count", "credit_visible")
+            else:
+                fields = ("all_reward_tiers_claimed",)
+            verified[key] = {k: facts[k] for k in fields if k in facts}
+        result["verified_today"] = verified
+        result["review_order"] = ["public-recruit", "base", "reception", "friend-visit",
+                                  "credit-claim", "credit", "mail"]
+        if state["rerun"]["status"] == "review_required":
+            result["review_order"].append("sanity-event-stage")
+        result["review_order"].extend(["daily-rewards", "weekly-rewards"])
+    else:
+        from mumu_daily import GF2_DAILY_REQUIRED, GF2_WEEKLY_CHECKS
+        required = ("targeted-study", "rest-room-order", *GF2_DAILY_REQUIRED, *GF2_WEEKLY_CHECKS)
+        result["unreviewed"] = [key for key in required if key not in result["do_not_repeat"]]
+        result["review_order"] = ["tea", "cooking", "targeted-study", "rest-room-order",
+                                  "activity-review", "autonomous", "breakthrough-sweep", "daily-rewards"]
+        batch = state["opt_in_activity_scope"].get("reviewed_material_batch")
+        if batch:
+            result["material_review_only"] = batch["scope"]["stage"]
+    return result
+
+
+def cloud_review(root, game, day):
+    if game == "endfield":
+        from endfield_cloud_audit import audit
+        result = audit(root, day)
+        checks = result["checks"]
+        return {"verified_complete": result["verified_complete"],
+                "do_not_repeat": [k for k, v in checks.items() if v != "missing"],
+                "review": {k: v for k, v in checks.items() if v not in {"verified", "verified_supervised"}}}
+
+    from azur.activity_status import activity_checks
+    from azur.home_production import home_verified
+    from azur.state import read, stops, exploration_pause_id
+    from azur.weapons import checklist, STAGE, LEGACY, legacy_spent
+    rows = read(root / "state" / "azur" / f"daily-{day}.json", {})
+    pause = stops(root)[1]
+    tracks = activity_checks(rows)
+    daily = tracks["daily-activity"]
+    review_training = (daily["status"] == "checked"
+                       and daily["tiers"] == {"20": "claimed", "40": "claimed", "60": "claimed",
+                                              "80": "claimed", "100": "locked"}
+                       and not (root / "STOP").exists()
+                       and (not pause.exists() or bool(exploration_pause_id(pause)))
+                       and not any(r.get("status") in {"pending", "unknown"} or r.get("mutation_open")
+                                   for r in rows.values()))
+    return {"exploration_paused": pause.exists(),
+            "weapon_record_exists": STAGE in rows or legacy_spent(rows.get(LEGACY, {})),
+            "daily_only_pause": bool(exploration_pause_id(pause)),
+            "weapon": checklist(rows.get(STAGE, {}), day),
+            "check_before_input": [k for k, row in rows.items()
+                                   if row.get("status") in {"pending", "unknown"} or row.get("mutation_open")],
+            "do_not_repeat": [k for k, row in rows.items()
+                              if row.get("status") in {"verified", "collected", "pending", "unknown", "queued"}],
+            "review_free_training": review_training,
+            "home": home_verified(rows),
+            "production": {key: {k: row[k] for k in ("status", "quantity", "requested", "produced", "reason") if k in row}
+                           for key, row in rows.items() if key in {"home-mill", "home-workshop"}},
+            "supplies": {k: rows.get(k, {}).get("status", "missing")
+                         for k in AZUR_SUPPLIES},
+            "activity": {k: v["status"] for k, v in tracks.items()},
+            "activity_tiers": {k: v["tiers"] for k, v in tracks.items()}}
+
+
+def inspect_game(root, game, now):
+    try:
+        if game in ("arknights", "gf2"):
+            return mumu_review(root, game, now)
+        return cloud_review(root, game, game_day(now))
+    except (OSError, ValueError, RuntimeError, KeyError, TypeError, AttributeError, ImportError) as exc:
+        return {"review_error": str(exc), "input_blocked": True}
+
+
+def overview(root, data, order, now):
+    day = game_day(now)
+    results = data["results"]
+    if data["game_day"] != day or not set(results).issubset(order):
+        raise ValueError("Unexpected batch day or game")
+    games = {}
+    for game in order:
+        entry = results.get(game, {})
+        evidence = entry.get("evidence", {})
+        games[game] = {"outcome": evidence.get("status", "unrecorded"),
+                       "reported": entry.get("reported", False), **inspect_game(root, game, now)}
+    return {"status": "review_only", "game_day": day, "stop": (root / "STOP").exists(),
+            "selected": data.get("selected"), "cloud_pair": data.get("cloud_pair"),
+            "pending_reports": [g for g in results if not results[g]["reported"]],
+            "games": games, "instructions": "先查原进程、在途提交及当日画面。旧关卡不覆盖当前配置。缺记录不代表未执行。"}

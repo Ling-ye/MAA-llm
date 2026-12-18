@@ -17,6 +17,42 @@ class CycleTests(unittest.TestCase):
         allowed = {(tuple(roi), pattern) for roi, pattern in anchors}
         return cycle.classify(phase, lambda roi, expr: ["hit"] if (tuple(roi), expr) in allowed else [])
 
+    def test_restarted_process_requires_full_original_and_new_session_evidence(self):
+        from supervised_evidence import Blocked
+        now = dt.datetime(2030,1,8,10,tzinfo=dt.timezone.utc)
+        old = {"boot":"same", "pid":23, "serial":"local", "vm_index":1}
+        current = dict(old, pid=45)
+        prior = {"status":"verified", "after":{"guest_identity":old, "at":(now-dt.timedelta(hours=3)).isoformat()},
+                 "integrity_sha256":"original"}
+        review = dict(same_account_reviewed=True, order_progress="2/2", drink="红枣茶", meal="芝士烤土豆",
+                      current_effects_reviewed=True, study_disabled=True, probes={})
+        with TemporaryDirectory() as tmp, patch("mumu_daily.binding", return_value={}), \
+                patch("mumu_daily.load_record", return_value=prior), \
+                patch.object(cycle, "require_cycle_preparation") as preparation, \
+                patch.object(cycle, "require_targeted_study") as study, \
+                patch("mumu_guest.proof", side_effect=lambda root, path, *a: json.loads(path.read_text())):
+            root = Path(tmp).resolve()
+            folder = root / "evidence/guest"
+            folder.mkdir(parents=True)
+            for n,role in enumerate(("orders","effects","queue")):
+                path = folder / (role+".json")
+                path.write_text(json.dumps({"identity":current, "frame":{"sha256":role},
+                                            "captured_at":(now-dt.timedelta(seconds=40-n*10)).isoformat()}))
+                review["probes"][role] = str(path)
+            result = cycle.recheck_cycle_session(root, now, current, review)
+            self.assertEqual(result["original_study"], "original")
+            preparation.assert_called_once_with(root, now, old)
+            study.assert_called_once_with(root, now, old)
+            for bad in (dict(study_disabled=False), dict(order_progress="1/2"), dict(same_account_reviewed=False),
+                        dict(probes=dict(review["probes"],effects=review["probes"]["orders"]))):
+                with self.assertRaises(Blocked):
+                    cycle.recheck_cycle_session(root, now, current, dict(review, **bad))
+            for wrong in (old, dict(current, boot="changed"), dict(current,pid=46), dict(current,vm_index=0)):
+                with self.assertRaises(Blocked):
+                    cycle.recheck_cycle_session(root, now, wrong, review)
+            with self.assertRaises(Blocked):
+                cycle.recheck_cycle_session(root, now+dt.timedelta(minutes=6), current, review)
+
     def test_names_and_invalid_profile(self):
         self.assertEqual(cycle.profile(cycle.LEGACY)["name"], "非自主循环自动化")
         self.assertEqual(cycle.profile(cycle.AUTONOMOUS)["name"], "自主循环自动化")

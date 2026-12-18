@@ -6,6 +6,22 @@ It does not replace the per-game MAA adapters or send chat messages. Use the sam
 explicit existing `MAA_RUNTIME_ROOT` and reviewed local `MAA_CONFIG_DIR` throughout.
 The ordered route and maximum three attempts are in `config.example/scheduled-daily.json`.
 
+## 定时入口与中断接续
+
+调度服务的唤醒记录、同步脚本的版本和游戏回执要分开核对。先确认原任务的时区、启用状态、运行目录与最近一次触发，再用同步后的代码执行以下检查。脚本子进程设置的环境变量不会回传给父进程，每个新进程都应绑定同一配置和账本。不要从存放回执的目录运行历史脚本。
+
+1. 用 `python scripts/scheduled_daily.py audit` 只读检查当天四款。可在 STOP 下查看。它不锁定批次、不启动客户端，也不确认报告送达。
+2. 对照 `selected`、`pending_reports`、`cloud_pair` 和各款的原始回执。遇到 `review_error` 先查配置或原始文件。核实 `check_before_input` 中的提交。缺记录不能证明没点过。
+3. 使用 `preflight` 确认实际客户端。只有负责派发的监督者运行 `next`。每次交接及中断恢复都先验原窗口、原进程和当天画面，按 `ledger_review` 排除已做、在途及不可重复操作。
+4. 结束时再跑 `audit`。逐款对照已交付结果和最新原生记录。方舟用 `verified_today` 查看补做后的原回执，蓝原用 `production` 区分已排产与已产出，用 `activity_tiers` 逐档核对。仍有缺口时保留原报告，仅在获得授权并确认未提交后单项补办。
+
+| 游戏 | 检查重点 |
+| --- | --- |
+| 方舟 | 原生公招、基建、商城和收尾领奖按各自的尝试记录防重。以当前 `rerun` 及游戏作战页为准。单独核实好友，结算后检查奖励满档。 |
+| 少前 2 | `gf2_locked.py session-guest` 只读检查后台会话，`session` 仍要求真正锁屏。精研预约未核清时先查原结算和今日订单。收尾核对 `verify-gf2`、订单数和剩余体力。 |
+| 终末地 | 同时通过云端日常与地区验收。排队保留原窗口，按原货位和仓库逐笔防重。 |
+| 蓝原 | 仅精确匹配探索暂停标记时使用 `--while-exploration-paused`。保留 STOP，禁止巡查。已有体力本记录先复核，补查小铺、补种、补饼、免费礼包和旅记，家园结束后再核日周活跃。 |
+
 ## 后台日常与当日补查
 
 先运行 `python scripts/scheduled_daily.py preflight`。模拟锁屏时仍读取实际会话状态，使用 MuMu 客户端 ADB 或专用 CloudShell 的 PrintWindow 和 PostMessage。禁止切到前台键鼠、桌面截屏或旧版 PC 适配器。保留会话实际的 locked、disconnected、unlocked 状态。后台验证不能替代真实锁屏验收。

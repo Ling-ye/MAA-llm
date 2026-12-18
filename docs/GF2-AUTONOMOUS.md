@@ -19,6 +19,15 @@
 活动物资等不由循环结束状态替代。末尾对当前订单分别检查活跃档和可领的任务，
 按原 MuMu 回执门槛收尾。
 
+## 精研结算触发指挥官升级
+
+订单已到 2/2 时不用再刷。若提交后出现一次明确的指挥官升级、情报拼图 +30 和奖励，核算「战前体力 + 30 − 报价 = 结算体力」。仅凭差额不推断升级。
+
+1. 核对本周期的原始预约及点击记录。逐张复核同一进程、同一启动会话内的升级、奖励、同一关卡的结算余额和 2/2 订单。四张图应依次出现在点击后五分钟内。
+2. 复核文件用 `reservation` 绑定原预约的 `integrity_sha256`。`probes` 依次填写 `level_up`、`reward`、`balance`、`primary` 四份原始探针 JSON 的路径。确认同关、奖励、订单后设置 `reviewed_same_stage_rewards_and_orders=true`。
+3. `facts` 沿用精研验收的关卡、次数、结算体力、订单完成与未补体字段，增加 `commander_level`、`reward_level`、`level_up_stamina=30`、`level_up_visually_confirmed=true`。等级须来自两张独立画面。
+4. `python scripts/mumu_daily.py reconcile-study --game gf2 --item targeted-study --review <本机复核文件>` 只核对已有提交，保留原预约和真实复核时间。它不会发游戏输入。跨进程、过期或证据不足时保留现场。旧图不能用于新操作的授权。
+
 ## 定向精研先于消耗全部
 
 每日先看委托中的定向精研进度。0/2 用 60 点，1/2 只用 30 点。通过游戏内自律按原定选项一次提交缺额，保留长期配置。2/2 只观察，切勿再刷。预约或结果未决先核对原记录。报价改变、自然体力不足或补充提示出现时，不买体力，不先开消耗全部的循环，继续其他免费项。
@@ -29,6 +38,14 @@
 - `--mode execute --probe-proof <同一探针> --xy X Y` 只点预约的确认位置一次。结果不明不重试。
 - `--mode verify --review <文件>` 提供 2/2 订单主图、`reward` 与 `balance`，同一关名、次数、结算体力、未补体。核对实际扣量。原已完成的项目用 `--mode observe` 和 `already_done`。两种终态都要求 `order_progress="2/2"` 和 `targeted_order_complete=true`。
 - 核对自主循环设置时避免重复包含定向精研。通过 2/2 检查后，执行原队列。结算后按[余量检查](MUMU-DAILY.md#自主循环和体力收尾)处理。此步骤没有自动选关或调整队列的输入后端。
+
+## 同一模拟器内游戏进程重启
+
+先检查旧循环回执。正在运行时只监视原任务；已有提交不可重开。若只重启游戏且设备、启动标识、官服、账号和版本都未变，可补验已经生效的项目。旧记录必须保留当日茶、餐、精研 2/2 的独立证据。
+
+1. 在新的同一游戏进程中依次看每日订单精研 2/2、菜品档案里的红枣茶和芝士烤土豆加成、队列里未勾选的定向精研。保存三份不同的全帧探针。五分钟内复核。
+2. 本机 JSON 的 `probes.orders`、`probes.effects`、`probes.queue` 填原探针路径。按画面记录 `same_account_reviewed`、`current_effects_reviewed`、`study_disabled` 三个布尔值，以及 `order_progress`、`drink`、`meal`。缺图或进程又变更时不启动。
+3. 核对原队列、各项报价和体力。只有获授权且复核通过后，使用固定源码的内置 Python 运行 `scripts/gf2_cycle.py run --phase cycle --profile autonomous --session-review <本机复核文件> --reviewed-settings --execute`。不更改配置，不自动补体。结算后复查每日订单和活动页新解锁的奖励。
 
 ## 入口与验收
 

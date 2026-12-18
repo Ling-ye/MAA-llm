@@ -181,6 +181,51 @@ class BackgroundRecoveryTests(TestCase):
             with self.assertRaises(ValueError):
                 nav.restrict_monitor_cards([name])
 
+    def test_depot_waterfall_only_resume_verified_preteleport_pair(self):
+        import endfield_cloud_navigation as nav
+        scope = []
+        def event(name, suffix="Succeeded", parent=1, reason=None):
+            kind = "Node.Action." + suffix if suffix != "timeout" else "Node.PipelineNode.Failed"
+            scope.append(["", 44, kind, dict(name=name, parent_task_id=parent, task_id=10, reason=reason)])
+        def pair(name):
+            event(name,"Starting")
+            event(name)
+        a,b = nav.DEPOT_WATERFALL
+        for route in (a,b):
+            event(route+"Job","Starting")
+            for node in [route+"Execute","Accept"+route,"GoTo"+route+"Mission",route+"TrackOrGoTo","Track"+route]:
+                pair(node)
+            if route == a:
+                pair("GoTo"+a)
+                event("GoTo"+a+"NotAtStartPos","Starting")
+                pair("SceneEnterWorldWulingWulingCityFieldLogisticsDepotWest")
+                pair(nav.DEPOT_ANCHOR)
+                event(nav.DEPOT_ANCHOR,"timeout",10,"recognition_timeout")
+                event("GoTo"+a+"NotAtStartPos","Failed")
+                event("GoTo"+a,"timeout",1,"action_failed")
+            else:
+                pair(b+"InQuickTeleportMap")
+                pair(b+"QuickTeleportSelect")
+                event(b+"QuickTeleportSelect","timeout",1,"recognition_timeout")
+            event(route+"Job")
+        pair(a+"Failed")
+        pair(b+"Failed")
+        event("EnvironmentMonitoringFinish","Failed")
+        event("EnvironmentMonitoringLoop","timeout",0,"action_failed")
+        self.assertEqual(nav.check_tracked(scope,44,1), (a,b))
+        for extra in ("TakePhoto","EnvironmentMonitoringClaim","AnnularWaterfallQuickTeleport","WaterlampJob"):
+            with self.assertRaises(ValueError):
+                nav.check_tracked(scope+[["",44,"Node.Action.Starting",{"name":extra}]],44,1)
+        with self.assertRaises(ValueError):
+            nav.check_tracked(scope[1:],44,1)
+        with self.assertRaises(ValueError):
+            nav.tracked_patch([b,a])
+        rules = nav.tracked_patch([a,b])
+        for route in (a,b):
+            self.assertFalse(rules["Accept"+route]["enabled"])
+            self.assertEqual(rules[route+"Execute"]["next"],["GoTo"+route+"Mission"])
+        self.assertIn("DotMonitorDepot",nav.monitoring_patch()[nav.DEPOT_ANCHOR]["next"])
+
     def test_tracking_continuation_never_accepts_or_replays_photo(self):
         import endfield_cloud_navigation as nav
         scope = []

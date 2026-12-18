@@ -143,6 +143,12 @@ def crop_collect_target(frame):
     return (target[0],target[1]+91) if target else None
 
 
+def same_crop_bag(first, second):
+    return (first is not None and second is not None
+            and all(1260 <= x <= 1500 and 911 <= y <= 1031 for x,y in (first,second))
+            and abs(first[0]-second[0]) <= 2 and abs(first[1]-second[1]) <= 2)
+
+
 def crop_harvest(client,journal):
     key="home-crop-harvest"
     journal.require_resolved(key)
@@ -157,8 +163,11 @@ def crop_harvest(client,journal):
                             reason=None if empty else "No recognized crop collect button; not assumed empty")
         end_panel(client)
         return result
-    if crop_collect_target(client.frame())!=target:
+    # The animated bag caption shifts slightly even when its hit area is stationary.
+    current=crop_collect_target(client.frame())
+    if not same_crop_bag(target, current):
         raise RuntimeError("Crop bag changed before collection")
+    target=current
     def collect():
         client.click(target)
         observed=client.wait(lambda im:crop_reward_close(im),timeout=15,

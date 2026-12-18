@@ -668,6 +668,104 @@ class MuMuDailyTests(unittest.TestCase):
             require_targeted_study(self.root, next_day, guest)
         self.assertEqual(m.period(item, next_day-dt.timedelta(seconds=1)), m.period(item, self.now))
 
+    def test_study_level_up_reconcile_requires_same_tap_period_and_four_proofs(self):
+        from test_mumu_guest import png
+        item = "targeted-study"
+        package = m.PACKAGES["gf2"]
+        identity = dict(self.binding, game="gf2", package=package, pid=42,
+                        activity=package + "/.Main", focus=package + "/.Main",
+                        boot="00000000-0000-4000-8000-000000000123")
+
+        def probe(n, offset, pid=42):
+            folder = self.root / "evidence/guest"
+            folder.mkdir(exist_ok=True)
+            image = folder / f"{n}.png"
+            image.write_bytes(png(n))
+            at = (self.now + dt.timedelta(seconds=offset)).isoformat()
+            shot = dict(path=image.relative_to(self.root).as_posix(), sha256=m.sha(image.read_bytes()), raw_size=[320,180])
+            doc = m.seal(dict(schema=1, transport="mumu-adb", identity=dict(identity, pid=pid),
+                              captured_at=at, frame=shot))
+            p = image.with_suffix(".json")
+            m.save(p, doc)
+            return str(p), dict(shot, captured_at=at), doc["integrity_sha256"]
+
+        start, shot, key = probe(1, 0)
+        raw = self.review(item, order_progress="0/2", stage="定向·测试VII", runs=2,
+                          cost_per_run=30, quoted_total=60, stamina=72, refill_or_purchase=False, confirm_xy=[1,2])
+        raw.update(screens=dict(primary=shot, orders=self.frame(self.now), stage=self.frame(self.now)), probe_proof=start)
+        with patch("gf2_cycle.require_cycle_preparation"):
+            self.call(item, "reserve", raw)
+        before = m.load_record(self.root, "gf2", item, self.now)
+        refs = {role: probe(n, n*10)[0] for n, role in enumerate(("level_up","reward","balance","primary"), 2)}
+        facts = dict(stage="定向·测试VII", runs=2, stamina=42, order_progress="2/2", commander_level=52,
+                     reward_level=52, level_up_stamina=30, level_up_visually_confirmed=True,
+                     targeted_order_complete=True, refill_or_purchase=False)
+        review = dict(reservation=before["integrity_sha256"], reviewed_same_stage_rewards_and_orders=True,
+                      facts=facts, probes=refs)
+        latch = self.root / "state/guest-steps" / (key + ".json")
+        latch.parent.mkdir(exist_ok=True)
+        with self.assertRaises(OSError):
+            self.call(item, "reconcile-study", review, seconds=3600)
+        m.save(latch, dict(status="reserved_no_replay", action="tap", game="gf2", item=item,
+                           probe_sha256=key, submitted_at=(self.now+dt.timedelta(seconds=4)).isoformat()))
+        for bad in (dict(reservation="wrong"), dict(probes=dict(refs, reward=refs["balance"])),
+                    dict(probes=dict(refs, primary=probe(7, 400)[0])),
+                    dict(probes=dict(refs, reward=probe(8, 30, pid=43)[0])),
+                    dict(facts=dict(facts, level_up_stamina=31)), dict(facts=dict(facts, stamina=41)),
+                    dict(facts=dict(facts, order_progress="1/2")), dict(facts=dict(facts, reward_level=51))):
+            with self.subTest(keys=list(bad)), self.assertRaises(m.Blocked):
+                self.call(item, "reconcile-study", dict(review, **bad), seconds=3600)
+        self.assertEqual(m.load_record(self.root, "gf2", item, self.now), before)
+        with self.assertRaises(m.Blocked):
+            self.call(item, "reconcile-study", review, seconds=86400)
+        result = self.call(item, "reconcile-study", review, seconds=3600)
+        self.assertEqual(result["status"], "verified")
+        self.assertFalse(result["game_action_performed"])
+        saved = m.load_record(self.root, "gf2", item, self.now)
+        self.assertEqual(saved["history"], [before])
+        self.assertNotEqual(saved["after"]["at"], saved["after"]["reviewed_at"])
+        with self.assertRaises(m.Blocked):
+            self.call(item, "reconcile-study", review, seconds=3601)
+
+    def test_calendar_free_reward_requires_exact_event_slot_and_price(self):
+        from gf2_calendar import check_event_reward
+        now = dt.datetime(2026,12,18,1,tzinfo=dt.timezone.utc)
+        facts = dict(event="前线召集令", objective="每日签到", price=0, current_free_reward=True,
+                     points_before=100, gain=10, confirm_xy=[1130,290])
+        check_event_reward("frontline-login", facts, now)
+        for change in (dict(objective="情报拼图900"), dict(price=1), dict(price=False), dict(gain=20),
+                       dict(confirm_xy=[1130,470]), dict(current_free_reward=False)):
+            with self.assertRaises(m.Blocked):
+                check_event_reward("frontline-login", dict(facts,**change), now)
+        with self.assertRaises(m.Blocked):
+            check_event_reward("frontline-login", facts, now+dt.timedelta(days=50))
+        chest = dict(facts, objective="600档", points_before=600, unclaimed_chest=True, confirm_xy=[782,922])
+        check_event_reward("frontline-600", chest, now)
+        with self.assertRaises(m.Blocked):
+            check_event_reward("frontline-600", dict(chest,points_before=599), now)
+        sign = dict(facts, event="荣光议程", objective="专访许可", slot=3, confirm_xy=[1040,662])
+        check_event_reward("glory-signin", sign, now)
+        with self.assertRaises(m.Blocked):
+            check_event_reward("glory-signin", dict(sign,slot=4), now)
+
+    def test_calendar_rejects_forward_control_or_changed_points(self):
+        from gf2_calendar import check_event_frame
+        from PIL import Image, ImageDraw
+        import io
+        def screen(button, points):
+            image = Image.new("RGB",(1920,1080))
+            draw = ImageDraw.Draw(image)
+            draw.rectangle((1024,261,1236,320),fill=button)
+            draw.rectangle((51,911,92,953),fill=points)
+            raw = io.BytesIO()
+            image.save(raw, format="PNG")
+            return raw.getvalue()
+        start = screen("#a04444", "white")
+        check_event_frame("frontline-login",start, start, [1130,290])
+        for changed in (screen("gray","white"),screen("#a04444","black")):
+            with self.assertRaises(m.Blocked):
+                check_event_frame("frontline-login",start, changed, [1130,290])
+
     def test_targeted_study_only_missing_runs_and_exact_cost(self):
         item = "targeted-study"
         for n in (1, 2):

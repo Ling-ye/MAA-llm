@@ -124,6 +124,62 @@ def match_fill(recorded, full):
            "different materials or stock after fill")
 
 
+def confirmed_capped_quote(root, target, before, quote):
+    """A reopened, identical native quote can prove packing, never the gross inventory debit."""
+    from maa_source import PINS
+    from PIL import Image, ImageChops, ImageStat
+    from endfield_cloud_regions import DEPOT_SUBMIT, reserved_pack_button
+    review = quote.get("production_review") or {}
+    if (not isinstance(review, dict) or before["node"] != "TestArea" or before["region"] != "wuling"
+            or before["item_name"] != "灼铜装备原件" or before["item_volume"] != 500
+            or before["quantity"] != 24 or before["capacity"] != 12000
+            or before["stock_quantity"] != 90000 or quote["stock_quantity"] != 90000
+            or review.get("same_quote_reopened") is not True
+            or review.get("capped_inventory_reviewed") is not True
+            or review.get("packed_quantity_seen") != before["quantity"]):
+        return False
+    node = before["node"]
+    day_id = before["game_day"]
+    stem = root/"state"/f"endfield-cloud-depot-{day_id}-{node}-manual_pack_reserved.json"
+    if (stem.with_name(stem.name.replace("manual_pack_reserved", "manual_transfer_reserved")).exists()
+            or not stem.is_file()):
+        return False
+    entry, config = DEPOT_SUBMIT["manual_pack_reserved"]
+    expected = reserved_pack_button(entry, config, before)
+    expected["DotReservedDepotStart"] = {"next": [entry], "timeout": 3000}
+    info = json.loads(stem.read_bytes())
+    run = e.contained(root/"runs",info["run"])
+    request = json.loads((run/"request.json").read_bytes())
+    if (info.get("status") != "awaiting_order_review" or info["node"] != node
+            or info["controller"] != "CloudWeb" or info["game_day"] != day_id
+            or info["commit"] != PINS["endfield"][2] or info["entry"] != "DotReservedDepotStart"
+            or info["override"] != expected
+            or not all(request.get(k)==info[k] for k in ("controller","game_day","node","commit","entry","override","reservation_sha256"))
+            or info["reservation_sha256"] != e.sha(target.read_bytes())
+            or review.get("native_sha256") != e.sha(stem.read_bytes())):
+        return False
+    for role, name in (("before","before.png"),("request","request.json"),("after","after.png")):
+        if e.sha((run/name).read_bytes()) != info[role+"_sha256"]:
+            return False
+    images = quote["supporting_evidence"]
+    stamps = [(run/"after.png").stat().st_mtime] + [e.stamp(images[k]["captured_at"]).timestamp()
+             for k in ("item_identity","quoted_node")] + [e.stamp(quote["evidence"]["captured_at"]).timestamp()]
+    if not all(a<b for a,b in zip(stamps,stamps[1:])):
+        return False
+    # Match the original selected cargo and all original bid rows, including the deposit.
+    for src, dst in (("before",before),("after",quote)):
+        with Image.open(run/(src+".png")) as first, Image.open(e.contained(root,dst["evidence"]["path"])) as last:
+            if first.size != last.size or first.size != (1280,720):
+                return False
+            diff = ImageChops.difference(first.convert("RGB"),last.convert("RGB"))
+            if max(ImageStat.Stat(diff).mean)>12:
+                return False
+            regions = [(40,125,143,250),(86,593,385,682)] if src=="before" else [(0,70,135,134),(1100,608,1210,630),(692,125,1252,361)]
+            if any(max(ImageStat.Stat(diff.crop(box)).mean)>2 for box in regions):
+                return False
+    return True
+
+
 def replenishing_stock(before, quote):
     """Supervised quote review for a producing warehouse, never for new packs."""
     proof = quote.get("production_review")
@@ -341,7 +397,8 @@ def record(root,node,action,review=None,base=None,game_exe=None,reason=None,mome
                 ready(frame);same_order(r["latest"],frame,True)
                 prior = r["latest"]
                 if prior["stock_quantity"] - prior["quantity"] != frame["stock_quantity"]:
-                    e.need(transport == "cloud" and replenishing_stock(prior, frame),
+                    capped = (transport == "cloud" and confirmed_capped_quote(root,target,prior,frame))
+                    e.need(transport == "cloud" and (capped or replenishing_stock(prior, frame)),
                            "stock delta does not match the reserved cargo")
                     from endfield_cargo_review import check_reservation
                     check_reservation(root, prior)
@@ -349,7 +406,7 @@ def record(root,node,action,review=None,base=None,game_exe=None,reason=None,mome
                         created = e.contained(root, image["path"]).stat().st_mtime
                         e.need(abs(e.stamp(image["captured_at"]).timestamp() - created) < 1,
                                "stock review timestamps must match original images")
-                    r["stock_review"] = {"method":"supervised_replenishment",
+                    r["stock_review"] = {"method":"native_quote_capped_stock" if capped else "supervised_replenishment",
                         "net_decrease":prior["stock_quantity"] - frame["stock_quantity"],
                         "selected":prior["quantity"], "exact_debit_observed":False}
                 r["status"]="quote_recorded"

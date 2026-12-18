@@ -68,6 +68,85 @@ class ScheduledDailyTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             checked(0, None, 14)
 
+    def test_audit_is_read_only_even_during_stop(self):
+        (self.root / "STOP").touch()
+        state = self.root / "state"
+        state.mkdir()
+        (state / f"arknights-{DAY}.operations.mall.attempt.json").touch()
+        audit = self.step("audit")[0]
+        self.assertTrue(audit["stop"])
+        self.assertEqual(tuple(audit["games"]), batch.ORDER)
+        self.assertEqual(audit["games"]["arknights"]["native_attempts_do_not_repeat"], ["mall"])
+        self.assertFalse((state / "scheduled-daily").exists())
+
+    def test_unresolved_study_suppresses_material_offer_and_completion(self):
+        import mumu_daily
+        def load(root, game, item, now):
+            return {"status": "reserved"} if item == "targeted-study" else None
+        orders = dict(completed=12, total=12, evidence="proof.json")
+        with patch.object(mumu_daily, "load_record", side_effect=load):
+            data = self.review("gf2", daily_orders=orders)
+            evidence = batch.facts(self.root, data, "gf2", DAY, NOW, 3)
+            self.assertEqual(evidence["status"], "partial")
+            self.assertIn("未决", evidence["progress"])
+            self.step("next")
+            self.review("arknights", status="partial")
+            self.step("record", "arknights", "report.json", True)
+            self.step("reported", "arknights", execute=True)
+            plan = self.step("preflight")[0]
+            self.assertEqual(plan["ledger_review"]["check_before_input"], ["targeted-study"])
+            self.assertNotIn("reviewed_material_batch", plan)
+
+    def test_ark_complete_needs_friend_and_current_rerun_not_old_stage(self):
+        data = self.review("arknights")
+        plan = {"status": "review_required", "stage": "UR-6"}
+        with patch("mumu_daily.rerun_plan", return_value=plan):
+            observed = batch.facts(self.root, data, "arknights", DAY, NOW, 3)
+            self.assertIn("好友", observed["progress"])
+            self.assertIn("UR-6", observed["progress"])
+            rows = {"friend-visit": {"status": "observed_already_done"},
+                    "sanity-event-stage": {"status": "verified",
+                      "before": {"facts": {"stage": "OLD-1", "scheduled_rerun": True}},
+                        "after": {"facts": {"stage": "OLD-1", "completed_runs": 2}}}}
+            with patch("mumu_daily.load_record", side_effect=lambda root, game, key, now: rows.get(key)):
+                self.assertEqual(batch.facts(self.root, data, "arknights", DAY, NOW, 3)["status"], "partial")
+                rows["sanity-event-stage"]["before"]["facts"]["stage"] = "UR-6"
+                rows["sanity-event-stage"]["after"]["facts"]["stage"] = "UR-6"
+                ark = self.step("audit")[0]["games"]["arknights"]
+                self.assertEqual(ark["verified_today"]["sanity-event-stage"],
+                                 {"stage": "UR-6", "completed_runs": 2})
+                self.assertEqual(batch.facts(self.root, data, "arknights", DAY, NOW, 3)["status"], "complete")
+
+    def test_gf2_record_checks_full_coverage_even_when_orders_are_full(self):
+        self.step("next")
+        self.review("arknights", status="partial")
+        self.step("record", "arknights", "report.json", True)
+        self.step("reported", "arknights", execute=True)
+        self.step("next")
+        self.review("gf2", daily_orders=dict(completed=12, total=12, evidence="proof.json"))
+        with patch("mumu_daily.gf2_daily_completion", return_value={"blocked_items": ["daily-free-box"]}):
+            result = self.step("record", "gf2", "report.json", True)[0]
+        self.assertIn("daily-free-box", result["report"])
+        self.assertEqual(self.step("status")[0]["results"]["gf2"]["evidence"]["status"], "partial")
+
+    def test_cloud_regional_success_alone_cannot_certify_daily(self):
+        audit = {"checks": {"claim-daily-rewards": "missing"}, "verified_complete": False,
+                 "regional": {"checks": {}, "tickets": {}, "verified_complete": True}}
+        with patch("endfield_cloud_audit.audit", return_value=audit):
+            result = batch.facts(self.root, self.review("endfield"), "endfield", DAY, NOW, 3)
+        self.assertEqual(result["status"], "partial")
+        self.assertEqual(result["daily_checks"], audit["checks"])
+        self.assertIn("每日奖励 | claim-daily-rewards | — | 待核实 | 缺少回执", batch.report("终末地", result))
+
+    def test_guest_session_is_read_only_and_separate_from_lock_only(self):
+        import gf2_locked
+        with patch.object(gf2_locked, "guest_host_session", return_value={"state": "unlocked"}), \
+                patch.object(gf2_locked, "locked_session") as lock_only, \
+                patch.object(gf2_locked, "Guest") as guest, patch("builtins.print"):
+            self.assertEqual(gf2_locked.main(["session-guest"]), 0)
+            lock_only.assert_not_called()
+            guest.assert_not_called()
+
     def test_ad_hoc_table_escapes_cells_and_does_not_imply_exit(self):
         from game_report import review_rows, table
         item = {"item": "临时任务", "detail": "查 A|B\n奖励", "completed": "领取一档",
@@ -194,6 +273,12 @@ class ScheduledDailyTests(unittest.TestCase):
             "home-workshop":{"status":"verified","recipe":"灵角摆饰","quantity":400},
         }),encoding="utf-8")
         data=self.review("azur")
+        self.assertEqual(batch.facts(self.root,data,"azur",DAY,NOW,3)["status"], "partial")
+        rows = json.loads(state.read_text(encoding="utf8"))
+        rows.update({"free-gift": {"status": "verified"}, "travelogue": {"status": "nothing_available"},
+                     "home-shop": {"status": "verified"}, "home-feed-bobo": {"status": "nothing_available"},
+                     "home-refill-seeds": {"status": "verified"}})
+        state.write_text(json.dumps(rows), encoding="utf8")
         checked=batch.facts(self.root,data,"azur",DAY,NOW,3)
         self.assertEqual(checked["status"],"complete")
         self.assertIn("已观察到奇波因子突变",checked["weapon_checklist"]["mutation"])
@@ -206,6 +291,25 @@ class ScheduledDailyTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,"does not match"):
             batch.facts(self.root,data,"azur",DAY,NOW,3)
 
+    def test_training_hint_requires_only_last_chest_locked_and_clear_ledger(self):
+        from scheduled_review import cloud_review
+        track = {"status": "nothing_available", "time": NOW.isoformat(),
+                 "claimable_activity_chests_cleared": True, "visible_claim_actions_remaining": 0,
+                 "activity_chests": {f"chest-{i}": "claimed" if i < 4 else "locked" for i in range(5)}}
+        rows = {"daily-activity": track}
+        with patch("azur.state.read", return_value=rows):
+            def hint():
+                return cloud_review(self.root, "azur", DAY)["review_free_training"]
+            self.assertTrue(hint())
+            rows["other"] = {"status": "pending"}
+            self.assertFalse(hint())
+            rows.pop("other")
+            track["activity_chests"]["chest-4"] = "claimed"
+            self.assertFalse(hint())
+            track["activity_chests"]["chest-4"] = "locked"
+            (self.root / "STOP").touch()
+            self.assertFalse(hint())
+
     def test_cloud_selection_respects_blue_pause_scope(self):
         self.finish_emulators()
         stop = self.root / "state/azur-kibo/STOP"
@@ -213,7 +317,17 @@ class ScheduledDailyTests(unittest.TestCase):
         stop.write_text("user-paused-azur-exploration-2026-12-01")
         def ready(game, host):
             return batch.route_ready(game, host, guests=self.targets, launch=lambda: None)
-        self.assertEqual(self.step("preflight", ready=ready)[0]["status"], "parallel_ready")
+        preview = self.step("preflight", ready=ready)[0]
+        self.assertEqual(preview["status"], "parallel_ready")
+        azur = preview["games"][1]
+        self.assertIn("--while-exploration-paused", azur["opening_command"])
+        self.assertNotIn("大地图", "".join(azur["manual_checklist"]))
+        ledger = self.root / "state/azur" / f"daily-{DAY}.json"
+        ledger.parent.mkdir(exist_ok=True)
+        ledger.write_text(json.dumps({"weapon-dungeon": {"status": "unknown"}}))
+        resumed = self.step("preflight", ready=ready)[0]["games"][1]
+        self.assertNotIn("opening_command", resumed)
+        self.assertEqual(resumed["ledger_review"]["check_before_input"], ["weapon-dungeon"])
         stop.write_text("rare sighting")
         plan = self.step("next", ready=ready)[0]
         self.assertEqual((plan["status"], plan["game"], plan["waiting"]),

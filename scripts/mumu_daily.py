@@ -7,7 +7,7 @@ import unicodedata
 from pathlib import Path
 
 from gf2_material_review import resolved as material_reviewed
-from gf2_calendar import review_plan
+from gf2_calendar import FREE_EVENTS, review_plan
 from gf2_zero_stamina import (
     DESTINY_SCOPE, DESTINY_START, destiny_scope,
     HERO_BRANCH_SCOPE, HERO_SCOPE, MATERIAL_SCOPE, daily_material_scope, MODES, QUOTAS, RESULT, SCOPE, activity_review, key_format, scope_key,
@@ -85,6 +85,8 @@ ITEMS = {
         "watering": ("existing_flower_only no_seeds_or_fertilizer", "watering_daily_complete"),
         "commission-rest-rewards": ("water_and_cooking_daily_rewards_only", "both_rest_rewards_accounted"),
         "rest-room-order": ("rest_room_one_of_one single_free_reward", "rest_room_reward_claimed"),
+        "squad-duty-order": ("daily_duty_one_of_one single_free_reward", "daily_duty_reward_claimed"),
+        **{event: ("current_free_reward single_reward", "reward_observed") for event in FREE_EVENTS},
         "echo-plan-signin": ("echo_plan_visible selected_current_day free_reward_only", "same_slot_claimed"),
         "prewar-signin": ("active_prewar_supply selected_current_day", "current_signin_claimed"),
         "daily-rewards": ("daily_activity_rewards_only", "daily_activity_goal_met all_reward_tiers_accounted"),
@@ -538,7 +540,8 @@ def specific_review(item, stage, data, record):
                 need({"reward", "balance"} <= data["screens"].keys() and f.get("stage") == before["stage"]
                      and integer(f.get("runs")) and f["runs"] == before["runs"]
                      and integer(f.get("stamina")) and f.get("refill_or_purchase") is False
-                     and before["stamina"] - f["stamina"] == before["quoted_total"],
+                     and before["stamina"] + (30 if "study_settlement" in data else 0)
+                     - f["stamina"] == before["quoted_total"],
                      "Review the same targeted stage, reward, count and stamina debit")
     if item == "reception" and stage in ("verify", "observe"):
         need(integer(f.get("exchange_remaining_seconds"), 1), "active clue exchange timer required")
@@ -724,8 +727,14 @@ def mutate(root, game, item, action, review, reason, now, *, authorize=require_e
             previous.update(status="unknown", reason=reason.strip(), finished_at=now.isoformat())
             save(path, previous)
             return {"status": "unknown", "game_action_performed": False}
-        obs = frame(root, review, game, item, now, bind(game),
-                    close_result=(item == "close" and action != "reserve"))
+        if action == "reconcile-study":
+            need(game == "gf2" and item == "targeted-study", "Only supervised targeted study reconciliation")
+            from gf2_study_review import review_settlement
+            obs = review_settlement(root, previous, review, bind(game), now)
+            action = "verify"
+        else:
+            obs = frame(root, review, game, item, now, bind(game),
+                        close_result=(item == "close" and action != "reserve"))
         facts = obs["facts"]
         if lf_recovery:
             from gf2_material_review import check_lf_recovery
@@ -802,10 +811,21 @@ def mutate(root, game, item, action, review, reason, now, *, authorize=require_e
                 data["lf_original"] = previous["integrity_sha256"]
             if recovery or refresh:
                 data["history"] = [previous]
+            if item == "squad-duty-order":
+                duty = load_record(root, game, "squad-duty", now)
+                need(duty and duty.get("status") == "verified" and obs.get("guest_proof")
+                     and duty["after"].get("guest_identity") == obs["guest_identity"]
+                     and facts.get("label") == "每日指标：每日要务" and facts.get("progress") == "1/1"
+                     and facts.get("confirm_xy") == [1710,716] and integer(facts.get("orders_before")),
+                     "Need completed daily duty and its exact individual order")
             if item == "rest-room-order":
                 need(obs.get("guest_proof") and facts.get("confirm_xy") == [1710, 468]
-                     and facts.get("label") == "每日目标：休息室" and integer(facts.get("orders_before")),
+                     and facts.get("label") in ("每日目标：休息室", "每日指标：休息室") and integer(facts.get("orders_before")),
                      "Review the completed rest-room order row and individual claim")
+            if item in FREE_EVENTS:
+                from gf2_calendar import check_event_reward
+                need(obs.get("guest_proof"), "Full event proof required")
+                check_event_reward(item, facts, now)
             if item == "echo-plan-signin":
                 xy = facts.get("confirm_xy")
                 need(obs.get("guest_proof") and integer(facts.get("slot"), 1)
@@ -833,9 +853,26 @@ def mutate(root, game, item, action, review, reason, now, *, authorize=require_e
                      shot["sha256"] not in {old["sha256"] for old in start_screens},
                      "fresh, distinct post-action evidence required")
             all_true(facts, result_checks)
-            if item == "rest-room-order":
+            if item in ("rest-room-order", "squad-duty-order"):
                 need(obs.get("guest_proof") and facts.get("orders_after") == start["facts"]["orders_before"] + 1
-                     and "reward" in obs["screens"], "Review rest-room loot and one additional completed order")
+                     and "reward" in obs["screens"], "Review order loot and one additional completed order")
+            if item in FREE_EVENTS:
+                prev = start["facts"]
+                need(obs.get("guest_proof") and facts.get("event") == prev["event"]
+                     and facts.get("objective") == prev["objective"], "Confirm the same event")
+                if item == "tea-cake-earned":
+                    need(facts.get("cake_after") == prev["cake_before"] + prev["earned"]
+                         and facts.get("task_rewards_cleared") is True and "reward" in obs["screens"],
+                         "Review cake rewards, exact change and cleared claims")
+                elif item == "frontline-600":
+                    need(facts.get("chest_claimed") is True and "reward" in obs["screens"]
+                         and facts.get("points_after") == prev["points_before"], "Review the claimed 600-point chest")
+                elif item == "glory-signin":
+                    need(facts.get("slot") == prev["slot"] and facts.get("slot_claimed") is True
+                         and "reward" in obs["screens"], "Review the reward and claimed slot")
+                else:
+                    need(facts.get("points_after") == prev["points_before"] + prev["gain"],
+                         "Review the exact points delta")
             if item == "echo-plan-signin":
                 need(obs.get("guest_proof") and facts.get("event") == "回响计划"
                      and facts.get("slot") == start["facts"]["slot"] and "reward" in obs["screens"],
@@ -845,7 +882,10 @@ def mutate(root, game, item, action, review, reason, now, *, authorize=require_e
                      "Review prewar reward and same slot claimed")
             specific_review(item, action, obs, previous)
             data = {**previous, "status": "verified", "after": obs}
+            if "study_settlement" in obs:
+                data["history"] = [previous]
         elif action == "observe":
+            need(item not in FREE_EVENTS, "Event row requires its own reservation")
             need(not key_format(item), "activity results require individual reservation and verification")
             need(not previous or previous["status"] == "observed_ineligible",
                  "existing attempt or terminal result cannot be replaced")
@@ -896,7 +936,7 @@ def mutate(root, game, item, action, review, reason, now, *, authorize=require_e
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=("plan", "status", "verify-complete", "activity-key", "reserve", "verify", "observe", "mark-unknown", "recover-lf", "recover-prewar", "recover-friend", "refresh-study"))
+    parser.add_argument("action", choices=("plan", "status", "verify-complete", "activity-key", "reserve", "verify", "observe", "mark-unknown", "recover-lf", "recover-prewar", "recover-friend", "refresh-study", "reconcile-study"))
     parser.add_argument("--game", choices=PACKAGES, required=True)
     parser.add_argument("--item")
     parser.add_argument("--review", type=Path)

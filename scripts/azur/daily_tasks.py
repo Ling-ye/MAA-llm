@@ -18,7 +18,9 @@ def click_point(client, group, key):
 
 def daily_field(frame):
     if world(frame):
-        return True
+        # Commission artwork can match the upstream world HUD detector.
+        return not any(row["text"].strip() in {"委托", "入门训练", "奇波对决"}
+                       for row in words(frame, (0, 0, 340, 105)))
     labels = "".join(row["text"] for row in words(frame, (1580, 675, 1900, 836)))
     return "家园中枢" in labels and "离开家园" in labels
 

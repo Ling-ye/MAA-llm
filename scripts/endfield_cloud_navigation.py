@@ -92,6 +92,8 @@ MONITOR_ROUTES = ("ObservantSableChestedFowlbeast", "Waterlamp", "XiraniteNexus"
 # These rotating cards also use QuickTeleportSelect. They are not part of
 # the older six-route recovery contract.
 ROTATING_TELEPORTS = ("PierWaterwheel", "WaterTemperatureController")
+DEPOT_WATERFALL = ("EcologyNearTheFieldLogisticsDepot", "AnnularWaterfall")
+DEPOT_ANCHOR = "__ScenePrivateMapWulingWulingCityEnterWorldWulingWulingCityFieldLogisticsDepotWest"
 MONITOR_ANCHOR = "__ScenePrivateMapWulingMarkerStoneEnterWorldWulingMarkerStoneRestrictedArea"
 
 
@@ -106,7 +108,7 @@ def monitoring_patch():
             "box_index":3, "action":"Click", "max_hit":1, "post_delay":600,
             "pre_wait_freezes":{"time":150,"target":[1040,638,170,48]}, "next":next_nodes}
     result = {}
-    for route in MONITOR_ROUTES + ROTATING_TELEPORTS:
+    for route in MONITOR_ROUTES + ROTATING_TELEPORTS + DEPOT_WATERFALL:
         native = route + "QuickTeleport"
         fallback = "DotMonitor" + route
         result[native+"Select"] = {"next":[native, fallback]}
@@ -117,6 +119,9 @@ def monitoring_patch():
     result["DotMonitorRestricted"] = confirm(["[JumpBack]SceneWaitLoadingExit",
         "[JumpBack]__ScenePrivateMapTeleportTutorialConfirm", "[JumpBack]__ScenePrivateMapTeleportTutorialNext",
         "__ScenePrivateMapTeleportSuccess"])
+    result[DEPOT_ANCHOR] = {"next":[name.replace("DotMonitorRestricted","DotMonitorDepot")
+                                   for name in result[MONITOR_ANCHOR]["next"]]}
+    result["DotMonitorDepot"] = confirm(result["DotMonitorRestricted"]["next"])
     result["__ScenePrivateMapAnyEnterMapOverview"] = {"next":[
         "__ScenePrivateMapDijiangEnterMapOverview","__ScenePrivateMapOtherAreaEnterMapOverview",
         "DotMonitorAreaOverview"]}
@@ -129,9 +134,53 @@ def monitoring_patch():
     return result
 
 
+def check_depot_waterfall(scope, parent):
+    depot, falls = DEPOT_WATERFALL
+    failed = [(d["name"],d.get("reason"),d.get("parent_task_id")) for _,_,event,d in scope
+              if event == "Node.PipelineNode.Failed"]
+    sub = next((d["task_id"] for _,_,event,d in scope if event == "Node.Action.Starting"
+                and d.get("name") == depot+"Execute" and d.get("parent_task_id") == parent), None)
+    if not sub or failed != [(DEPOT_ANCHOR, "recognition_timeout", sub),
+                             ("GoTo"+depot, "action_failed", parent),
+                             (falls+"QuickTeleportSelect", "recognition_timeout", parent),
+                             ("EnvironmentMonitoringLoop", "action_failed", 0)]:
+        raise ValueError("Both monitored cards must have stopped before teleport")
+    for suffix in ("Starting", "Succeeded"):
+        expected = []
+        for route in DEPOT_WATERFALL:
+            names = [route+"Execute", "Accept"+route, "GoTo"+route+"Mission",
+                     route+"TrackOrGoTo", "Track"+route]
+            if route == depot:
+                names.append("GoTo"+route)
+                if suffix == "Starting":
+                    names.append("GoTo"+route+"NotAtStartPos")
+                names.extend(["SceneEnterWorldWulingWulingCityFieldLogisticsDepotWest", DEPOT_ANCHOR])
+            else:
+                names.extend([route+"InQuickTeleportMap", route+"QuickTeleportSelect"])
+            job = [route+"Job"]
+            expected.extend(job + names if suffix == "Starting" else names + job)
+        expected.extend([depot+"Failed", falls+"Failed"])
+        actual = [d["name"] for _,_,event,d in scope if event == "Node.Action."+suffix
+                  and any(word in d.get("name","") for word in (*DEPOT_WATERFALL, "LogisticsDepotWest"))]
+        if actual != expected:
+            raise ValueError("Mismatched terminal navigation or already submitted card")
+    errors = [d["name"] for _,_,event,d in scope if event == "Node.Action.Failed"]
+    if errors != ["GoTo"+depot+"NotAtStartPos", "EnvironmentMonitoringFinish"]:
+        raise ValueError("Unexpected route failure")
+    for _,_,_,d in scope:
+        name = d.get("name","")
+        if any(word in name for word in ("Camera","Claim","Reward","Collect","QuickTeleportDone","TeleportConfirm","TeleportSuccess")):
+            raise ValueError("Potential recording or reward action")
+        if any(route in name for route in MONITOR_ROUTES + ROTATING_TELEPORTS):
+            raise ValueError("Other terminal cards in this run")
+    return DEPOT_WATERFALL
+
+
 def check_tracked(scope, pid, parent):
     if any(p != pid or "Photo" in d.get("name", "") for _, p, _, d in scope):
         raise ValueError("Another process or camera action is present")
+    if any(d.get("name") == DEPOT_ANCHOR for _,_,_,d in scope):
+        return check_depot_waterfall(scope, parent)
     failed = [(d["name"], d.get("reason"), d.get("parent_task_id")) for _,_,e,d in scope
               if e == "Node.PipelineNode.Failed"]
     if failed != [(r+"QuickTeleportSelect", "recognition_timeout", parent) for r in ROTATING_TELEPORTS] + [
@@ -156,13 +205,18 @@ def tracked_review(root, original, day, commit):
     if review["original_sha256"] != digest(original) or review["scope"] != STEPS[MONITORING][1]:
         raise ValueError("Wrong monitoring task")
     before, after = [(run/file).stat().st_mtime for file in ("before.png","after.png")]
-    validate_trace(review["trace"], before, after, MONITORING, tracked=True)
-    return {"tracked_trace": digest(proof), "original": digest(original)}
+    routes = validate_trace(review["trace"], before, after, MONITORING, tracked=True)
+    result = {"tracked_trace": digest(proof), "original": digest(original)}
+    if routes == DEPOT_WATERFALL:
+        result["routes"] = list(routes)
+    return result
 
 
-def tracked_patch():
+def tracked_patch(routes=ROTATING_TELEPORTS):
+    if tuple(routes) not in (ROTATING_TELEPORTS, DEPOT_WATERFALL):
+        raise ValueError("Unknown terminal pair")
     rules = {}
-    for region, route in zip(("Outskirts","MarkerStone"), ROTATING_TELEPORTS):
+    for region, route in zip(("Outskirts","MarkerStone"), routes):
         rules[region+"MonitoringTerminalLoop"] = {
             "next": ["[JumpBack]"+route+"Job", "EnvironmentMonitoringTerminalFinish"]}
         rules[route+"Execute"] = {"next":["GoTo"+route+"Mission"]}
@@ -428,8 +482,7 @@ def validate_trace(events, before, after, step=STEP, *, tracked=False):
                        and detail.get("name") == node and detail.get("reason") == reason and predicate(detail)
                        for _, pid, event, detail in scope)
         if tracked:
-            check_tracked(scope, start[1], start[3]["task_id"])
-            return
+            return check_tracked(scope, start[1], start[3]["task_id"])
         if not (failed("BambooWaterChimesQuickTeleportSelect", "recognition_timeout",
                        lambda d: d.get("parent_task_id") == start[3]["task_id"])
                 and failed("EnvironmentMonitoringLoop", "action_failed",

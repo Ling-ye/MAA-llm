@@ -15,6 +15,51 @@ import mumu_guest as g
 
 
 
+class DutyDeploymentTests(unittest.TestCase):
+    def test_daily_supply_only_timer_digits_may_change(self):
+        from PIL import Image, ImageDraw
+        def frame(box):
+            im = Image.new("RGB", (1920,1080), (20,20,20))
+            draw = ImageDraw.Draw(im)
+            draw.rectangle((1585,350,1790,410), fill=(150,68,68))
+            draw.rectangle((1670,365,1685,390), fill="white")
+            draw.rectangle(box, fill="blue")
+            buf = io.BytesIO()
+            im.save(buf, format="PNG")
+            return buf.getvalue()
+        first = frame((1695,320,1710,335))
+        second = frame((1725,322,1740,340))
+        g.check_first_daily_supply(first, second, first)
+        for box in ((1644,371,1680,391), (822,220,832,244), (100,770,122,787), (1664,346,1669,350)):
+            with self.assertRaises(g.Blocked):
+                g.check_first_daily_supply(first, second, frame(box))
+
+
+    def test_only_motion_outside_reviewed_duty_controls_is_tolerated(self):
+        from PIL import Image, ImageDraw
+
+        def screen(change=None):
+            im = Image.new("RGB", (1920,1080), (80,80,80))
+            draw = ImageDraw.Draw(im)
+            draw.rectangle((740,920,1170,990), fill=(247,189,64))
+            for x,y in ((155,165),(800,52),(1400,44),(1390,319),(902,951)):
+                draw.rectangle((x,y,x+15,y+15), fill="white")
+                draw.rectangle((x+16,y,x+31,y+15), fill="black")
+            if change:
+                draw.rectangle(change, fill="red")
+            buf = io.BytesIO()
+            im.save(buf, format="PNG")
+            return buf.getvalue()
+
+        original = screen()
+        moving = screen((380,300,455,359))
+        g.check_duty_deployment(original, moving, moving)
+        for box in ((150,160,165,180),(790,50,820,65),(1380,40,1410,65),
+                    (1390,300,1435,340),(890,945,939,962),(790,920,827,961)):
+            with self.assertRaises(g.Blocked):
+                g.check_duty_deployment(original, moving, screen(box))
+
+
 class AnniversaryTitleTests(unittest.TestCase):
     def test_foreground_survives_animation_but_not_translation_or_wrong_text(self):
         w, h = 130, 51

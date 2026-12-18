@@ -149,11 +149,19 @@ def open_producer(client, plan):
         # the actual card is visible and stable before entering a station.
         if len(found)==1 and found[0][1] <= 765:
             anchor=found[0]
-            fresh=client.frame()
-            check=visible_cards(fresh,names) if building_management(fresh) else []
-            if len(check)!=1 or max(abs(a-b) for a,b in zip(anchor,check[0])) > 8:
+            for _ in range(4):
+                fresh = client.frame()
+                check = visible_cards(fresh,names) if building_management(fresh) else []
+                if len(check) > 1:
+                    raise RuntimeError("Several production buildings match")
+                current = check[0] if check and check[0][1] <= 765 else None
+                if current and anchor and max(abs(a-b) for a,b in zip(anchor,current)) <= 8:
+                    break
+                anchor = current
+                time.sleep(.3)
+            else:
                 raise RuntimeError("Building card moved before opening")
-            client.click((anchor[0]+68,anchor[1]+66))
+            client.click((current[0]+68,current[1]+66))
             return client.wait(lambda im:confirmed_building(im,plan),timeout=12,
                                description=f"exact {plan.building} title")
         if len(found)>1:
@@ -382,7 +390,8 @@ def native_quantity(client, frame, plan, recipe, desired):
         raise RuntimeError("Native producer quantity control not recognized")
     if quote_now.batches==desired:
         return frame
-    use_max = desired == MAX_NATIVE_BATCH or (
+    # Some mills now offer MAX=500. Our per-order ceiling remains 100.
+    use_max = (plan.key != MILL and desired == MAX_NATIVE_BATCH) or (
         plan.key == WORKSHOP and quote_now.batches == 1 and desired == quote_now.limit)
     edge = quote_now.maximum if use_max else label(frame,MINIMUM,"MIN") if desired == 1 else None
     if edge:
@@ -395,7 +404,15 @@ def native_quantity(client, frame, plan, recipe, desired):
             q = native_quote(im, plan, recipe, require_start=False,
                              expected_material=scaled_materials(quote_now, desired))
             return q is not None and q.batches == desired
-        return client.wait(settled, timeout=20, description="verified native MAX/MIN quantity")
+        # Give the OCR pass time to finish when both cloud clients are active.
+        try:
+            return client.wait(settled, timeout=45, description="verified native MAX/MIN quantity")
+        except RuntimeError:
+            from project_paths import runtime_root
+            from uuid import uuid4
+            from .state import frame_file
+            frame_file(client.frame(), runtime_root()/"evidence"/"azur"/f"quantity-{uuid4().hex}.png")
+            raise
     client.click(quote_now.amount_control)
     client.wait(top_amount_editor,timeout=7,description="official top numeric entry and cancel")
     client.key("backspace")
@@ -406,9 +423,26 @@ def native_quantity(client, frame, plan, recipe, desired):
         return top_amount_editor(im) and label(im,(0,0,240,56),str(desired))
     verified=client.wait(exact,timeout=6,description="official numeric entry with exact digits")
     client.click(top_amount_editor(verified))
-    return client.wait(lambda im:not top_amount_editor(im) and
-                        (q:=native_quote(im,plan,recipe,require_start=False)) and q.batches==desired,
-                       timeout=6,description="recipe displayed exact batch quantity")
+    if plan.key == MILL and desired == MAX_NATIVE_BATCH:
+        # The web client may append the original 1 when the editor loses focus.
+        im = client.wait(lambda f: not top_amount_editor(f) and confirmed_building(f,plan),
+                         timeout=12,description="mill editor closed")
+        client.click((1480,740))
+        im = client.wait(lambda f: qty_value(f)[0] in (desired,desired+1), timeout=12,
+                         description="stable mill quantity")
+        if qty_value(im)[0] == desired+1:
+            expected = tuple((n,rate*(desired+1)) for n,rate in quote_now.material)
+            def one_more(f):
+                extra = native_quote(f,plan,recipe,require_start=False,expected_material=expected)
+                return (extra and quote_now.batches == 1 and extra.batches == desired+1
+                        and extra.amount_control and 1450 <= extra.amount_control[0] <= 1490
+                        and 815 <= extra.amount_control[1] <= 850 and extra.material == expected)
+            client.wait(one_more,timeout=30,description="confirmed extra digit and matching ingredient total")
+            client.click((1316,832))
+    return client.wait(lambda im:not top_amount_editor(im) and qty_value(im)[0] == desired and
+                        (q:=native_quote(im,plan,recipe,require_start=False,
+                                         expected_material=scaled_materials(quote_now,desired))) and q.batches==desired,
+                       timeout=25,description="recipe displayed exact batch quantity")
 
 
 def stock_one(client,frame,plan,quote_now):

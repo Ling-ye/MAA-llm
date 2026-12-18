@@ -72,3 +72,75 @@ def review_plan(now=None):
                         "活动任务和里程碑", "日周月限购库存、币种和余额"],
         "automatic_input": False,
     }
+
+
+# Only individual, already-earned free rewards on the reviewed event pages.
+FREE_EVENTS = {
+    "tea-cake-earned": ("巧思茶歇", "获取蛋糕", None),
+    "frontline-600": ("前线召集令", "600档", None),
+    "frontline-login": ("前线召集令", "每日签到", 10),
+    "frontline-simulation": ("前线召集令", "模拟作战", 20),
+    "frontline-stamina": ("前线召集令", "情报拼图120", 30),
+    "frontline-supply": ("前线召集令", "补给作战", 20),
+    "frontline-puzzle": ("前线召集令", "情报拼图900", 120),
+    "glory-signin": ("荣光议程", "专访许可", None),
+}
+
+
+def check_event_reward(item, facts, now):
+    from supervised_evidence import integer, need
+    title, objective, points = FREE_EVENTS[item]
+    plan = review_plan(now)
+    active = title in plan["signins"] or (item == "tea-cake-earned"
+             and any(name.startswith("茶歇时光与资深猎人") for name in plan["check_availability"]))
+    need(active and facts.get("event") == title
+         and facts.get("objective") == objective and facts.get("price") == 0
+         and integer(facts["price"]) and facts.get("current_free_reward") is True,
+         "Review today's exact free event reward")
+    if item == "tea-cake-earned":
+        need(integer(facts.get("cake_before")) and facts.get("confirm_xy") == [1662,995]
+             and facts.get("claimable_task_points_only") is True and integer(facts.get("earned"),1),
+             "Review only claimable cake task rewards, no support or exchange")
+    elif item == "frontline-600":
+        need(integer(facts.get("points_before"),600) and facts.get("confirm_xy") == [782,922]
+             and facts.get("unclaimed_chest") is True, "Only the highlighted 600-point chest")
+    elif points is not None:
+        need(integer(facts.get("points_before")) and facts.get("gain") == points
+             and facts.get("confirm_xy") == [1130,290], "Only the completed first event row")
+    else:
+        slot = facts.get("slot")
+        need(integer(slot,1) and slot <= 7 and facts.get("confirm_xy") == [684+(slot-1)*178,662],
+             "Review the active glory slot")
+
+
+def check_event_frame(item, original, live, xy):
+    import io
+    from PIL import Image, ImageChops, ImageStat
+    from supervised_evidence import need
+    with Image.open(io.BytesIO(original)) as a, Image.open(io.BytesIO(live)) as b:
+        need(a.size == b.size == (1920,1080), "Unknown event screen")
+        x,y = xy
+        if item == "tea-cake-earned":
+            boxes = [(810,155,1253,202),(850,328,1824,493),(850,570,1824,737),
+                     (1718,37,1868,82),(1548,971,1778,1017)]
+        elif item == "frontline-600":
+            boxes = [(50,140,253,193),(42,857,278,965),(745,868,843,969)]
+        elif item == "glory-signin":
+            boxes = [(96,441,530,530),(1465,180,1830,275),(x-69,560,x+69,831),
+                     (x-38,498,x+38,544),(x-30,828,x+30,864)]
+        else:
+            boxes = [(50,140,253,193),(85,230,1280,358),(42,857,278,965)]
+            r,g,blue = b.convert("RGB").getpixel((x-73,y))
+            need(r>110 and r>1.5*max(g,blue), "No red claim control")
+        for box in boxes:
+            if box == (42,857,278,965) or (item == "glory-signin" and box[1] in (498,828)):
+                # Glowing edges behind the slot number and moving backdrop behind the tally.
+                left, right = (im.crop(box).convert("L") for im in (a,b))
+                need(ImageChops.difference(left, right).getextrema()[1] <= 18,
+                     "Event points changed")
+                continue
+            first, second = (im.crop(box).convert("RGB") for im in (a,b))
+            diff = ImageChops.difference(first, second)
+            need(max(ImageStat.Stat(diff).mean)<1.0 and
+                 sum(diff.convert("L").histogram()[36:]) < first.width*first.height*0.001,
+                 "Event, reward or balance changed")

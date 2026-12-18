@@ -33,14 +33,26 @@ def read_detail(frame, cell, recognize):
     import numpy as np
     # The tooltip flips above or below the selected cell. Don't extrapolate
     # from its position or from a similar item icon.
-    if cell in ([2, 3], [3, 3]):
+    if cell in ([2, 3], [3, 3], [4, 3], [5, 3]):
         boxes = [(195,10,330,41), (128,449,176,467), (264,414,343,437), (134,415,157,434)]
         if cell == [3, 3]:
             # Verified third-column tooltip after the previous warehouse depleted stock.
             boxes = [(269,10,404,41), (202,449,250,467), (338,414,417,437), (208,415,231,434)]
+        elif cell == [4, 3]:
+            boxes = [(343,10,478,41), (276,449,324,467), (412,414,491,437), (282,415,305,434)]
+        elif cell == [5, 3]:
+            boxes = [(417,10,552,41), (350,449,398,467), (486,414,565,437), (356,415,379,434)]
         name = "蓝铁装备原件"
-    elif cell == [2, 1]:
-        boxes = [(197,220,326,252), (123,224,183,242), (294,649,358,676), (134,191,161,210)]
+    elif cell == [1,4]:
+        boxes = [(121,44,256,75), (56,562,101,579), (190,448,269,471), (60,527,83,546)]
+        name = "蓝铁装备原件"
+    elif cell == [1, 1]:
+        boxes = [(121,220,308,252), (49,224,109,242), (216,623,284,653), (54,192,91,211)]
+        name = "灼铜装备原件"
+    elif cell in ([2, 1], [4, 1]):
+        dx = 74*(cell[0]-2)
+        boxes = [(x1+dx,y1,x2+dx,y2) for x1,y1,x2,y2 in
+                 ((197,220,326,252), (123,224,183,242), (294,649,358,676), (134,191,161,210))]
         name = "赤铜耐压罐"
     else:
         raise ValueError("Uncalibrated tooltip. Review the original material detail")
@@ -64,7 +76,7 @@ def read_detail(frame, cell, recognize):
         labels.append(values.pop())
     if labels[0] != name:
         raise ValueError("Unrecognized material name")
-    if cell in ([2,3], [3,3]):
+    if name == "蓝铁装备原件":
         if not labels[2].startswith("仓储"):
             raise ValueError("Missing warehouse label")
         labels[2] = labels[2].removeprefix("仓储")

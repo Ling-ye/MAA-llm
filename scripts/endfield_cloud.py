@@ -381,7 +381,9 @@ def price_only(events, start, end):
 def separate_reception_timeout(root, day, candidate, step):
     """A full own clue library does not overlap friend visits or camera routes."""
     from endfield_valley_transfer import NODES, WULING
-    if step not in ("visit-friends", "environment-monitoring", "close",
+    from endfield_cloud_regions import groups
+    independent = set(groups()["gifts"]) | {"elastic-sell","elastic-buy","tail-valleyiv","tail-wuling"}
+    if step not in ("visit-friends", "environment-monitoring", "close", *independent,
                     *("transfer-" + node for node in (NODES | WULING)),
                     "claim-daily-rewards", "claim-daily-rewards-post-fight"):
         return False
@@ -409,7 +411,7 @@ def separate_reception_timeout(root, day, candidate, step):
                 and bounds[0]["entry"] == "DijiangRewards" and len({e[1] for e in events}) == 1
                 and all(bounds[0][k] and bounds[0][k] == bounds[1][k] for k in ("entry","task_id","hash","uuid"))
                 and failures == ["ReceptionRoomSendCluesClueCollectionOpen"]
-                and all(not d.get("name","").startswith(("VisitFriends","EnvironmentMonitoring"))
+                and all(not d.get("name","").startswith(("VisitFriends","EnvironmentMonitoring","AutoSell","AutoStock","ClaimDeliveryJobs"))
                         for _,_,_,d in events))
     except (OSError, ValueError, KeyError, TypeError, AttributeError, IndexError):
         return False
@@ -592,11 +594,11 @@ def attach_task_evidence(tasker, ctl, run, stack, step):
         frames = {"AutoStockBuyItemValleyIVTaskCultural","AutoStockStapleQuantityControl",
                   "AutoStockStapleQuantityControlConfirmBuy","DotGiftReceipt"}
     if step == navigation.MONITORING:
-        prefix = ("EnvironmentMonitoring", "DotMonitor", *navigation.MONITOR_ROUTES, *navigation.ROTATING_TELEPORTS)
+        prefix = ("EnvironmentMonitoring", "DotMonitor", *navigation.MONITOR_ROUTES, *navigation.ROTATING_TELEPORTS, *navigation.DEPOT_WATERFALL)
         frames = {"EnvironmentMonitoringInOutskirtsMonitoringTerminal",
                   "EnvironmentMonitoringInMarkerStoneMonitoringTerminal", "EnvironmentMonitoringTerminalFinish",
                   *(k for k in navigation.monitoring_patch() if k.startswith("DotMonitor")),
-                  *(r+"Failed" for r in navigation.MONITOR_ROUTES + navigation.ROTATING_TELEPORTS)}
+                  *(r+"Failed" for r in navigation.MONITOR_ROUTES + navigation.ROTATING_TELEPORTS + navigation.DEPOT_WATERFALL)}
     if tail:
         prefix = "ClaimDeliveryJobs"
         frames = {"ClaimDeliveryJobsClaimButton", "SceneNoticeRewardsConfirm", "SceneNoticeRewardsConfirmClick"}
@@ -1125,7 +1127,7 @@ def run_task(root, src, step, review, transaction=None, *, recover_valley=False,
                 or navigation.maps_file(original).exists()):
             raise ValueError("Only the original two unphotographed assignments may be resumed")
         recovery = navigation.tracked_review(root, original, today, PINS["endfield"][2])
-        overrides.update(navigation.tracked_patch())
+        overrides.update(navigation.tracked_patch(recovery.get("routes", navigation.ROTATING_TELEPORTS)))
         receipt = navigation.retry_file(original)
         blockers = []
     if finish_monitor_maps:

@@ -622,7 +622,7 @@ def independent_monitor_failure(root, day, candidate, step):
     import endfield_cloud_navigation as nav
     original = root/"state"/f"endfield-cloud-{day}-environment-monitoring.attempt.json"
     if (candidate.name not in {p.name for p in (original,nav.retry_file(original),nav.maps_file(original))}
-            or step == nav.MONITORING or (step not in ("visit-friends", "dijiang-cabins", "close")
+            or step == nav.MONITORING or (step not in ("visit-friends", "dijiang-cabins", "close", "claim-daily-rewards", "claim-daily-rewards-post-fight")
                                            and not any(step in group for group in groups().values()))):
         return False
     try:

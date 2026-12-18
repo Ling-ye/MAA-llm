@@ -80,6 +80,14 @@ def read_table(frame):
         raise RuntimeError("Unreadable dining inventory; no quantity inferred")
     values = list(values)
     for i, (text, score) in enumerate(values):
+        # The diagonal plate rim can add a slash after a two-digit count.
+        if 0 < i <= 2*len(plates) and i%2 == 0 and text.endswith("/") and text[:-1].isdigit():
+            x = plates[i//2-1]
+            crops = [255-np.asarray(gray.crop((x-d,719,x+d,744)).resize((10*d,125)).convert("RGB"))
+                     for d in (18,20,22)]
+            extra, _ = get_ocr().text_rec(crops)
+            values[i] = corroborate(text[:-1], extra)
+            continue
         if score >= .85:
             continue
         # White grade labels on the gold banner lose contrast in the stream.
@@ -113,7 +121,7 @@ def read_table(frame):
             if not label.isdigit() or not count.isdigit() or not 0 < int(count) <= 999999:
                 raise RuntimeError("Unreadable cookie grade or inventory")
             value = int(label)
-            if value not in (27,41) or value in result:
+            if value not in (27,41,55,56,78) or value in result:
                 raise RuntimeError("Unknown or ambiguous cookie grade")
             result[value] = int(count) if result is servings else (int(count),x)
     return Table(current,capacity,servings,bags)
@@ -126,6 +134,15 @@ def receipt(before, after):
     value,qty,_ = order
     owned = before.bags[value][0]
     previous = before.servings.get(value,0)
+    # A stack shown as +56 can become +55 after transfer. Require exact conservation
+    # of the bag, plate and gauge, and no change at any other plate.
+    if value == 55 and value not in before.servings and 56 in before.servings:
+        previous = before.servings[56]
+        expected = {k:n for k,n in before.servings.items() if k != 56}
+        expected[55] = previous + qty
+        other_bags = lambda table: {k: n for k, (n, _) in table.bags.items() if k != value}
+        if after.servings != expected or other_bags(before) != other_bags(after):
+            return None
     if (before.capacity != after.capacity or after.fullness-before.fullness != qty*value
             or after.servings.get(value) != previous+qty
             or after.bags.get(value,(0,))[0] != owned-qty):
@@ -143,7 +160,7 @@ def second_stack(journal):
     from PIL import Image
     from .home_food import FEED_KEY
     prior = journal.rows.get(FEED_KEY, {})
-    if (prior.get("status") != "verified" or prior.get("per_cookie") not in (27, 41)
+    if (prior.get("status") != "verified" or prior.get("per_cookie") not in (27, 41, 55, 56, 78)
             or prior.get("owned_after") != 0 or not prior.get("evidence")):
         return None
     folder = Path(prior["evidence"]).resolve(strict=True)

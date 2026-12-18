@@ -332,7 +332,45 @@ def cancel_prestart(root, ident, check, tasker, observe, old_observe, utcnow, da
     return body
 
 
-def run_scope(root, phase, ident, check, tasker, observe, utcnow, day, save):
+def recheck_cycle_session(root, now, ident, review):
+    """Bind a new process to independently reviewed active buffs and today's completed order."""
+    from mumu_guest import proof, load
+    from mumu_daily import binding, load_record
+    from supervised_evidence import contained, need, sha, stamp
+
+    need(review.get("same_account_reviewed") is True and review.get("order_progress") == "2/2"
+         and review.get("drink") == "红枣茶" and review.get("meal") == "芝士烤土豆"
+         and review.get("current_effects_reviewed") is True and review.get("study_disabled") is True,
+         "Review both live effects, current 2/2 and excluded study on the same account")
+    bound = binding("gf2")
+    prior = load_record(root, "gf2", "targeted-study", now) or {}
+    view = prior.get("after" if prior.get("status") == "verified" else "observation", {})
+    old = view.get("guest_identity")
+    need(old and ident and old.get("pid") != ident.get("pid") and {**old, "pid":ident["pid"]} == ident,
+         "Only a process restart on the same guest boot is supported")
+    require_cycle_preparation(root, now, old)
+    require_targeted_study(root, now, old)
+    proofs = {}
+    last = stamp(view["at"])
+    for role in ("orders", "effects", "queue"):
+        path = contained(root, review["probes"][role])
+        need(path.is_relative_to(contained(root, "evidence/guest")) and path.suffix == ".json"
+             and path.stat().st_size <= 65536, "Use original guest receipts")
+        captured = stamp(load(path)["captured_at"])
+        need(last < captured <= now and (now-captured).total_seconds() <= 300
+             and cycle_game_day(captured) == cycle_game_day(now), "Recheck current cycle evidence")
+        doc = proof(root, path, "gf2", bound, captured)
+        need(stamp(doc["captured_at"]) == captured and doc["identity"] == ident
+             and "navigation_anchor" not in doc, "Fresh full probes must identify the current game process")
+        proofs[role] = {"path": path.relative_to(root).as_posix(), "sha256":sha(path.read_bytes()),
+                        "frame": doc["frame"], "captured_at": captured.isoformat()}
+        last = captured
+    need(len({r["frame"]["sha256"] for r in proofs.values()}) == 3, "Duplicate session evidence")
+    return {"reviewed_at": now.isoformat(), "original_study": prior["integrity_sha256"],
+            "review": review, "evidence": proofs}
+
+
+def run_scope(root, phase, ident, check, tasker, observe, utcnow, day, save, *, session_review=None):
     """Reserve an exact per-day write before posting it. Never replay a reserved phase."""
     path = journal_root(root)/day()/(phase+"-guarded.json")
     if phase == "cycle" and path.exists():
@@ -355,9 +393,13 @@ def run_scope(root, phase, ident, check, tasker, observe, utcnow, day, save):
         prior = json.loads(path.read_text("utf-8"))
         return {"status":"already_reserved_no_replay","prior_status":prior["status"],
                 "game_action_performed":False}
+    rechecked = None
     if phase == "cycle":
-        require_cycle_preparation(root, utcnow(), ident)
-        require_targeted_study(root, utcnow(), ident)
+        if session_review is None:
+            require_cycle_preparation(root, utcnow(), ident)
+            require_targeted_study(root, utcnow(), ident)
+        else:
+            rechecked = recheck_cycle_session(root, utcnow(), ident, session_review)
     before = observe(phase)
     if before["state"] != "ready":
         return {"status":"observed_only","facts":before,"game_action_performed":False}
@@ -382,6 +424,8 @@ def run_scope(root, phase, ident, check, tasker, observe, utcnow, day, save):
     row = {"status":"reserved_no_replay","phase":phase,"game_day":current_day,
            "guest":ident,"source_commit":PINS["gf2"][2],"before":before,
            "before_image":frame,"daily_gate_updated":False,"game_action_performed":None}
+    if rechecked is not None:
+        row["rechecked_session"] = rechecked
     if original_no_submit is not None:
         row["original_no_submission"] = original_no_submit
     save(path,row,exclusive=True)
@@ -465,10 +509,14 @@ def main(argv=None):
     p.add_argument("--phase", choices=(*WRITE_ANCHORS,*NAV,*TEMPLATE_NAV,"cancel-prestart"), default="cycle")
     p.add_argument("--execute", action="store_true")
     p.add_argument("--frame", type=Path, help="Offline inspection of a captured runtime frame")
+    p.add_argument("--session-review", type=Path, help="Current full probes after GF2 restarted on the same boot")
     p.add_argument("--workflow-output", action="store_true")
     p.add_argument("--reviewed-settings", action="store_true",
                    help="Authorize Start only after reviewing the current queue, stages and resource sources")
     args = p.parse_args(argv)
+    if args.session_review and not (args.action == "run" and args.phase == "cycle"
+                                    and args.execute and args.reviewed_settings and not args.frame):
+        p.error("--session-review requires a reviewed cycle run")
     from gf2_locked import no_pending
     from mumu_guest import Guest, config, require_execution, stop, utcnow
     from project_paths import runtime_root
@@ -531,7 +579,12 @@ def main(argv=None):
                     need(guest.identity() == ident, "GF2 guest changed")
                 _,_,tasker,observe = native_session(root,src,guest,classifier=classify)
                 if args.action == "run":
-                    report = run_scope(root,args.phase,ident,check,tasker,observe,utcnow,day,save)
+                    kwargs = {}
+                    if args.session_review is not None:
+                        need(0 < args.session_review.stat().st_size <= 16384, "Invalid session review")
+                        kwargs["session_review"] = json.loads(args.session_review.read_text("utf-8-sig"))
+                        need(isinstance(kwargs["session_review"], dict), "Expected a session review object")
+                    report = run_scope(root,args.phase,ident,check,tasker,observe,utcnow,day,save,**kwargs)
                 elif args.action == "resume-monitor":
                     need(args.phase == "cycle" and not args.reviewed_settings, "Resume only cycle observation")
                     require_execution("gf2")

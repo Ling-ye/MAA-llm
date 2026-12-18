@@ -98,6 +98,56 @@ class ValleyTransferTests(unittest.TestCase):
         self.assertFalse(result["tail_payment_received"])
         self.assertFalse(result["script_executed_game_action"])
 
+    def test_capped_quote_requires_the_exact_single_native_pack(self):
+        from endfield_cloud_regions import DEPOT_SUBMIT, reserved_pack_button
+        from maa_source import PINS
+        from PIL import Image
+        import os
+        day = "2026-01-02"
+        node = "TestArea"
+        state = self.root / "state"
+        state.mkdir(exist_ok=True)
+        stem = state / f"endfield-cloud-depot-{day}-{node}-manual_pack_reserved.json"
+        target = state / "reserved.json"
+        target.write_bytes(b"{}")
+        run = self.root / "runs" / "fixture"
+        run.mkdir(parents=True)
+        before = dict(node=node, region="wuling", item_name="灼铜装备原件", item_volume=500, quantity=24,
+                      capacity=12000, stock_quantity=90000, game_day=day, evidence={"path":"first.png"})
+        entry, config = DEPOT_SUBMIT["manual_pack_reserved"]
+        override = reserved_pack_button(entry, config, before)
+        override["DotReservedDepotStart"] = {"next":[entry], "timeout":3000}
+        request = dict(controller="CloudWeb", node=node, game_day=day, entry="DotReservedDepotStart",
+                       commit=PINS["endfield"][2], reservation_sha256=v.e.sha(target.read_bytes()), override=override)
+        info = dict(request, status="awaiting_order_review", run=str(run))
+        for role, name, color in (("before", "first.png", "red"), ("after", "last.png", "green")):
+            src = run / (role + ".png")
+            Image.new("RGB", (1280, 720), color).save(src)
+            (self.root / name).write_bytes(src.read_bytes())
+            info[role+"_sha256"] = v.e.sha(src.read_bytes())
+        os.utime(run/"after.png", (1000,1000))
+        def mark(seconds):
+            return {"captured_at": dt.datetime.fromtimestamp(seconds, dt.timezone.utc).isoformat()}
+        proof = dict(same_quote_reopened=True, capped_inventory_reviewed=True, packed_quantity_seen=24)
+        quote = dict(stock_quantity=90000, production_review=proof, evidence=dict(mark(1003),path="last.png"),
+                     supporting_evidence={"item_identity": mark(1001), "quoted_node": mark(1002)})
+        def check():
+            data = json.dumps(request).encode()
+            (run/"request.json").write_bytes(data)
+            info["request_sha256"] = v.e.sha(data)
+            stem.write_text(json.dumps(info), encoding="utf8")
+            proof["native_sha256"] = v.e.sha(stem.read_bytes())
+            return v.confirmed_capped_quote(self.root, target, before, quote)
+        self.assertTrue(check())
+        override[entry]["max_hit"] = 2
+        self.assertFalse(check())
+        override[entry]["max_hit"] = 1
+        Image.new("RGB", (1280, 720), "blue").save(self.root / "last.png")
+        self.assertFalse(check())
+        (self.root / "last.png").write_bytes((run / "after.png").read_bytes())
+        stem.with_name(stem.name.replace("manual_pack", "manual_transfer")).touch()
+        self.assertFalse(check())
+
     def test_cloud_transfer_rejects_a_pc_frame(self):
         with self.assertRaises(v.e.Blocked):
             v.record(self.root,self.node,"observe",self.frame("posted_waiting"),moment=self.time,transport="cloud")

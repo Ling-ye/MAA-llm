@@ -265,7 +265,7 @@ def close_idle_manager(guest):
 
 def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument("action", choices=("session","start","resume-boot","close",
+    p.add_argument("action", choices=("session","session-guest","start","resume-boot","close",
                                       "start-guest","resume-guest","enter-title","enter-commission","close-guest"))
     p.add_argument("--close-idle-manager", action="store_true", help="On handoff, also close the manager if every VM is stopped")
     p.add_argument("--probe-proof")
@@ -277,8 +277,8 @@ def main(argv=None):
         need(closing or (a.partial_close_reason is None and not a.close_idle_manager), "close options require a close action")
         need(closing or (a.probe_proof is None and not a.reviewed_frame),
              "external proof options are only accepted by a close action")
-        if a.action == "session":
-            result = locked_session()
+        if a.action in ("session", "session-guest"):
+            result = guest_host_session() if a.action == "session-guest" else locked_session()
         else:
             require_execution("gf2")
             guest = Guest(ROOT, "gf2", config("gf2"))

@@ -74,8 +74,13 @@ class PortableSafetyTests(unittest.TestCase):
 
  def test_relative_installation_resolves_from_project(self):
   self.local({'source_root':'tools/upstream'})
-  with patch.object(paths,'PROJECT',self.root):
+  with patch.dict('os.environ',MAA_SOURCE_ROOT=''),patch.object(paths,'PROJECT',self.root):
    self.assertEqual(paths.install_path('gf2'),(self.root/'tools/upstream/MaaGF2Exilium/install').resolve())
+ def test_scheduled_source_overrides_relative_installation(self):
+  self.local({'source_root':'tools/upstream'})
+  shared=self.root/'pinned'
+  with patch.dict('os.environ',MAA_SOURCE_ROOT=str(shared)),patch.object(paths,'PROJECT',self.root):
+   self.assertEqual(paths.install_path('gf2'),(shared/'MaaGF2Exilium/install').resolve())
  def test_relative_game_path_resolves_from_project(self):
   self.local({'paths':{'gf2_game':'clients/game.exe'}})
   with patch.object(paths,'PROJECT',self.root):
