@@ -2,6 +2,7 @@
   "schema": 1,
   "schedule": "05:00 Asia/Shanghai",
   "max_attempts": 3,
+  "single_dispatch": true,
   "games": [
     {"game": "arknights", "label": "明日方舟", "transport": "mumu", "instance": 0},
     {"game": "gf2", "label": "少女前线2", "transport": "mumu", "instance": 1},

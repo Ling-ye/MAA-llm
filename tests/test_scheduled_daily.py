@@ -310,6 +310,50 @@ class ScheduledDailyTests(unittest.TestCase):
             (self.root / "STOP").touch()
             self.assertFalse(hint())
 
+    def test_single_dispatch_reserves_each_selection_once_under_batch_lock(self):
+        with patch.dict(POLICY, single_dispatch=True):
+            preview = self.step("preflight")[0]
+            self.assertNotIn("dispatch_claimed", preview)
+            path = self.root / "state/scheduled-daily" / (DAY + ".json")
+            self.assertFalse(path.exists())
+            for game in ("arknights", "gf2"):
+                grant = self.step("next")[0]
+                self.assertEqual(grant["dispatch_claimed"], [game])
+                original = path.read_bytes()
+                for action in ("next", "wait", "preflight"):
+                    response = self.step(action)[0]
+                    self.assertEqual(response["status"], "dispatch_in_progress")
+                    self.assertNotIn("dispatch_claimed", response)
+                    self.assertEqual(path.read_bytes(), original)
+                self.review(game, status="partial")
+                self.step("record", game, "report.json", True)
+                self.assertEqual(self.step("next")[0]["status"], "report_pending")
+                self.step("reported", game, execute=True)
+            self.assertEqual(self.step("wait")[0]["dispatch_claimed"], ["endfield", "azur"])
+            self.assertEqual(self.step("next")[0]["status"], "parallel_in_progress")
+            self.assertEqual(set(batch.read(path)["dispatch_claims"]), set(batch.ORDER))
+
+    def test_no_early_dispatch_between_reset_and_0500(self):
+        policy = dict(POLICY, single_dispatch=True, schedule="05:00 Asia/Shanghai")
+        early = dt.datetime(2026, 1, 1, 20, 59, tzinfo=dt.timezone.utc)
+        args = argparse.Namespace(action="next")
+        def call(when):
+            return batch.step(args, self.root, policy, observe=lambda: [], ready=self.targets, clock=when)[0]
+        self.assertEqual(call(early)["status"], "waiting")
+        args.action = "wait"
+        self.assertEqual(call(early)["status"], "waiting")
+        args.action = "preflight"
+        self.assertNotIn("dispatch_claimed", call(early))
+        self.assertFalse((self.root / "state/scheduled-daily/2026-01-02.json").exists())
+        args.action = "next"
+        self.assertEqual(call(early + dt.timedelta(minutes=1))["dispatch_claimed"], ["arknights"])
+
+    def test_single_dispatch_stops_on_orphan_claim(self):
+        path = self.root / "state/scheduled-daily" / (DAY + ".json")
+        batch.atomic_json(path, {"game_day": DAY, "results": {}, "dispatch_claims": {"gf2": {}}})
+        with patch.dict(POLICY, single_dispatch=True), self.assertRaisesRegex(ValueError, "dispatch claim"):
+            self.step("next")
+
     def test_cloud_selection_respects_blue_pause_scope(self):
         self.finish_emulators()
         stop = self.root / "state/azur-kibo/STOP"

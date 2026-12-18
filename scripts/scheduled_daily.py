@@ -15,7 +15,7 @@ from ark_rerun import rerun_plan
 from scheduled_review import AZUR_SUPPLIES, inspect_game, overview
 from game_report import HEADER, report, review_rows
 from project_paths import PROJECT, config_path, runtime_root
-from runner import atomic_json, exclusive_lock, game_day
+from runner import TZ, atomic_json, exclusive_lock, game_day
 
 ORDER = ("arknights", "gf2", "endfield", "azur")
 ROUTES = (("mumu", 0), ("mumu", 1), ("cloudweb", None), ("cloudshell", None))
@@ -547,6 +547,15 @@ def step(args, root, policy, *, observe=inventories, ready=route_ready, targets=
             if pair:
                 # Only the caller receiving parallel_ready dispatches fresh work.
                 return {"status": "parallel_in_progress", "remaining": clouds_left}, 0
+            single_dispatch = policy.get("single_dispatch", False)
+            if type(single_dispatch) is not bool:
+                raise ValueError("Invalid single_dispatch policy")
+            if (single_dispatch and policy.get("schedule") == "05:00 Asia/Shanghai"
+                    and args.action != "preflight" and now.astimezone(TZ).hour == 4):
+                return {"status": "waiting", "reason": "北京时间 05:00 前仅允许预检"}, 2
+            if single_dispatch and selected:
+                return {"status": "dispatch_in_progress", "game": selected,
+                        "instructions": "已有派发。只核原进程、账本和画面，不要重新启动或提交。"}, 0
             host = observe()
             if any(row["game"] == "worker" for row in host):
                 return {"status": "waiting", "reason": "A managed automation worker is still running"}, 2
@@ -592,16 +601,26 @@ def step(args, root, policy, *, observe=inventories, ready=route_ready, targets=
                 return {"status": "waiting", "waiting": waiting}, 2
             if (root / "STOP").exists() or game_day(clock or dt.datetime.now(dt.timezone.utc)) != day:
                 raise ValueError("STOP or game-day change during inventory; do not proceed")
+            # Bind the grant to the same locked write as selection. A preview never owns it.
+            grant = {}
+            if single_dispatch and args.action != "preflight":
+                games = [p["game"] for p in plans]
+                claimed = data.setdefault("dispatch_claims", {})
+                if not isinstance(claimed, dict) or not set(claimed) <= set(results):
+                    raise ValueError("Existing dispatch claim without a matching result")
+                for key in games:
+                    claimed[key] = {"claimed_at": now.isoformat(timespec="seconds")}
+                grant = {"dispatch_claimed": games, "game_day": day}
             if len(plans) == 2:
                 if args.action != "preflight":
                     data["cloud_pair"] = "in_progress"
                     atomic_json(state, data)
-                return {"status": "parallel_ready", "games": plans}, 0
+                return {"status": "parallel_ready", "games": plans, **grant}, 0
             game = plans[0]["game"]
             if args.action != "preflight" and selected != game:
                 data["selected"] = game
                 atomic_json(state, data)
-            return {"status": "ready", **plans[0], "waiting": waiting}, 0
+            return {"status": "ready", **plans[0], "waiting": waiting, **grant}, 0
         recordable = clouds_left if pair else [selected]
         if (not args.execute or not args.receipt or not args.game or args.game not in recordable
                 or (pending and not pair)):

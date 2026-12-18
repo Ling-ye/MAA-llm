@@ -22,6 +22,10 @@ The ordered route and maximum three attempts are in `config.example/scheduled-da
 | 终末地 | 同时通过云端日常与地区验收。排队保留原窗口，按原货位和仓库逐笔防重。 |
 | 蓝原 | 仅精确匹配探索暂停标记时使用 `--while-exploration-paused`。保留 STOP，禁止巡查。已有体力本记录先复核，补查小铺、补种、补饼、免费礼包和旅记，家园结束后再核日周活跃。 |
 
+## 同日重复触发
+
+示例配置已启用 `single_dispatch`。已有本机 `scheduled-daily.json` 的用户可在顶层设为 `true`。北京时间 04:00 换日后到 05:00 前只允许预检，`wait` 会等到 05:00。首次 `next` 或 `wait` 在原批次锁内同时记录选择和执行权，返回 `dispatch_claimed`。预检不授予执行权。单款已派发时返回 `dispatch_in_progress`，双云已派发时返回 `parallel_in_progress`。第二个调用方只能复查，禁止再开游戏或重放输入。报告待送达时优先用原清单。中断后由原监督者核对进程及单项凭据再接续，不重置执行权。此选项不授予任何额外游戏权限。
+
 ## 后台日常与当日补查
 
 先运行 `python scripts/scheduled_daily.py preflight`。模拟锁屏时仍读取实际会话状态，使用 MuMu 客户端 ADB 或专用 CloudShell 的 PrintWindow 和 PostMessage。禁止切到前台键鼠、桌面截屏或旧版 PC 适配器。保留会话实际的 locked、disconnected、unlocked 状态。后台验证不能替代真实锁屏验收。
