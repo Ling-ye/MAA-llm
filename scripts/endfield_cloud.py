@@ -1312,7 +1312,15 @@ def observe_extra(root, step, review, *, locked=False):
 
 def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument("action", choices=("plan", "describe", "launch", "close", "capture", "inspect", "run", "status", "audit", "verify", "observe", "reconcile-navigation", "reconcile-credit-label", "reconcile-tier-five", "regional-audit", "regional-plan", "regional-tickets", "regional-recycle-verify", "regional-recycle", "regional-depot-submit", "inspect-cargo", "cargo-check", "credit-plan", "credit-auto", "currency-check", "currency-auto"))
+    exploration = ("explore-plan", "explore-status", "explore-audit", "explore-probe",
+                   "explore-run", "explore-pause", "explore-resume")
+    p.add_argument("action", choices=(*exploration, "plan", "describe", "launch", "close", "capture", "inspect", "run", "status", "audit", "verify", "observe", "reconcile-navigation", "reconcile-credit-label", "reconcile-tier-five", "regional-audit", "regional-plan", "regional-tickets", "regional-recycle-verify", "regional-recycle", "regional-depot-submit", "inspect-cargo", "cargo-check", "credit-plan", "credit-auto", "currency-check", "currency-auto"))
+    p.add_argument("--region", help="Exploration only: area ID, area name, WL or VL")
+    p.add_argument("--point", help="Explore one area/marker ID, including its prerequisite if present")
+    p.add_argument("--limit", type=int, help="Exploration point sample size")
+    p.add_argument("--locked", action="store_true", help="Require WTS locked throughout the run")
+    p.add_argument("--revisit", action="store_true", help="Resurvey misses without repeating submissions")
+    p.add_argument("--hazards-only", action="store_true", help="Limit exploration to temporary alluvia with one linked chest")
     p.add_argument("--step", default="recover-activity-rewards")
     p.add_argument("--home-evidence", type=Path)
     p.add_argument("--review", type=Path)
@@ -1337,6 +1345,9 @@ def main(argv=None):
         else:
             print(json.dumps(value, ensure_ascii=False, indent=2))
     try:
+        if a.action not in exploration and (a.region is not None or a.point is not None or
+                a.limit is not None or a.locked or a.revisit or a.hazards_only):
+            raise ValueError("Exploration options require an explore-* command")
         src = checkout("endfield")
         transaction = definition(a.review) if a.review else None
         if a.action == "cargo-check":
@@ -1346,7 +1357,10 @@ def main(argv=None):
             report = inspect_saved(runtime_root(), a.review)
             output(report)
             return 0 if report["status"] == "consistent" else 2
-        if a.action == "audit":
+        if a.action in exploration:
+            from endfield_explore import dispatch
+            report = dispatch(a)
+        elif a.action == "audit":
             from endfield_cloud_audit import audit
             report = audit(runtime_root(), game_day())
         elif a.action == "regional-plan":
@@ -1541,6 +1555,8 @@ def main(argv=None):
                     else:
                         report = run_task(root, src, a.step, a.home_evidence, transaction, resume_tracked=a.resume_tracked, resume_price=a.resume_price, recover_valley=a.recover_valley_scan, finish_form=a.finish_reviewed_sell, resume_monitoring=a.resume_monitoring, finish_monitor_maps=a.finish_monitor_maps)
         output(report)
+        if a.action in exploration and report.get("status") in ("blocked","unknown","failed"):
+            return 2
         return 2 if (a.action in ("audit", "regional-audit") and not report["verified_complete"]) or (a.action == "regional-tickets" and report["status"]!="verified") or report.get("status") in ("failed", "unknown") else 0
     except (OSError, RuntimeError, ValueError, ImportError, KeyError, subprocess.SubprocessError) as exc:
         output({"status": "blocked", "reason": str(exc)})

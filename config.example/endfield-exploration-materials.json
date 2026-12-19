@@ -1,0 +1,7 @@
+{
+  "account": "<local account hash>",
+  "image": "runs/<local-run>/<reviewed-frame>.png",
+  "sha256": "<local image digest>",
+  "pairs": [],
+  "additional": []
+}

@@ -7,6 +7,36 @@ from endfield_common import (ROOT, APP, VERSION, FRAMEWORK, day, now, instance_i
     live_versions, idle_states, capture, log_position, collect_log, safety_errors, task_body)
 from endfield_safe import state_success
 
+
+# Exploration is deliberately disjoint from daily transactions and material farming.
+EXPLORATION_PROMPTS = {
+    "宝箱": r"(?:开启|打开)?(?:协议)?(?:储藏箱|储物箱|宝箱)(?:[·・]?[低中高]级)?",
+    "惊喜宝箱": r"(?:开启|打开)?(?:惊喜)?(?:储藏箱|宝箱)",
+    "机关宝箱": r"(?:开启|打开)?(?:协议)?(?:储藏箱|宝箱)",
+    "电路拼图": r"(?:修复|维修|故障机器人|修复机器人|Delta型机器人|解锁电路)",
+    "调查点": r"调查|调查点|搜寻|查看包裹",
+    "情报档案": r"阅读|查看记录|收集情报|情报档案|调查",
+    "暂存能量淤积点": r"(?:激发|激活)?暂存能量淤积点|激发",
+    "能量淤积点": r"(?:激发|激活)?能量淤积点",
+    "醚质": r"(?:收集|拾取)?醚质", "塔晶": r"(?:收集|拾取)?塔晶",
+    "协议采录桩": r"(?:激活|启动)?协议采录桩(?:[·ⅡII]+)?",
+    "装备制造模板": r"(?:收集|获取)?装备制造模板", "维修灵感点": r"维修灵感点|获取灵感",
+    "待回收物品": r"待回收物品|回收物品", "压力板": r"启动机关|激活机关",
+    "引路蝴蝶": r"跟随|引路蝴蝶", "镇桩台裂隙": r"镇桩台裂隙",
+    "木箱": r"打开木箱", "侵蚀核心": r"清除侵蚀核心",
+}
+EXPENSE = re.compile(r"消耗|理智|付费|购买|消費|建造|建设|放置设施|使用.*(?:道具|回收器|许可|密钥|探测器)|重度能量淤积|源石支付|充值|制作|复活|抽取|提交材料")
+
+
+def explore_prompt(kind, prompts, dialog):
+    """Return one intent only when a single, unambiguous free interaction is shown."""
+    texts = [re.sub(r"\s+", "", t) for t in prompts]
+    if EXPENSE.search("".join(texts)+dialog):
+        return "cost"
+    if len(texts) == 1 and re.fullmatch(EXPLORATION_PROMPTS.get(kind, r"(?!)"), texts[0]):
+        return "interact"
+    return "observe"
+
 POLICY_SHA256 = "8ceb7a90dc4249232fa18ac1948137575f8c16e17b4e8e5ee97c3f807b23bd85"
 PHASES = ("gifts", "delivery", "tail", "recycle", "credit-claim", "credit-buy", "credit-refresh", "credit-review")
 CREDIT_STOP = ("AutoGetCredits", "CreditShoppingBuyPriority2", "CreditShoppingBuyPriority3",
