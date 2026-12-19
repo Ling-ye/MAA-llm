@@ -47,6 +47,8 @@ def mumu_review(root, game, now):
         result["review_order"].extend(["daily-rewards", "weekly-rewards"])
     else:
         from mumu_daily import GF2_DAILY_REQUIRED, GF2_WEEKLY_CHECKS
+        if "event_review" in state:
+            result["event_review"] = state["event_review"]
         required = ("targeted-study", "rest-room-order", *GF2_DAILY_REQUIRED, *GF2_WEEKLY_CHECKS)
         result["unreviewed"] = [key for key in required if key not in result["do_not_repeat"]]
         result["optional_claims_to_review"] = [
@@ -122,6 +124,18 @@ def overview(root, data, order, now):
         evidence = entry.get("evidence", {})
         games[game] = {"outcome": evidence.get("status", "unrecorded"),
                        "reported": entry.get("reported", False), **inspect_game(root, game, now)}
+        if game == "gf2" and "event_review" in games[game]:
+            review = games[game]["event_review"]
+            # A mention can include unfinished work. Never promote prose to a receipt.
+            for reward in review["rewards"]:
+                if reward["status"] != "unreviewed":
+                    continue
+                mentions = [r for r in evidence.get("checklist") or [] if isinstance(r, dict)
+                            and any(reward["event"] in str(value) for value in r.values())]
+                if mentions:
+                    reward["prior_report_for_review_only"] = mentions
+                    if reward["id"] in games[game]["optional_claims_to_review"]:
+                        games[game]["optional_claims_to_review"].remove(reward["id"])
     return {"status": "review_only", "game_day": day, "stop": (root / "STOP").exists(),
             "selected": data.get("selected"), "cloud_pair": data.get("cloud_pair"),
             "pending_reports": [g for g in results if not results[g]["reported"]],

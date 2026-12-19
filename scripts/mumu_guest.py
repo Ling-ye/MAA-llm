@@ -599,9 +599,9 @@ def gesture(root, guest, action, receipt, xy, *, reviewed, navigation, item, aut
         if item:
             guard_native_overlap(root,item,utcnow())
             from gf2_zero_stamina import key_format
-            from mumu_daily import item_checks, load_record
+            from mumu_daily import item_checks, review_record
             item_checks("gf2", item)
-            row = load_record(root,"gf2",item,utcnow())
+            row = review_record(root,"gf2",item,utcnow())
             before = row.get("before", {}) if row else {}
             need(row and row.get("status") == "reserved" and before.get("binding") ==
                  {"vm_index":guest.cfg["vm_index"],"serial":guest.cfg["serial"]},
@@ -609,13 +609,18 @@ def gesture(root, guest, action, receipt, xy, *, reviewed, navigation, item, aut
             if before.get("guest_identity"):
                 need(before["guest_identity"] == expected["identity"],
                      "guest identity changed since item reservation")
-            from gf2_calendar import FREE_EVENTS, check_event_reward, RELIC_SUPPLY, relic_open, CN
+            from gf2_calendar import FREE_EVENTS, OBSERVE_ONLY, check_event_reward, check_open, RELIC_SUPPLY, relic_open, CN
+            need(item not in OBSERVE_ONLY, "No guest action for observation-only rewards")
+            if item == "echo-plan-signin":
+                check_open(item, utcnow())
             if item == RELIC_SUPPLY:
                 now = utcnow()
                 need(action == "source-free-claim" and relic_open(now) and now.astimezone(CN).hour != 4
                      and before["facts"].get("price") == 0 and before["facts"].get("control") == "领取",
                      "Suomi supply requires in-window native recognition, never coordinates")
             if item in FREE_EVENTS:
+                from mumu_daily import game_day
+                need(before["day"] == game_day(utcnow()), "Event reservation must be from today")
                 check_event_reward(item,before["facts"],utcnow())
                 event_probe = proof(root, before["guest_proof"]["path"], "gf2", guest.cfg, stamp(before["at"]))
                 need(action == "tap" and list(xy) == before["facts"]["confirm_xy"]

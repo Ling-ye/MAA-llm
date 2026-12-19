@@ -29,6 +29,18 @@
 - `squad-duty-order` 与战斗奖励各算一项。核对该项已完成、每日指标 1/1 单行有红色按钮，记录 `label`、`progress`、`confirm_xy` 和 `orders_before`。核对领取后增加一项，以及奖励凭据。休息室优先使用实际标签「每日指标：休息室」。
 - `gf2_calendar.py` 列出已支持的单项活动奖励。当期开放、同一页面且明确可领的免费项才可预约。前线召集令仅核对当前首行，按独立任务记录领取前后积分。列表改变先复读。600 档另验宝箱勾和奖励。荣光议程按当日高亮格验收奖励和领取勾，不使用获得的许可。没有支持的档位只记录。
 
+### 巧思茶歇任务奖励
+
+先在「其他途径」核实寻宝等独立来源，再回「获取蛋糕」。同日只预约一批 `tea-cake-earned`，尽量放在当日体力结算之后。核实可领取的各行和总量，跳过前往、助力和额外奖励。额外奖励会跳转网页，不消耗半夏券。领取后核对蛋糕奖励弹窗，使用固定内嵌 Python 执行 `gf2_reward_claim.py dismiss --item tea-cake-earned --execute`。只认原预约和双文字识别。验收绑定返回的 `reward` 与新任务页，检查蛋糕差额及可领取项已经清空。
+
+### 周年奖励只读核实
+
+定时报告说已领但缺少独立凭据时，用新的完整客端探针核实已领取标记。仅在有权限且没有未决动作时，用 `mumu_daily.py observe --game gf2 --item <键> --review <审核文件>` 留证。沿用完整审核字段和 `probe_proof`，不填写坐标。没有清晰标记则保持未核实。
+
+- 对照 `supervised_review.reward_checks` 的 `event` 和 `objective` 原样填入事实。已领取用 `observation=already_done`，按清单核对前后条件、`prior_completion_visually_confirmed`、`claimed_mark_visible` 和整数 `price=0`。
+- 荣光议程和回响计划另填当日 `slot` 与 `current_day_slot=true`，分别限制在第 1 至 7 格、第 1 至 12 格。已存在的预约仍须走原验收。
+- `celebration-gift`、`celebration-supply`、`reunion-poster`、`frontline-800` 和 `frontline-1000` 仅允许观察。两个宝箱还须填写整数 `points`。积分不足且锁定时填 `observation=ineligible`、`reason=insufficient_points`、`locked_visible=true`、`exact_ineligibility_visually_confirmed=true`，不填已领标记。积分增长后可重新核实。
+
 ### 危区探遗每日补给
 
 当期活动在官服 1920×1080、深度 2 实测。先核对“危区探遗 → 索米的关怀”左侧每日补给。仅限深度 1 至 3，按北京时间 05:00 分日，04:00 到 05:00 暂停提交。若无资格或识别不符，不进入探索、不刷新、不使用右侧紧急援助。

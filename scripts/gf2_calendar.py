@@ -3,6 +3,8 @@ from datetime import datetime, timedelta, timezone
 
 CN = timezone(timedelta(hours=8))
 RELIC_SUPPLY = "relic-daily-supply"
+ANNIVERSARY_START = datetime(2026, 12, 15, 12, tzinfo=CN)
+ANNIVERSARY_END = datetime(2027, 1, 26, 9, tzinfo=CN)
 
 
 def relic_open(now):
@@ -40,7 +42,7 @@ def review_plan(now=None):
             modes.extend(["茶歇时光与资深猎人，核对每 60 点进度",
                           "活动层寻宝 30 份，回看其他途径",
                           "每日订单、今日要务、扩编实练和运动奖励"])
-    if datetime(2026, 12, 15, 12, tzinfo=CN) <= now < datetime(2027, 1, 26, 9, tzinfo=CN):
+    if ANNIVERSARY_START <= now < ANNIVERSARY_END:
         signins.extend(["庆典特别馈赠", "欢聚乐章", "前线召集令"])
         if now < datetime(2027, 1, 1, 5, tzinfo=CN):
             signins.append("回响计划")
@@ -49,6 +51,7 @@ def review_plan(now=None):
             modes.append("同行预演，按莉丝贝特、针、威玛西娜、埃芙各自的首通勾核对")
         if relic_open(now):
             modes.append("危区探遗，深度不超过 3 时复核索米的关怀每日补给")
+            modes.append("深境回响，探遗深度至少 5 时检查突破目标、撤离评级与筹码兑换")
         if now < datetime(2026, 12, 21, 5, tzinfo=CN):
             modes.append("裂变·补给作战和心智勘测，分别核实今日加成次数")
         if now >= datetime(2026, 12, 21, 5, tzinfo=CN):
@@ -62,13 +65,17 @@ def review_plan(now=None):
             modes.append("维护后复查下篇、迭代回廊和妄想大冒险的实际开放时间")
         if now < datetime(2026, 12, 28, 5, tzinfo=CN):
             modes.append("霁色协约免费档")
+            modes.append("霁色协约按累计登录天数查上排每一格，前几天也可能漏领，保留下排进阶激励")
         if datetime(2026, 12, 17, 5, tzinfo=CN) <= now < datetime(2027, 1, 4, 5, tzinfo=CN):
             modes.append("拓界征途个人委托")
+            modes.append("拓界征途查拓荒、征讨和阶段奖励，不代班组选择势力")
+            modes.append("拓界征途进入事项的开拓目标页，按势力影响力每 20% 查奖励，个人经验另算")
     if datetime(2026, 12, 15, 9, tzinfo=CN) <= now < datetime(2026, 12, 21, 5, tzinfo=CN):
         exchange.append("直播重连世界海（仅兑换）")
     return {
         "as_of": now.isoformat(timespec="minutes"),
         "signins": signins, "check_availability": modes, "exchange": exchange,
+        "reward_checks": reward_checks(signins, now),
         "shop_checks": shop_checks(),
         "optional_claims": [RELIC_SUPPLY] if relic_open(now) and now.hour != 4 else [],
         "before_cycle": ["现场核对活动页和订单缺额", "调度储备和自然恢复空间",
@@ -83,23 +90,101 @@ def review_plan(now=None):
 # Only individual, already-earned free rewards on the reviewed event pages.
 FREE_EVENTS = {
     "tea-cake-earned": ("巧思茶歇", "获取蛋糕", None),
-    "frontline-600": ("前线召集令", "600档", None),
     "frontline-login": ("前线召集令", "每日签到", 10),
     "frontline-simulation": ("前线召集令", "模拟作战", 20),
     "frontline-stamina": ("前线召集令", "情报拼图120", 30),
     "frontline-supply": ("前线召集令", "补给作战", 20),
     "frontline-puzzle": ("前线召集令", "情报拼图900", 120),
+    "frontline-600": ("前线召集令", "600档", None),
     "glory-signin": ("荣光议程", "专访许可", None),
 }
+
+
+# These pages can be reviewed after a manual claim. They have no input controls.
+OBSERVE_ONLY = {
+    "frontline-800": ("前线召集令", "800档"),
+    "frontline-1000": ("前线召集令", "1000档"),
+    "celebration-gift": ("庆典特别馈赠", "专访许可和访问许可各10张"),
+    "celebration-supply": ("庆典补给", "星眷庆典专访许可10张"),
+    "reunion-poster": ("欢聚乐章", "雪中夜想曲纪念海报"),
+}
+ONCE = {"frontline-600", "frontline-puzzle", *OBSERVE_ONLY}
+SIGNIN_SLOTS = {"glory-signin": 7, "echo-plan-signin": 12}
+EVENT_ITEMS = {*FREE_EVENTS, *OBSERVE_ONLY, RELIC_SUPPLY, "echo-plan-signin"}
+
+
+def reward_checks(signins, now):
+    checks = []
+    events = {key: value[:2] for key, value in FREE_EVENTS.items()}
+    events.update(OBSERVE_ONLY)
+    events["echo-plan-signin"] = ("回响计划", "当日签到")
+    if relic_open(now):
+        events[RELIC_SUPPLY] = ("危区探遗", "索米的关怀每日补给")
+    for key, (title, objective) in events.items():
+        if key == "tea-cake-earned":
+            if not ANNIVERSARY_START <= now < datetime(2027, 1, 26, 5, tzinfo=CN):
+                continue
+        elif key != RELIC_SUPPLY and title not in signins:
+            continue
+        checks.append({"id": key, "event": title, "objective": objective,
+                       "scope": "event" if key in ONCE else "daily",
+                       "observe_only": key in OBSERVE_ONLY})
+    return checks
+
+
+def event_review(plan, rows):
+    by_id = {row["id"]: row for row in rows}
+    checks = []
+    for check in plan["reward_checks"]:
+        row = by_id.get(check["id"], {})
+        entry = {**check, "status": row.get("status", "unreviewed"), "period": row.get("period")}
+        if "reason" in row:
+            entry["reason"] = row["reason"]
+        checks.append(entry)
+    reset_gap = datetime.fromisoformat(plan["as_of"]).hour == 4
+    pending = {c["id"] for c in checks if not reset_gap and c["status"] in ("unreviewed", "observed_ineligible")}
+    order = ("celebration-supply", "celebration-gift", "reunion-poster", *SIGNIN_SLOTS,
+             RELIC_SUPPLY, "frontline-login")
+    return {"rewards": checks, "check_availability": plan["check_availability"],
+            "before_cycle_review": [key for key in order if key in pending],
+            "after_cycle_review": [c["id"] for c in checks if c["id"] in pending and c["id"] not in order],
+            "exchange": plan["exchange"], "automatic_input": False,
+            "reset_gap": reset_gap}
+
+
+def check_open(item, now):
+    from supervised_evidence import need
+    check = next((c for c in review_plan(now)["reward_checks"] if c["id"] == item), None)
+    need(check and now.astimezone(CN).hour != 4, "Event closed or near daily reset")
+    return check
+
+
+def check_observation(item, facts, now, outcome):
+    from supervised_evidence import integer, need
+    check = check_open(item, now)
+    need((item in OBSERVE_ONLY or item in SIGNIN_SLOTS)
+         and facts.get("event") == check["event"] and facts.get("objective") == check["objective"]
+         and integer(facts.get("price")) and facts["price"] == 0 and "confirm_xy" not in facts,
+         "Review the active free reward page")
+    if outcome == "ineligible":
+        need(item in ("frontline-800", "frontline-1000") and integer(facts.get("points"))
+             and facts["points"] < int(item.split("-")[1]) and facts.get("locked_visible") is True
+             and not facts.get("claimed_mark_visible"), "Review locked chest and insufficient points")
+        return
+    need(outcome == "already_done" and facts.get("claimed_mark_visible") is True and not facts.get("locked_visible"),
+         "Review the visible claimed mark")
+    if item in SIGNIN_SLOTS:
+        need(integer(facts.get("slot"), 1) and facts["slot"] <= SIGNIN_SLOTS[item]
+             and facts.get("current_day_slot") is True, "Review today's exact claimed sign-in slot")
+    if item.startswith("frontline-"):
+        need(integer(facts.get("points"), int(item.split("-")[1])), "Insufficient points for this chest")
 
 
 def check_event_reward(item, facts, now):
     from supervised_evidence import integer, need
     title, objective, points = FREE_EVENTS[item]
-    plan = review_plan(now)
-    active = title in plan["signins"] or (item == "tea-cake-earned"
-             and any(name.startswith("茶歇时光与资深猎人") for name in plan["check_availability"]))
-    need(active and facts.get("event") == title
+    check_open(item, now)
+    need(facts.get("event") == title
          and facts.get("objective") == objective and facts.get("price") == 0
          and integer(facts["price"]) and facts.get("current_free_reward") is True,
          "Review today's exact free event reward")

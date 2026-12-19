@@ -7,7 +7,9 @@ import unicodedata
 from pathlib import Path
 
 from gf2_material_review import resolved as material_reviewed
-from gf2_calendar import FREE_EVENTS, RELIC_SUPPLY, relic_open, review_plan
+from gf2_calendar import (ANNIVERSARY_END, ANNIVERSARY_START, EVENT_ITEMS, FREE_EVENTS, OBSERVE_ONLY,
+                          ONCE, RELIC_SUPPLY, SIGNIN_SLOTS, check_observation, check_open, event_review,
+                          relic_open, review_plan)
 from gf2_zero_stamina import (
     DESTINY_SCOPE, DESTINY_START, destiny_scope,
     HERO_BRANCH_SCOPE, HERO_SCOPE, MATERIAL_SCOPE, daily_material_scope, MODES, QUOTAS, RESULT, SCOPE, activity_review, key_format, scope_key,
@@ -88,6 +90,7 @@ ITEMS = {
         "squad-duty-order": ("daily_duty_one_of_one single_free_reward", "daily_duty_reward_claimed"),
         RELIC_SUPPLY: ("current_free_reward single_reward", "today_claimed five_items_checked"),
         **{event: ("current_free_reward single_reward", "reward_observed") for event in FREE_EVENTS},
+        **{event: ("single_reward", "claimed_mark_visible") for event in OBSERVE_ONLY},
         "echo-plan-signin": ("echo_plan_visible selected_current_day free_reward_only", "same_slot_claimed"),
         "prewar-signin": ("active_prewar_supply selected_current_day", "current_signin_claimed"),
         "daily-rewards": ("daily_activity_rewards_only", "daily_activity_goal_met all_reward_tiers_accounted"),
@@ -135,6 +138,8 @@ SKIP = {
     "sanity-event-stage": {"stage_closed", "auto_deploy_unavailable", "no_eligible_resource"},
     "event-material": {"event_closed", "no_eligible_resource", "stage_unavailable"},
     "echo-plan-signin": {"event_closed", "not_yet_available"},
+    "frontline-800": {"insufficient_points"},
+    "frontline-1000": {"insufficient_points"},
     "prewar-signin": {"event_closed", "not_yet_available"},
     "dispatch-stored-puzzle": {"nothing_stored", "would_overflow"},
     "dispatch-production": {"nothing_stored"},
@@ -190,6 +195,8 @@ def checklist(game):
                  "after_roles": ["primary", "drink_effect"]} if item == "tea" else {}),
             **({"reset_cn": "05:00", "optional_explicit_scope": True, "after_roles": ["primary","reward"]}
                if item == RELIC_SUPPLY else {}),
+            **({"period": "event"} if item in ONCE else {}),
+            **({"observe_only": True} if item in OBSERVE_ONLY else {}),
             **({"before_roles": ["primary", "recipe"], "after_roles": ["primary", "meal_effect"],
                  "ineligible_roles": ["primary", "regular"]} if item == "cooking" else {})}
             for item, (before, after) in ITEMS[game].items()]
@@ -212,15 +219,17 @@ def current_items(root, game, now):
 
 def route(game, now=None):
     now = now or dt.datetime.now(TZ)
+    plan = review_plan(now) if game == "gf2" else None
+    active = {c["id"] for c in plan["reward_checks"]} if plan else set()
     return {"game": game, "transport": "mumu", "package": PACKAGES[game],
             "reviewed_maa_version": VERSIONS[game], "validation": VALIDATION[game],
             "native_fallback": False, "game_action_performed": False,
             "automatic_game_input": False,
             **({"rerun": rerun_plan(now)} if game == "arknights" else {}),
-            "checklist": [row for row in checklist(game) if (row["id"] != RELIC_SUPPLY or relic_open(now)) and not (
+            "checklist": [row for row in checklist(game) if (row["id"] in active or row["id"] not in EVENT_ITEMS) and not (
                 game == "gf2" and row["id"] == "event-material" and
                 now >= HEATDEATH_END)],
-            **({"supervised_review": review_plan(now),
+            **({"supervised_review": plan,
                 "opt_in_activity_scope": {
                 "automatic": False, "required_input": "explicit one-stage scope",
                 "modes": sorted(MODES), "quota_types": sorted(QUOTAS),
@@ -269,12 +278,27 @@ def load_record(root, game, item, now):
     return record
 
 
+def review_record(root, game, item, now):
+    """Keep original daily paths. Never reopen a previous day's attempt for writing."""
+    record = load_record(root, game, item, now)
+    if game != "gf2" or item not in ONCE or not ANNIVERSARY_START <= now < ANNIVERSARY_END:
+        return record
+    first = ANNIVERSARY_START.date()
+    day = dt.date.fromisoformat(game_day(now))
+    for offset in range(1, (day - first).days + 1):
+        previous = load_record(root, game, item, now.astimezone(TZ) - dt.timedelta(days=offset))
+        if previous and previous["status"] != "observed_ineligible":
+            need(not record, "Conflicting event receipts; inspect all attempts")
+            record = previous
+    return record
+
+
 def reported_state(root, game, now):
     rows = []
     for item in current_items(root, game, now):
         try:
-            record = load_record(root, game, item, now)
-            row = {"id": item, "period": period(item, now),
+            record = review_record(root, game, item, now)
+            row = {"id": item, "period": record["period"] if record and item in ONCE else period(item, now),
                    "status": record["status"] if record else "unreviewed"}
             if game == "gf2" and material_reviewed(root, item, now, record):
                 row["resolution"] = "reviewed_no_submission"
@@ -289,6 +313,7 @@ def reported_state(root, game, now):
                    if row["status"] in {"reserved", "unknown", "blocked_invalid_receipt"}
                    and row.get("resolution") != "reviewed_no_submission"]
         report["review_before_input"] = pending
+        report["event_review"] = event_review(report["supervised_review"], rows)
         opt = report["opt_in_activity_scope"]
         batch = opt.get("reviewed_material_batch")
         if batch:
@@ -346,9 +371,13 @@ def gf2_daily_completion(root, now, *, bind=None):
         row = {"id": item, "period": period(item, now), "required": required_item,
                "status": "unreviewed"}
         try:
-            record = load_record(root, "gf2", item, now)
+            record = review_record(root, "gf2", item, now)
             if record is not None:
+                if item in ONCE:
+                    row["period"] = record["period"]
                 status = row["status"] = record["status"]
+                if status == "observed_ineligible":
+                    row["reason"] = record.get("reason")
                 if status in ("reserved", "unknown"):
                     if material_reviewed(root, item, now, record):
                         row["resolution"] = "reviewed_no_submission"
@@ -404,6 +433,7 @@ def gf2_daily_completion(root, now, *, bind=None):
             "blocked_items": blocked, "unresolved_attempts": pending,
             "next_review": blocked[0] if blocked else None,
             "ineligible_reviewed": follow_up,
+            "event_review": event_review(review_plan(now), rows),
             "items": rows, "game_action_performed": False, "auto_replay": False}
 
 
@@ -729,7 +759,10 @@ def mutate(root, game, item, action, review, reason, now, *, authorize=require_e
         raise Blocked("Endfield Android login/workflow not validated; plan/status only")
     with exclusive_lock(root/"state/pipeline.lock"):
         need(not (root/"STOP").exists(), "STOP exists")
-        previous = load_record(root, game, item, now)
+        previous = review_record(root, game, item, now)
+        need(item not in ONCE or not previous or previous["period"] == period(item, now),
+             "Previous event attempt or claim; do not replay")
+        need(item not in OBSERVE_ONLY or action == "observe", "This reward is observation only")
         path = path_for(root, game, item, now)
         lf_recovery = action == "recover-lf"
         if lf_recovery or (previous and previous.get("lf_original")):
@@ -797,10 +830,13 @@ def mutate(root, game, item, action, review, reason, now, *, authorize=require_e
                 need(previous.get("reason") == "no_permit",
                      "protected or already running recruitment slot is terminal for this day")
             for other_game in ITEMS:
+                read = review_record if game == other_game else load_record
                 for other_item in current_items(root, other_game, now):
                     if (other_game, other_item) == (game, item):
                         continue
-                    other = load_record(root, other_game, other_item, now)
+                    other = read(root, other_game, other_item, now)
+                    if game == other_game and other_item in ONCE:
+                        need(not other or other["status"] != "unknown", "Resolve previous event attempt first")
                     need(not other or other["status"] != "reserved",
                          "another supervised item still reserved; finish or mark unknown first")
             all_true(facts, scope + " current_exact_item_eligible")
@@ -848,8 +884,9 @@ def mutate(root, game, item, action, review, reason, now, *, authorize=require_e
                 need(obs.get("guest_proof"), "Full event proof required")
                 check_event_reward(item, facts, now)
             if item == "echo-plan-signin":
+                check_open(item, now)
                 xy = facts.get("confirm_xy")
-                need(obs.get("guest_proof") and integer(facts.get("slot"), 1)
+                need(obs.get("guest_proof") and integer(facts.get("slot"), 1) and facts["slot"] <= SIGNIN_SLOTS[item]
                      and facts.get("event") == "回响计划" and type(facts.get("price")) is int
                      and facts["price"] == 0 and isinstance(xy, list) and len(xy) == 2
                      and all(integer(v, 1) for v in xy) and 1640 <= xy[0] <= 1810 and 190 <= xy[1] <= 865,
@@ -902,19 +939,30 @@ def mutate(root, game, item, action, review, reason, now, *, authorize=require_e
                 need(facts.get("slot") == start["facts"]["slot"] and "reward" in obs["screens"],
                      "Review prewar reward and same slot claimed")
             specific_review(item, action, obs, previous)
-            if item == RELIC_SUPPLY:
+            if item in (RELIC_SUPPLY, "tea-cake-earned"):
                 from mumu_guest import load
                 key = load(contained(root, start["guest_proof"]["path"]))["integrity_sha256"]
                 dismissal = load(contained(root, f"state/guest-steps/{key}-dismiss.json"))
                 need(dismissal == seal(dismissal) and dismissal["item"] == item
                      and dismissal["original_probe"] == key
                      and dismissal["reward"]["frame"]["sha256"] == obs["screens"]["reward"]["sha256"],
-                     "Suomi loot must match the original dismissal evidence")
+                     "Loot must match the original dismissal evidence")
             data = {**previous, "status": "verified", "after": obs}
             if "study_settlement" in obs:
                 data["history"] = [previous]
         elif action == "observe":
-            need(item not in FREE_EVENTS, "Event row requires its own reservation")
+            if item in OBSERVE_ONLY or (item in SIGNIN_SLOTS and review.get("observation") == "already_done"):
+                seen = stamp(obs["screens"]["primary"]["captured_at"])
+                need(obs.get("guest_proof") and game_day(seen) == game_day(now)
+                     and seen.astimezone(TZ).hour != 4, "Need a full current event proof")
+                check_open(item, seen)
+                check_observation(item, facts, now, review.get("observation"))
+                if previous and previous["status"] == "observed_ineligible":
+                    old = previous["observation"]
+                    need(seen > stamp(old["at"]) and obs["screens"]["primary"]["sha256"] !=
+                         old["screens"]["primary"]["sha256"], "Need a newer chest frame after earning points")
+            else:
+                need(item not in FREE_EVENTS, "Event row requires its own reservation")
             need(not key_format(item), "activity results require individual reservation and verification")
             need(not previous or previous["status"] == "observed_ineligible",
                  "existing attempt or terminal result cannot be replaced")

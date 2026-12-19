@@ -462,10 +462,14 @@ def route_plan(game, hits, policy, day=None, now=None):
             "核对行动手册 100 活跃与五档领取。最后运行 daily-audit 和 regional-audit，未通过的单独报告。",
         ])
     if game == "gf2":
-        from gf2_calendar import review_plan
-        result["supervised_review"] = review_plan(now)
         from mumu_daily import route
-        batch = route("gf2", now)["opt_in_activity_scope"].get("reviewed_material_batch")
+        daily = route("gf2", now)
+        result["supervised_review"] = daily["supervised_review"]
+        if daily["supervised_review"]["reward_checks"]:
+            result["manual_checklist"].append(
+                "按 ledger_review.event_review 的 before_cycle_review 查签到赠礼，循环后按 after_cycle_review "
+                "先核任务积分再查宝箱。只读项只核实已领标记。缺项不代表未领，换日间隔暂停领奖。")
+        batch = daily["opt_in_activity_scope"].get("reviewed_material_batch")
         if batch:
             result["reviewed_material_batch"] = batch
             if batch["scope"]["stage"].startswith("LF-1-5 "):

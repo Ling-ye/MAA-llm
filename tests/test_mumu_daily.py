@@ -727,6 +727,95 @@ class MuMuDailyTests(unittest.TestCase):
         with self.assertRaises(m.Blocked):
             self.call(item, "reconcile-study", review, seconds=3601)
 
+    def test_event_review_preserves_original_receipts_and_never_replays(self):
+        import scheduled_review
+        self.now = m.stamp("2026-12-18T11:00:00+08:00")
+        items = ["frontline-600", "frontline-puzzle", "frontline-login"]
+        for item, status in zip(items, ["verified", "unknown", "verified"]):
+            path = m.path_for(self.root, "gf2", item, self.now)
+            path.parent.mkdir(parents=True, exist_ok=True)
+            m.save(path, dict(schema=1, game="gf2", item=item, period=m.game_day(self.now),
+                              status=status, before={"screens": {"primary": self.frame(self.now)}}))
+        self.now += dt.timedelta(days=1)
+        data = {"game_day": m.game_day(self.now), "results": {"gf2": {"reported": True,
+                "evidence": {"checklist": [{"detail": "荣光议程", "completed": "第 4 档已领"}]}}}}
+        audit = scheduled_review.overview(self.root, data, ["gf2"], self.now)["games"]["gf2"]
+        rows = {r["id"]: r for r in audit["event_review"]["rewards"]}
+        self.assertEqual(rows["frontline-600"]["status"], "verified")
+        self.assertEqual(rows["frontline-600"]["period"], "2026-12-18")
+        self.assertEqual(rows["frontline-login"]["status"], "unreviewed")
+        self.assertEqual(rows["glory-signin"]["status"], "unreviewed")
+        self.assertIn("prior_report_for_review_only", rows["glory-signin"])
+        self.assertEqual(audit["check_before_input"], ["frontline-puzzle"])
+        self.assertIn("frontline-puzzle", self.completion()["unresolved_attempts"])
+        for item in items[:2]:
+            with self.assertRaisesRegex(m.Blocked, "Previous event"):
+                self.call(item, "reserve")
+            self.assertFalse(m.path_for(self.root, "gf2", item, self.now).exists())
+        self.assertNotIn("frontline-600", audit["event_review"]["after_cycle_review"])
+        self.assertIn("frontline-login", audit["event_review"]["before_cycle_review"])
+        self.assertIn("frontline-800", audit["event_review"]["after_cycle_review"])
+        (self.root / "evidence/1.png").write_bytes(b"changed")
+        self.assertIn("frontline-600", m.reported_state(self.root, "gf2", self.now)["review_before_input"])
+        self.assertIsNone(m.review_record(self.root, "gf2", items[0], m.ANNIVERSARY_END))
+
+    def test_observe_chest_needs_guest_proof_and_can_recheck_after_earning_points(self):
+        self.now = m.stamp("2026-12-20T11:00:00+08:00")
+        item = "frontline-800"
+        with self.assertRaisesRegex(m.Blocked, "observation only"):
+            self.call(item, "reserve")
+        review = self.review(item, event="前线召集令", objective="800档", price=0,
+                             points=790, locked_visible=True, claimed_mark_visible=False)
+        review.update(observation="ineligible", reason="insufficient_points")
+        with self.assertRaisesRegex(m.Blocked, "full current event proof"):
+            self.call(item, "observe", review)
+        def observe(review):
+            ref = self.root / "evidence/probe.json"
+            ref.write_text("{}")
+            review["probe_proof"] = str(ref)
+            shot = review["screens"]["primary"]
+            doc = {"identity":self.binding, "captured_at":shot["captured_at"],
+                   "frame":{"path":Path(shot["path"]).relative_to(self.root).as_posix(), "sha256":shot["sha256"]}}
+            with patch("mumu_guest.proof", return_value=doc):
+                return self.call(item, "observe", review)
+        self.assertEqual(observe(review)["status"], "observed_ineligible")
+        self.now += dt.timedelta(seconds=5)
+        review = self.review(item, event="前线召集令", objective="800档", price=0, points=799)
+        review.update(observation="already_done")
+        with self.assertRaises(m.Blocked):
+            observe(review)
+        review["facts"]["points"] = 800
+        self.assertEqual(observe(review)["status"], "observed_already_done")
+        with self.assertRaises(m.Blocked):
+            observe(review)
+        self.now += dt.timedelta(days=1)
+        self.assertEqual(m.review_record(self.root, "gf2", item, self.now)["status"], "observed_already_done")
+
+    def test_event_observation_boundaries_and_no_paid_or_unreviewed_signins(self):
+        from gf2_calendar import check_observation, review_plan
+        now = m.stamp("2026-12-21T05:00:00+08:00")
+        early = now - dt.timedelta(seconds=1)
+        gap = m.event_review(review_plan(early), [])
+        self.assertTrue(gap["reset_gap"])
+        self.assertFalse(gap["before_cycle_review"] or gap["after_cycle_review"])
+        plan = m.event_review(review_plan(now), [])
+        self.assertEqual(plan["before_cycle_review"][0], "celebration-supply")
+        self.assertEqual(plan["after_cycle_review"][-3:], ["frontline-600", "frontline-800", "frontline-1000"])
+        gift = dict(event="庆典补给", objective="星眷庆典专访许可10张", price=0, claimed_mark_visible=True)
+        self.assertNotIn("celebration-supply", [c["id"] for c in review_plan(early)["reward_checks"]])
+        check_observation("celebration-supply", gift, now, "already_done")
+        for when in (early, m.ANNIVERSARY_END):
+            with self.assertRaises(m.Blocked):
+                check_observation("celebration-supply", gift, when, "already_done")
+        sign = dict(gift, event="荣光议程", objective="专访许可", slot=4, current_day_slot=True)
+        check_observation("glory-signin", sign, now, "already_done")
+        for change in (dict(slot=8), dict(price=True), dict(price=1), dict(current_day_slot=False),
+                       dict(confirm_xy=[1,2]), dict(claimed_mark_visible=False), dict(event="回响计划")):
+            with self.assertRaises(m.Blocked):
+                check_observation("glory-signin", dict(sign, **change), now, "already_done")
+        with self.assertRaises(m.Blocked):
+            check_observation("glory-signin", sign, early, "already_done")
+
     def test_calendar_free_reward_requires_exact_event_slot_and_price(self):
         from gf2_calendar import check_event_reward
         now = dt.datetime(2026,12,18,1,tzinfo=dt.timezone.utc)

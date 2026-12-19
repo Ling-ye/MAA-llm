@@ -37,6 +37,23 @@ class RelicSupplyTests(unittest.TestCase):
             with self.assertRaises(daily.Blocked):
                 daily.specific_review(self.item,"reserve",dict(self.doc,facts=dict(self.facts,**bad)),None)
 
+    def test_cake_dismissal_requires_original_full_frame_and_correct_tap(self):
+        facts = dict(event="巧思茶歇", objective="获取蛋糕", price=0, current_free_reward=True,
+                     cake_before=20, earned=5, confirm_xy=[1662,995], claimable_task_points_only=True)
+        before = dict(at=self.now.isoformat(), facts=facts, guest_identity={"pid":42},
+                      screens={"primary":{"sha256":"frame"}})
+        last = dict(item=claim.CAKE, action="tap", probe_sha256="original")
+        source = dict(identity={"pid":42}, integrity_sha256="original", frame={"sha256":"frame"})
+        claim.check_cake_submission(before, last, source)
+        for change in (dict(action="swipe"), dict(item="glory-signin"), dict(probe_sha256="other")):
+            with self.assertRaises(daily.Blocked):
+                claim.check_cake_submission(before, dict(last, **change), source)
+        for change in (dict(identity={"pid":43}), dict(frame={"sha256":"other"}), dict(navigation_anchor={"x":1})):
+            with self.assertRaises(daily.Blocked):
+                claim.check_cake_submission(before, last, dict(source, **change))
+        with self.assertRaises(daily.Blocked):
+            claim.check_cake_submission(dict(before, facts=dict(facts, price=1)), last, source)
+
     def test_native_match_requires_exact_depth_and_claim(self):
         anchors = claim.relic_controls(2)
         for (_, pattern), text in zip(anchors, ["索米的关怀","当前探遗深度2，可获取以下权益","每日补给","领取"]):
