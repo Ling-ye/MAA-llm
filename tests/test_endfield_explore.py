@@ -46,6 +46,9 @@ class Sim:
     def inspect(self, p):
         return self.view
 
+    def final_approach(self, p, view):
+        return view
+
     def arrived(self, p, view):
         return self.near
 
@@ -63,6 +66,109 @@ class Sim:
 
 
 class Maps(unittest.TestCase):
+    def test_real_tier_only_for_matching_origin(self):
+        from endfield_explore_cloud import route_origin, navigation_params, movement_overrides
+
+        zone = "Wuling_Base"
+        tier = "Wuling_L2"
+        live = dict(status=0, mapName=tier, x=12, y=13)
+        planes = {tier: (2, 3, 1, 8)}
+        self.assertEqual(route_origin(zone, (27, 21), live, planes), (tier, [12, 13]))
+        self.assertEqual(route_origin(zone, (26, 21), live, planes), (zone, [26, 21]))
+        self.assertFalse(navigation_params(zone, [])["zip"])
+        override = movement_overrides({})
+        self.assertEqual(override["MapNavigatorObstacleDevice"]["next"], [])
+        self.assertFalse(override["__MapNavigatorObstacleDevice_Interact"]["enabled"])
+
+    def test_stand_only_on_one_walkable_surface(self):
+        from endfield_explore_cloud import stand_height, nearby_stands
+
+        point = target()
+        deck = {"on_surface": True, "thin": False, "height": 8}
+
+        def probe(*decks):
+            return stand_height({"ok": True, "decks": list(decks)}, point)
+
+        self.assertEqual(probe(deck), 8)
+        for other in (dict(thin=True), dict(on_surface=False), dict(height=1), dict(height=10)):
+            self.assertIsNone(probe({**deck, **other}))
+        self.assertIsNone(probe(deck, dict(deck, height=7)))
+        candidates = list(nearby_stands(point, (20, 52)))
+        self.assertEqual(candidates[:2], [point.xy, (22.35, 52)])
+        self.assertEqual(len(set(candidates)), 9)
+
+    def test_replan_from_walkable_near_side(self):
+        from endfield_explore_cloud import Cloud
+        from unittest.mock import Mock
+
+        point = target()
+        game = Cloud.__new__(Cloud)
+        game.event = Mock()
+        game.preview = Mock()
+        game.observe = Mock()
+        game.observe.side_effect = [
+            {"ok": True, "zones": [dict(name="map02base", zone_id=2, is_tier=False)]},
+            {"ok": True, "decks": []},
+            {"ok": True, "decks": [dict(on_surface=True, thin=False, height=8)]},
+        ]
+        game.answer = {"diagnostics": [{"planned_points": [[22.35, 52, 8]]}]}
+        game.preview.return_value = 20
+        path, length = Cloud.stand_route(game, point, ex.plan_route(point)[0][1][0], (4, 52))
+        self.assertEqual(path[0]["target"], [22.35, 52])
+        self.assertEqual(path[0]["target_deck_y"], 8)
+        self.assertEqual(length, 20)
+        self.assertEqual(game.route_query["zone_id"], 2)
+
+    def test_final_step_needs_flat_direct_corridor(self):
+        from endfield_explore_cloud import flat_approach
+
+        def valid(path, **kwargs):
+            return flat_approach(
+                dict(ok=True, diagnostics=[dict(planned_points=path)], **kwargs), (21, 52), (24, 52), 8.5
+            )
+
+        start, end = [21, 52, 8], [24, 52, 8]
+        self.assertTrue(valid([start, end]))
+        self.assertFalse(valid([start, end], rope_segments=[1]))
+        for path in (
+            [start, [22, 54, 8], end],
+            [start, [24, 52, 12]],
+            [start, [24, 52, None]],
+            [],
+            [start, [22, 52, 8]],
+        ):
+            self.assertFalse(valid(path))
+
+    def test_final_step_stops_for_prompt_drift_or_no_progress(self):
+        from endfield_explore_cloud import Cloud
+        from unittest.mock import Mock
+
+        point = target()
+        game = Mock()
+        game.atlas.planes = {point.zone: (1, 0, 1, 0)}
+
+        def scene(x, **kw):
+            v = frame(**kw)
+            v.location = dict(status=0, mapName=point.zone, x=x, y=52, camRot=90)
+            return v
+
+        game.preview.return_value = 3
+        game.answer = dict(ok=True, diagnostics=[dict(planned_points=[[21, 52, 8], [24, 52, 8]])])
+        for second in (
+            scene(21, prompts=["打开"]),
+            scene(21, dialog="接取任务"),
+            scene(22),
+            scene(21, puzzle=True),
+        ):
+            game.inspect.return_value = second
+            self.assertIs(Cloud.final_approach(game, point, scene(21)), second)
+            game.take_step.assert_not_called()
+        game.inspect.return_value = scene(21)
+        game.take_step.return_value = scene(21)
+        Cloud.final_approach(game, point, scene(21))
+        game.take_step.assert_called_once()
+        self.assertEqual(game.take_step.call_args.args[1][0], "W")
+
     def test_complete_requires_each_floor_and_each_counter(self):
         from dataclasses import replace
 
@@ -608,6 +714,32 @@ class Safety(unittest.TestCase):
 
 
 class Evidence(unittest.TestCase):
+    def test_exclude_previous_entry_only_with_confirmed_bounded_detour(self):
+        a = target("传送点", "a", entry="SceneEnterWorldA")
+        b = target("传送点", "b", entry="SceneEnterWorldB")
+        options = [a, b]
+
+        def choose(dist, prev):
+            return ex.choose_entry(options, [(40, a.key, a), (dist, b.key, b)], prev)
+
+        self.assertIs(choose(55, a.entry), b)
+        self.assertIs(choose(55, None), a)
+        self.assertIs(choose(500, a.entry), a)
+        self.assertIs(ex.choose_entry(options, [], a.entry), a)
+
+    def test_match_entry_in_own_movement_window(self):
+        point = target()
+        start = self.game.save("before")
+        self.book.record(point, "moving", "start", [start])
+        t = self.book.points[point.key]["time"]
+        self.book.record(point, "unreachable", "stop", [start])
+        log = start.parent / "events.jsonl"
+        event = dict(time=t, action="task", entry="SceneEnterWorldA")
+        log.write_text(json.dumps(dict(event, time="1999")) + "\n" + json.dumps(event), encoding="utf8")
+        self.assertEqual(ex.previous_entry(self.book, point), "SceneEnterWorldA")
+        log.write_text(json.dumps(event) + "\n" + json.dumps(event), encoding="utf8")
+        self.assertIsNone(ex.previous_entry(self.book, point))
+
     def test_audit_covers_other_floor_images(self):
         image = self.game.save("upper")
         proof = {"image": str(image.relative_to(self.root)), "sha256": ex.digest(image)}
@@ -975,12 +1107,41 @@ class WholeRoute(unittest.TestCase):
         self.assertFalse(self.book.eligible(box, True))
         self.assertFalse(self.book.audit())
 
+    def test_incident_ocr_includes_left_edge_and_requires_objective(self):
+        from endfield_explore_cloud import incident_panel
+
+        def lines(roi):
+            self.assertLess(roi[0], 60)
+            return [("暂存能量淤积点", (65, 180)), ("击败出现的敌人", (65, 212))]
+
+        self.assertIn("暂存能量淤积点", incident_panel(lines))
+        for label in ("重度能量淤积点击败", "暂存能量淤积点", "击败出现的敌人"):
+            self.assertFalse(incident_panel(lambda roi: [(label, (65, 180))]))
+
+    def test_battle_without_chest_prompt_never_opens_or_restarts(self):
+        p = target("暂存能量淤积点")
+        box = target(uid="box")
+        battle = frame(dialog="暂存能量淤积点击败")
+        battle.combat = True
+        views = iter([battle, frame(), frame(), frame(), frame()])
+        self.game.inspect = lambda _: next(views)
+        self.game.fight = lambda: self.game.actions.append("fight")
+        self.game.send_once = lambda t, action, **kw: self.game.actions.append(action)
+        with patch("time.sleep"):
+            outcome = ex.clear_hazard(self.game, self.book, p, box, frame(["处理险情"]))
+        self.assertEqual(outcome, "held")
+        self.assertEqual(self.game.actions, ["处理险情", "fight", "move"])
+        self.assertFalse(self.book.eligible(p, True))
+        self.assertEqual(len(self.book.points[p.key]["images"]), 3)
+        self.assertNotIn(box.key, self.book.points)
+
     def test_fallback_only_previews_same_deck(self):
         from endfield_explore_cloud import Cloud
         from unittest.mock import Mock
 
         game = Mock()
         game.landing = None
+        game.stand_route.return_value = None
         game.preview.side_effect = [None, 18]
         point = target()
         path = ex.plan_route(point)[0][1]
@@ -989,7 +1150,7 @@ class WholeRoute(unittest.TestCase):
         self.assertEqual(approach[0]["target"], [22, 52])
         self.assertEqual(approach[0]["target_deck_y"], point.height)
         self.assertEqual(path[0]["target"], [24, 52])
-        self.assertEqual(len(game.method_calls), 2)
+        self.assertEqual(game.preview.call_count, 2)
         game.preview.side_effect = [None] * 5
         self.assertEqual(Cloud.approach(game, point, path, (6, 52)), ([], None))
 

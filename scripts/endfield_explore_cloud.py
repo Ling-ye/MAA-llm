@@ -28,7 +28,7 @@ from endfield_explore import (
     stop,
     sweep,
 )
-from maa_source import PINS, catalog, verify
+from maa_source import PINS, catalog, definition, verify
 from project_paths import require_execution, settings
 from runner import atomic_json, exclusive_lock, game_day, now
 
@@ -243,6 +243,90 @@ def idle_notice(text):
     )
 
 
+def incident_panel(ocr):
+    # The challenge title starts left of the generic OCR crop (x=90 at 720p).
+    lines = ocr([12, 155, 275, 118])
+    text = "".join(t for t, _ in lines)
+    if "暂存能量淤积点" in text and ("击败" in text or "中止挑战" in text):
+        return text
+    return ""
+
+
+def navigation_params(zone, path):
+    # The preview otherwise uses the last saved zipline account, not necessarily the active one.
+    return {"path": [{"action": "ZONE", "zone_id": zone}, *path], "zip": False}
+
+
+def movement_overrides(node):
+    # Native recovery calls this subtask on a blocked path. It may relocate/delete equipment.
+    return {
+        "ExploreMove": node,
+        "MapNavigatorObstacleDevice": {"action": "DoNothing", "next": []},
+        "__MapNavigatorObstacleDevice_Interact": {"enabled": False},
+        "__MapNavigatorObstacleDevice_DeleteDevice": {"enabled": False},
+        "__MapNavigatorObstacleDevice_MoveDevice": {"enabled": False},
+        "__MapNavigatorObstacleDevice_MoveAICCore": {"enabled": False},
+    }
+
+
+def route_origin(zone, origin, live, planes):
+    # MapNavmeshQuery normalizes the raw tier and retains its floor. Anchor estimates
+    # have no live tier and are already expressed in base coordinates.
+    located = position(live, planes)
+    if located and located[0] == zone and math.dist(located[1], origin) < 0.001:
+        return live["mapName"], [float(live["x"]), float(live["y"])]
+    return zone, list(origin)
+
+
+def stand_height(result, p):
+    """A collectible can float. A chest or terminal must sit on the local floor."""
+    if not isinstance(result, dict) or result.get("ok") is not True:
+        return None
+    limit = 4.0 if p.kind in {"醚质", "塔晶"} else 1.6
+    levels = [
+        d["height"]
+        for d in result.get("decks", [])
+        if d.get("on_surface") is True
+        and d.get("thin") is False
+        and isinstance(d.get("height"), (float, int))
+        and -0.65 <= p.height - d["height"] <= limit
+    ]
+    return levels[0] if len(levels) == 1 else None
+
+
+def nearby_stands(p, origin):
+    # Probe the near side first, then the diagonals missed by a four-axis search.
+    bearing = math.atan2(origin[1] - p.xy[1], origin[0] - p.xy[0])
+    yield p.xy
+    for i in (0, 1, -1, 2, -2, 3, -3, 4):
+        angle = bearing + i * math.pi / 4
+        yield (round(p.xy[0] + 1.65 * math.cos(angle), 3), round(p.xy[1] + 1.65 * math.sin(angle), 3))
+
+
+def flat_approach(result, origin, target, height):
+    """Never walk a straight keyboard step across a turn, ledge or layer transition."""
+    if not result.get("ok") or result.get("rope_segments") or result.get("zipline_segments"):
+        return False
+    legs = result.get("diagnostics") or []
+    path = legs[0].get("planned_points") if len(legs) == 1 else None
+    if (
+        not path
+        or len(path) < 2
+        or any(
+            len(q) != 3 or not all(isinstance(x, (float, int)) and math.isfinite(x) for x in q) for q in path
+        )
+    ):
+        return False
+    levels = [q[2] for q in path]
+    return (
+        math.dist(path[0][:2], origin) <= 0.55
+        and math.dist(path[-1][:2], target) <= 0.55
+        and max(levels) - min(levels) <= 0.65
+        and abs(height - levels[-1]) <= 1.6
+        and sum(math.dist(x[:2], y[:2]) for x, y in zip(path, path[1:])) <= math.dist(origin, target) + 0.35
+    )
+
+
 def pickup_floor(result, p):
     """The item may float above the reachable floor. Reject different decks."""
     diagnostics = result.get("diagnostics") or []
@@ -263,7 +347,9 @@ def pickup_step(p, first, second, planes, *, visible=False):
     return short_step(p.zone, p.xy, first, second, planes, diagonal=visible and p.kind == "醚质")
 
 
-def short_step(zone, xy, first, second, planes, *, diagonal, minimum=1.05):
+def short_step(zone, xy, first, second, planes, *, diagonal, minimum=1.05, maximum=2.45):
+    if first.location.get("mapName") != second.location.get("mapName"):
+        return None
     commands = []
     for view in (first, second):
         current = position(view.location, planes)
@@ -274,16 +360,17 @@ def short_step(zone, xy, first, second, planes, *, diagonal, minimum=1.05):
             or view.combat
             or view.cost
             or view.in_map
+            or view.puzzle
             or view.danger
             or not isinstance(heading, (int, float))
             or not 0 <= heading < 360
             or current[0] != zone
-            or re.search("接取|接受任务|提交|获得|是否|请选择", view.dialog)
+            or re.search("接取|接受任务|提交|获得|已收集|已领取|委托|交付|是否|请选择", view.dialog)
         ):
             return None
         dx, dy = xy[0] - current[1][0], xy[1] - current[1][1]
         distance = math.hypot(dx, dy)
-        if not minimum <= distance <= 2.45:
+        if not minimum <= distance <= maximum:
             return None
         turn = (math.degrees(math.atan2(dx, -dy)) - heading) % 360
         sector = round(turn / 90)
@@ -550,6 +637,8 @@ class Cloud:
         self.current = None
         self.locked_anchors = set()
         self.landing = None
+        interact = definition(src / "assets/resource/pipeline/MapNavigator/Interact.json")
+        self.rope_text = interact["MapNavigatorRopeUseText"]["recognition"]["param"]["expected"]
         from endfield_explore import landing_history
 
         self.landings = landing_history(root, atlas.targets.values())
@@ -925,6 +1014,8 @@ class Cloud:
         dialog = "".join(t for t, _ in lines)
         results = "".join(t for t, (x, y) in lines if x < 850 or y < 410)
         combat = bool(recognize("AutoFight")) if not in_map and self.owner else False
+        if combat and "暂存能量淤积点" not in dialog:
+            dialog += incident_panel(ocr)
         puzzle = (
             bool(recognize("PuzzleSolverOnSceneMain") or recognize("PuzzleSolverOnScenePrepare"))
             if not world
@@ -1008,6 +1099,8 @@ class Cloud:
             combat=scene.combat,
             in_map=scene.in_map,
             point=p.key if p else None,
+            prompts=len(scene.prompts),
+            expected=bool(p and scene.intent(p.kind) == "interact"),
             position=position(scene.location, self.atlas.planes),
         )
         self.current = scene
@@ -1619,19 +1712,105 @@ class Cloud:
         return False
 
     def preview(self, p, path, origin):
+        zone, xy = route_origin(
+            p.zone, origin, self.current.location if self.current else None, self.atlas.planes
+        )
         self.route_query = {
             "op": "route_preview",
-            "position": list(origin),
-            "position_zone": p.zone,
-            "custom_action_param": {"path": [{"action": "ZONE", "zone_id": p.zone}, *path]},
+            "position": xy,
+            "position_zone": zone,
+            "rope_interact_text": self.rope_text,
+            "custom_action_param": navigation_params(p.zone, path),
         }
         result = self.observe("route")
         if not isinstance(result, dict) or "ok" not in result:
             raise RuntimeError("Navigation preview unavailable")
         points = result.get("points", [])
         length = sum(math.dist(a, b) for a, b in zip(points, points[1:]))
-        self.event("preview", point=p.key, ok=result["ok"], distance=round(length, 1))
+        self.event(
+            "preview",
+            point=p.key,
+            ok=result["ok"],
+            distance=round(length, 1),
+            origin=list(origin),
+            target=path[-1].get("target"),
+            height=path[-1].get("target_deck_y"),
+            end=points[-1] if points else None,
+            layer=zone,
+            ropes=len(result.get("rope_segments", [])),
+            failure=(result.get("failure") or {}).get("code"),
+            route_status=(result.get("failure") or {}).get("route_status"),
+        )
         return length if result["ok"] else None
+
+    def stand_route(self, p, step, origin):
+        if not hasattr(self, "zone_ids"):
+            self.route_query = {"op": "zones"}
+            zones = self.observe("route")
+            self.zone_ids = {
+                BASE[z["name"]]: z["zone_id"]
+                for z in zones.get("zones", [])
+                if not z["is_tier"] and z["name"] in BASE
+            }
+        zone_id = self.zone_ids.get(p.zone)
+        if zone_id is None:
+            self.event("stand_unavailable", point=p.key, zone=p.zone)
+            return None
+        for xy in nearby_stands(p, origin):
+            self.route_query = {"op": "deck_probe", "zone_id": zone_id, "point": list(xy)}
+            result = self.observe("route")
+            level = stand_height(result, p)
+            self.event("stand_probe", point=p.key, xy=xy, level=level, observed=result.get("decks", []))
+            if level is None or (xy == p.xy and abs(level - p.height) < 0.01):
+                continue
+            path = [{**step, "target": list(xy), "target_deck_y": level}]
+            length = self.preview(p, path, origin)
+            if length is None:
+                continue
+            legs = self.answer.get("diagnostics") or []
+            planned = legs[-1].get("planned_points") if legs else None
+            if not planned or len(planned[-1]) != 3 or not isinstance(planned[-1][2], (float, int)):
+                continue
+            end = planned[-1]
+            if (
+                math.dist(end[:2], xy) <= 0.85
+                and math.dist(end[:2], p.xy) <= 2.35
+                and abs(end[2] - level) <= 0.7
+            ):
+                self.event(
+                    "stand_route",
+                    point=p.key,
+                    offset=round(math.dist(end[:2], p.xy), 2),
+                    height_delta=round(level - p.height, 2),
+                )
+                return path, length
+        return None
+
+    def final_approach(self, p, v):
+        if p.kind not in {"宝箱", "暂存能量淤积点", "电路拼图", "塔晶", "醚质"} or p.path or p.unlock:
+            return v
+        for _ in range(2):
+            if not short_step(p.zone, p.xy, v, v, self.atlas.planes, diagonal=True, maximum=4.5):
+                break
+            origin = position(v.location, self.atlas.planes)[1]
+            step = {"action": "NAVMESH", "target": list(p.xy), "target_deck_y": p.height, "required": True}
+            if self.preview(p, [step], origin) is None or not flat_approach(
+                self.answer, origin, p.xy, p.height
+            ):
+                break
+            second = self.inspect(p)
+            command = short_step(p.zone, p.xy, v, second, self.atlas.planes, diagonal=True, maximum=4.5)
+            if not command:
+                return second
+            v = self.take_step(p, command)
+            here = position(v.location, self.atlas.planes)
+            distance = math.dist(here[1], p.xy) if here and here[0] == p.zone else None
+            self.event(
+                "final_approach", point=p.key, before=round(math.dist(origin, p.xy), 2), after=distance
+            )
+            if distance is None or distance > math.dist(origin, p.xy) - 0.35:
+                break
+        return v
 
     def approach(self, p, path, origin):
         length = self.preview(p, path, origin)
@@ -1668,6 +1847,9 @@ class Cloud:
                 length = self.preview(p, floor, origin)
                 if length is not None and pickup_floor(self.answer, p):
                     return floor, length
+            stand = self.stand_route(p, path[0], origin)
+            if stand:
+                return stand
             for dx, dy in sorted(
                 ((2, 0), (-2, 0), (0, 2), (0, -2)),
                 key=lambda d: math.dist(origin, (p.xy[0] + d[0], p.xy[1] + d[1])),
@@ -1850,10 +2032,10 @@ class Cloud:
             node = {
                 "action": "Custom",
                 "custom_action": "MapNavigateAction",
-                "custom_action_param": {"path": [{"action": "ZONE", "zone_id": p.zone}, *plan]},
+                "custom_action_param": navigation_params(p.zone, plan),
             }
             try:
-                if not self.task(key, {key: node}, max(125, min(300, 45 + length * 0.7))):
+                if not self.task(key, movement_overrides(node), max(125, min(300, 45 + length * 0.7))):
                     return False
             except RuntimeError as exc:
                 if (

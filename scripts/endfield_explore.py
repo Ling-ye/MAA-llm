@@ -473,11 +473,27 @@ def clear_hazard(game, book, p, box, view):
             break
         if not v.world:
             break
-    if battle and v.world and not (v.combat or v.danger or v.cost or v.prompts):
-        game.walk(box, plan_route(box)[0][1])
-        v = game.inspect(box)
+    if battle and v.world and not (v.combat or v.danger or v.cost or v.prompts or v.puzzle or v.in_map):
+        if not re.search("接取|接受任务|提交|交付|请选择", v.dialog):
+            game.walk(box, plan_route(box)[0][1])
+            v = game.inspect(box)
+            for _ in range(2):
+                if (
+                    not game.arrived(box, v)
+                    or v.prompts
+                    or v.combat
+                    or v.cost
+                    or v.danger
+                    or v.puzzle
+                    or v.in_map
+                ):
+                    break
+                time.sleep(0.5)
+                v = game.inspect(box)
     if not battle or not hazard_prompt(game, box, v, "打开"):
-        book.record(p, "partial", "险情结果或战后奖励位置待核实", [before, game.save("hold")])
+        reason = "未核实险情战斗，禁止重新激活" if not battle else "战后未核实同位打开提示，禁止重发"
+        proofs = [before, battle] if battle else [before]
+        book.record(p, "partial", reason, [*proofs, game.save("hold")])
         return "held"
     front = game.save("chest")
     if "获得" in game.observe("loot", snapshot=False):
@@ -625,8 +641,8 @@ def visit(game, book, p, anchor=None, *, via=None):
             if pos and pos[0] == p.zone and 2.6 < math.dist(pos[1], p.xy) <= 55:
                 game.walk(p, plan_route(p)[0][1][-1:])
                 view = game.inspect(p)
-    if p.kind in ("醚质", "塔晶") and not receipt(p.kind, before, view):
-        view = game.approach_pickup(p, view)
+    if not via and not view.prompts and not receipt(p.kind, before, view):
+        view = game.final_approach(p, view)
     verdict = receipt(p.kind, before, view)
     if verdict and p.kind in ("醚质", "塔晶"):
         book.record(p, *verdict, [start, game.save("pickup")])
@@ -765,6 +781,47 @@ def landing_history(root, targets):
     }
 
 
+def previous_entry(book, p):
+    """Match the failed attempt's own teleport, never an earlier point in the same log."""
+    row = book.points.get(p.key, {})
+    if row.get("status") != "unreachable" or not row.get("images") or not row.get("prior"):
+        return None
+    try:
+        prior = row["prior"]
+        if not re.fullmatch("[0-9a-f]{32}[.]json", prior):
+            return None
+        start = read(book.directory / "attempts" / prior)
+        if start["point"] != p.key or start["status"] != "moving":
+            return None
+        run = (book.root / row["images"][0][0]).resolve().parent
+        log = (run / "events.jsonl").resolve()
+        log.relative_to((book.root / "runs").resolve())
+        entries = []
+        for line in log.read_text(encoding="utf8").splitlines():
+            event = json.loads(line)
+            name = event.get("entry", "")
+            if (
+                event.get("action") == "task"
+                and name.startswith("SceneEnterWorld")
+                and start["time"] <= event["time"] <= row["time"]
+            ):
+                entries.append(name)
+        return entries[0] if len(entries) == 1 else None
+    except (ValueError, TypeError, KeyError, OSError, AttributeError):
+        return None
+
+
+def choose_entry(options, routes, previous):
+    """Prefer another confirmed route after a failure, but never an unbounded detour."""
+    if not routes:
+        return options[0]
+    best = min(routes)
+    alternatives = [r for r in routes if r[2].entry != previous and r[0] <= min(220, best[0] * 1.6 + 45)]
+    if previous and best[2].entry == previous and alternatives:
+        return min(alternatives)[2]
+    return best[2]
+
+
 def route_anchors(p, anchors):
     options = [a for a in anchors if a.zone == p.zone]
     # The lake island route can repeatedly drop the character in water when leaving the island.
@@ -900,7 +957,10 @@ def sweep(game, book, atlas, region=None, limit=None, revisit=False, *, hazards_
             if (
                 use_anchor
                 and len(options) > 1
-                and math.dist(p.xy, anchor.xy) > 85
+                and (
+                    math.dist(p.xy, anchor.xy) > 85
+                    or book.points.get(p.key, {}).get("status") == "unreachable"
+                )
                 and not p.zone.startswith("Indie")
             ):
                 path = plan_route(p)[0][1][:1]
@@ -910,8 +970,7 @@ def sweep(game, book, atlas, region=None, limit=None, revisit=False, *, hazards_
                     if (length := game.preview(p, path, getattr(game, "landings", {}).get(a.key, a.xy)))
                     is not None
                 ]
-                if routes:
-                    anchor = min(routes)[2]
+                anchor = choose_entry(options, routes, previous_entry(book, p))
             # Bag checks and route previews can straddle the handoff minute.
             if handoff_time(dt.datetime.now(CN)):
                 return "yield_daily"
