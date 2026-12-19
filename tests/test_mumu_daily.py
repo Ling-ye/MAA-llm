@@ -816,6 +816,26 @@ class MuMuDailyTests(unittest.TestCase):
         with self.assertRaises(m.Blocked):
             check_observation("glory-signin", sign, early, "already_done")
 
+    def test_daily_treasure_and_free_track_require_every_visible_reward(self):
+        when = m.stamp("2026-12-20T12:00:00+08:00")
+        common = dict(claimed_mark_visible=True, price=0)
+        tea = dict(common, event="巧思茶歇", objective="寻宝时间", page="其他途径", progress="30/30")
+        free = dict(common, event="霁色协约", objective="免费档", free_row_only=True,
+                    login_days=3, free_slots=[1,2,3])
+        for key, facts in (("tea-treasure", tea), ("agreement-free", free)):
+            self.assertIn(key, m.OBSERVE_ONLY)
+            self.assertNotIn(key, m.ONCE)
+            m.check_observation(key, facts, when, "already_done")
+        for change in (dict(progress="20/30"), dict(page="获取蛋糕")):
+            with self.assertRaises(m.Blocked):
+                m.check_observation("tea-treasure", dict(tea, **change), when, "already_done")
+        for change in (dict(free_row_only=False), dict(free_slots=[1,3]), dict(free_slots=[True,2,3]),
+                       dict(free_slots=[1,2,4]), dict(login_days=True)):
+            with self.assertRaises(m.Blocked):
+                m.check_observation("agreement-free", dict(free, **change), when, "already_done")
+        with self.assertRaises(m.Blocked):
+            m.check_observation("agreement-free", free, m.stamp("2026-12-28T05:00:00+08:00"), "already_done")
+
     def test_calendar_free_reward_requires_exact_event_slot_and_price(self):
         from gf2_calendar import check_event_reward
         now = dt.datetime(2026,12,18,1,tzinfo=dt.timezone.utc)

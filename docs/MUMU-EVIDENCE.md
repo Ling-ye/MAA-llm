@@ -39,6 +39,8 @@
 
 - 对照 `supervised_review.reward_checks` 的 `event` 和 `objective` 原样填入事实。已领取用 `observation=already_done`，按清单核对前后条件、`prior_completion_visually_confirmed`、`claimed_mark_visible` 和整数 `price=0`。
 - 荣光议程和回响计划另填当日 `slot` 与 `current_day_slot=true`，分别限制在第 1 至 7 格、第 1 至 12 格。已存在的预约仍须走原验收。
+- `tea-treasure` 只核实「寻宝时间」一行的 `page=其他途径`、`progress=30/30` 和完成勾。蛋糕余额或单次拾取不证明寻宝完成。
+- `agreement-free` 只核实霁色协约上排。记录 `free_row_only=true`、实际累计登录天数 `login_days` 和上排已打勾的序号列表 `free_slots`。从第一格到当天均须已领，最多七格。
 - `celebration-gift`、`celebration-supply`、`reunion-poster`、`frontline-800` 和 `frontline-1000` 仅允许观察。两个宝箱还须填写整数 `points`。积分不足且锁定时填 `observation=ineligible`、`reason=insufficient_points`、`locked_visible=true`、`exact_ineligibility_visually_confirmed=true`，不填已领标记。积分增长后可重新核实。
 
 ### 危区探遗每日补给

@@ -64,6 +64,7 @@ def review_plan(now=None):
         if now >= datetime(2027, 1, 5, 9, tzinfo=CN):
             modes.append("维护后复查下篇、迭代回廊和妄想大冒险的实际开放时间")
         if now < datetime(2026, 12, 28, 5, tzinfo=CN):
+            signins.append("霁色协约")
             modes.append("霁色协约免费档")
             modes.append("霁色协约按累计登录天数查上排每一格，前几天也可能漏领，保留下排进阶激励")
         if datetime(2026, 12, 17, 5, tzinfo=CN) <= now < datetime(2027, 1, 4, 5, tzinfo=CN):
@@ -101,27 +102,33 @@ FREE_EVENTS = {
 
 
 # These pages can be reviewed after a manual claim. They have no input controls.
-OBSERVE_ONLY = {
+ONE_TIME_REWARDS = {
     "frontline-800": ("前线召集令", "800档"),
     "frontline-1000": ("前线召集令", "1000档"),
     "celebration-gift": ("庆典特别馈赠", "专访许可和访问许可各10张"),
     "celebration-supply": ("庆典补给", "星眷庆典专访许可10张"),
     "reunion-poster": ("欢聚乐章", "雪中夜想曲纪念海报"),
 }
-ONCE = {"frontline-600", "frontline-puzzle", *OBSERVE_ONLY}
+DAILY_OBSERVATIONS = {
+    "tea-treasure": ("巧思茶歇", "寻宝时间"),
+    "agreement-free": ("霁色协约", "免费档"),
+}
+OBSERVE_ONLY = {**DAILY_OBSERVATIONS, **ONE_TIME_REWARDS}
+ONCE = {"frontline-600", "frontline-puzzle", *ONE_TIME_REWARDS}
 SIGNIN_SLOTS = {"glory-signin": 7, "echo-plan-signin": 12}
 EVENT_ITEMS = {*FREE_EVENTS, *OBSERVE_ONLY, RELIC_SUPPLY, "echo-plan-signin"}
 
 
 def reward_checks(signins, now):
     checks = []
-    events = {key: value[:2] for key, value in FREE_EVENTS.items()}
-    events.update(OBSERVE_ONLY)
+    events = dict(DAILY_OBSERVATIONS)
+    events.update({key: value[:2] for key, value in FREE_EVENTS.items()})
+    events.update(ONE_TIME_REWARDS)
     events["echo-plan-signin"] = ("回响计划", "当日签到")
     if relic_open(now):
         events[RELIC_SUPPLY] = ("危区探遗", "索米的关怀每日补给")
     for key, (title, objective) in events.items():
-        if key == "tea-cake-earned":
+        if key in ("tea-cake-earned", "tea-treasure"):
             if not ANNIVERSARY_START <= now < datetime(2027, 1, 26, 5, tzinfo=CN):
                 continue
         elif key != RELIC_SUPPLY and title not in signins:
@@ -144,7 +151,7 @@ def event_review(plan, rows):
     reset_gap = datetime.fromisoformat(plan["as_of"]).hour == 4
     pending = {c["id"] for c in checks if not reset_gap and c["status"] in ("unreviewed", "observed_ineligible")}
     order = ("celebration-supply", "celebration-gift", "reunion-poster", *SIGNIN_SLOTS,
-             RELIC_SUPPLY, "frontline-login")
+             "agreement-free", RELIC_SUPPLY, "frontline-login")
     return {"rewards": checks, "check_availability": plan["check_availability"],
             "before_cycle_review": [key for key in order if key in pending],
             "after_cycle_review": [c["id"] for c in checks if c["id"] in pending and c["id"] not in order],
@@ -176,6 +183,14 @@ def check_observation(item, facts, now, outcome):
     if item in SIGNIN_SLOTS:
         need(integer(facts.get("slot"), 1) and facts["slot"] <= SIGNIN_SLOTS[item]
              and facts.get("current_day_slot") is True, "Review today's exact claimed sign-in slot")
+    if item == "tea-treasure":
+        need(facts.get("page") == "其他途径" and facts.get("progress") == "30/30",
+             "Review all treasure rewards on the other sources page")
+    if item == "agreement-free":
+        days, slots = facts.get("login_days"), facts.get("free_slots")
+        need(integer(days, 1) and facts.get("free_row_only") is True and isinstance(slots, list)
+             and all(integer(s, 1) for s in slots) and slots == list(range(1, min(days, 7) + 1)),
+             "Review every unlocked free slot, including earlier days")
     if item.startswith("frontline-"):
         need(integer(facts.get("points"), int(item.split("-")[1])), "Insufficient points for this chest")
 
