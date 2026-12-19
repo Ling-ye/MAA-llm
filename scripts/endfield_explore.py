@@ -434,7 +434,7 @@ def open_chest(game, book, box, front, cleared=None):
     game.send_once(box, "打开", cleared=cleared)
     proof = []
     for path, text in game.reward_frames():
-        if box_reward(text):
+        if box_reward(text) and (not proof or digest(proof[0]) != digest(path)):
             proof.append(path)
         if len(proof) == 2:
             break
@@ -449,6 +449,40 @@ def open_chest(game, book, box, front, cleared=None):
         return proof
     book.record(box, "partial", "已尝试开箱，奖励待核实，禁止重发", [front, *proof, game.save("hold")])
     return []
+
+
+def reward_site_clear(game, box, v):
+    return (
+        v.world
+        and not (v.combat or v.danger or v.cost or v.puzzle or v.in_map)
+        and game.arrived(box, v)
+        and not re.search("接取|接受任务|提交|交付|请选择|是否|购买|已领取|获得", v.dialog)
+    )
+
+
+def finish_hazard(game, book, p, box, proofs, v):
+    """Continue only the post-combat half. Never submit the incident again."""
+    if (
+        book.points.get(p.key, {}).get("status") not in {"submitting", "partial"}
+        or not book.eligible(box)
+        or linked_chest(p, game.atlas.areas[p.area]) != box
+    ):
+        return "held"
+    if not v.prompts and reward_site_clear(game, box, v):
+        v = game.chest_side(box, v)
+    if not hazard_prompt(game, box, v, "打开") or not game.chest_ready(box, v):
+        book.record(p, "partial", "战后未核实同位箱与唯一打开提示，禁止重发", [*proofs, game.save("hold")])
+        return "held"
+    front = game.save("chest")
+    if "获得" in game.observe("loot", snapshot=False):
+        book.record(p, "partial", "先前奖励还在显示，未开箱", [*proofs, front])
+        return "held"
+    proof = open_chest(game, book, box, front, p)
+    if proof:
+        book.record(p, "verified", "暂存能量淤积点战斗结束且同点奖励已领取", [*proofs, front, *proof])
+        return "done"
+    book.record(p, "partial", "战后宝箱待核实，禁止重发", [*proofs, front])
+    return "held"
 
 
 def clear_hazard(game, book, p, box, view):
@@ -490,21 +524,10 @@ def clear_hazard(game, book, p, box, view):
                     break
                 time.sleep(0.5)
                 v = game.inspect(box)
-    if not battle or not hazard_prompt(game, box, v, "打开"):
-        reason = "未核实险情战斗，禁止重新激活" if not battle else "战后未核实同位打开提示，禁止重发"
-        proofs = [before, battle] if battle else [before]
-        book.record(p, "partial", reason, [*proofs, game.save("hold")])
+    if not battle:
+        book.record(p, "partial", "未核实险情战斗，禁止重新激活", [before, game.save("hold")])
         return "held"
-    front = game.save("chest")
-    if "获得" in game.observe("loot", snapshot=False):
-        book.record(p, "partial", "先前奖励还在显示，未开箱", [before, battle, front])
-        return "held"
-    proof = open_chest(game, book, box, front, p)
-    if proof:
-        book.record(p, "verified", "暂存能量淤积点战斗结束且同点奖励已领取", [before, battle, front, *proof])
-        return "done"
-    book.record(p, "partial", "战后宝箱待核实", [before, battle, front])
-    return "held"
+    return finish_hazard(game, book, p, box, [before, battle], v)
 
 
 def guide_pairs(rows):
@@ -666,6 +689,8 @@ def visit(game, book, p, anchor=None, *, via=None):
     if not view.prompts and view.world and not (view.danger or view.combat or view.cost):
         # The interaction prompt can appear after movement has reported arrival.
         view = game.inspect(p)
+    if p.kind == "宝箱" and not via and not view.prompts and reward_site_clear(game, p, view):
+        view = game.chest_side(p, view)
     for _ in range(3):
         if (
             view.danger
@@ -690,6 +715,7 @@ def visit(game, book, p, anchor=None, *, via=None):
         p.kind in {"宝箱", "机关宝箱", "惊喜宝箱"}
         and hazard_prompt(game, p, view, "打开")
         and game.unique_chest(p, view)
+        and game.chest_ready(p, view)
     ):
         front = game.save("chest")
         if "获得" not in game.observe("loot", snapshot=False):

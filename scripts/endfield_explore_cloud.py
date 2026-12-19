@@ -201,6 +201,60 @@ def crystal_icon(frame):
     return False
 
 
+def gold_chest(frame):
+    """Amber corner lamps, white edge highlights and dark panels must share a local window."""
+    import numpy as np
+
+    if frame.ndim != 3 or frame.shape[:2] != (720, 1280) or frame.shape[2] < 3:
+        return False
+    b, g, r = frame[295:690, 135:1100, :3].astype(np.int16).transpose(2, 0, 1)
+    amber = (r >= 228) & (g >= 126) & (g <= 238) & (r - b >= 85) & (g - b >= 44)
+    metal = (r >= 82) & (r >= g + 14) & (g >= b + 25) & (g >= 52) & (b < 105)
+    white = (r > 201) & (g > 201) & (b > 201)
+    black = (r < 60) & (g < 60) & (b < 60)
+    # Alluvium effects also have gold edges, but their centres have a blue bloom.
+    bloom = (b >= 162) & (b > r + 36) & (b >= g + 8)
+    if bloom[:, 275:665].sum() > 1400:
+        return False
+
+    def counts(mask):
+        mask[165:212, 669:] = False
+        integral = np.pad(mask, ((1, 0), (1, 0))).cumsum(0, dtype=np.int32).cumsum(1, dtype=np.int32)
+        h, w = 120, 180
+        return (
+            integral[h::12, w::12]
+            - integral[:-h:12, w::12]
+            - integral[h::12, :-w:12]
+            + integral[:-h:12, :-w:12]
+        )
+
+    lamps = counts(amber)
+    if lamps.max() < 65:
+        return False
+    edge = counts(white)
+    return bool(
+        (
+            (lamps >= 65)
+            & (counts(bloom) < 180)
+            & (counts(metal) >= 155)
+            & (edge >= 140)
+            & (edge < 2500)
+            & (counts(black) > 1000)
+        ).any()
+    )
+
+
+def chest_stands(box, actual):
+    if not actual or actual[0] != box.zone or math.dist(actual[1], box.xy) > 1.3:
+        return []
+    x, y = box.xy
+    dx, dy = actual[1][0] - x, actual[1][1] - y
+    # Step along the lid instead of pushing into the centre of the hitbox.
+    if abs(dy) >= abs(dx):
+        return [(x + side, y - math.copysign(0.1, dy)) for side in (1.85, -1.85)]
+    return [(x - math.copysign(0.1, dx), y + side) for side in (1.85, -1.85)]
+
+
 def blue_chest(frame):
     import numpy as np
 
@@ -347,7 +401,7 @@ def pickup_step(p, first, second, planes, *, visible=False):
     return short_step(p.zone, p.xy, first, second, planes, diagonal=visible and p.kind == "醚质")
 
 
-def short_step(zone, xy, first, second, planes, *, diagonal, minimum=1.05, maximum=2.45):
+def short_step(zone, xy, first, second, planes, *, diagonal, minimum=1.05, maximum=2.45, octants=False):
     if first.location.get("mapName") != second.location.get("mapName"):
         return None
     commands = []
@@ -374,7 +428,9 @@ def short_step(zone, xy, first, second, planes, *, diagonal, minimum=1.05, maxim
             return None
         turn = (math.degrees(math.atan2(dx, -dy)) - heading) % 360
         sector = round(turn / 90)
-        if abs(turn - sector * 90) > 30:
+        if octants and diagonal:
+            keys = ("W", "WD", "D", "SD", "S", "SA", "A", "WA")[round(turn / 45) % 8]
+        elif abs(turn - sector * 90) > 30:
             if not diagonal:
                 return None
             keys = ("WD", "SD", "SA", "WA")[int(turn // 90)]
@@ -384,7 +440,7 @@ def short_step(zone, xy, first, second, planes, *, diagonal, minimum=1.05, maxim
     key, distance, xy = commands[1]
     if key != commands[0][0] or math.dist(commands[0][2], xy) > 0.4:
         return None
-    return key, min(0.29, distance / 7)
+    return key, min(0.29, distance / (7.5 if octants else 7))
 
 
 def stuck_warning(v):
@@ -834,6 +890,8 @@ class Cloud:
                 key, zoom, {key: {"recognition": "OCR", "roi": [0, 0, 954, 633], "expected": [".+"]}}
             )
             return "|".join(re.sub(r"\s+", "", x.text) for x in r.filtered_results) if r and r.hit else ""
+        if self.mode == "chest-icon":
+            return bool(recognize("MapNavigatorInteractScan"))
         if self.mode == "circuit":
             import numpy as np
             from PIL import Image, ImageOps
@@ -2062,6 +2120,55 @@ class Cloud:
         time.sleep(0.35)
         return self.inspect(p)
 
+    def chest_ready(self, box, v):
+        from endfield_explore import hazard_prompt
+
+        pos = position(v.location, self.atlas.planes)
+        if (
+            not hazard_prompt(self, box, v, "打开")
+            or not pos
+            or math.dist(pos[1], box.xy) > 2.6
+            or re.search("仓库|开门|商店|终端|对话|交付|请选择|确认提交", v.dialog)
+        ):
+            return False
+        hit = self.observe("chest-icon", snapshot=False)
+        self.event("chest_check", point=box.key, icon=bool(hit), amber=gold_chest(self.frame))
+        return bool(hit)
+
+    def chest_side(self, box, v):
+        from endfield_explore import reward_site_clear
+
+        for xy in chest_stands(box, self.current_position()):
+            if not reward_site_clear(self, box, v) or v.prompts or not gold_chest(self.frame):
+                break
+            pos = self.current_position()[1]
+            step = dict(action="NAVMESH", target=list(xy), target_deck_y=box.height, required=True)
+            if self.preview(box, [step], pos) is None or not flat_approach(self.answer, pos, xy, box.height):
+                continue
+            fresh = self.inspect(box)
+            cmd = short_step(
+                box.zone,
+                xy,
+                v,
+                fresh,
+                self.atlas.planes,
+                diagonal=True,
+                minimum=0.7,
+                maximum=2.65,
+                octants=True,
+            )
+            if not cmd or not reward_site_clear(self, box, fresh) or not gold_chest(self.frame):
+                return fresh
+            self.save("chest-side-before")
+            self.event("chest_side", point=box.key, target=xy)
+            v = self.take_step(box, cmd)
+            if not v.prompts and reward_site_clear(self, box, v):
+                time.sleep(0.4)
+                v = self.inspect(box)
+            # Do not chain blind steps if the first one did not expose a prompt.
+            return v
+        return v
+
     def unique_chest(self, p, v):
         import numpy as np
 
@@ -2094,7 +2201,7 @@ class Cloud:
                 edges = np.flatnonzero(columns > 4)
                 if 450 < rim.sum() < 6000 and (columns > 14).sum() >= 4 and 105 < edges[-1] - edges[0] < 345:
                     return True
-        if blue_chest(self.frame):
+        if blue_chest(self.frame) or gold_chest(self.frame):
             return True
         # A plain 打开 label is shared with doors. Require the highlighted low rectangular
         # object as well as a unique marker, away from the prompt and party HUD.
@@ -2131,9 +2238,9 @@ class Cloud:
             from endfield_explore import linked_chest
 
             if cleared is not None:
-                if linked_chest(cleared, self.atlas.areas[p.area]) != p:
+                if linked_chest(cleared, self.atlas.areas[p.area]) != p or not self.chest_ready(p, v):
                     raise RuntimeError("Unconfirmed hazard reward")
-            elif not self.unique_chest(p, v):
+            elif not self.unique_chest(p, v) or (prompt == "打开" and not self.chest_ready(p, v)):
                 raise RuntimeError("Chest highlight or location changed")
         self.check()
         if not self.wait(self.ctl.post_click_key(70), 5):

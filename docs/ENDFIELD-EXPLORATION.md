@@ -49,6 +49,13 @@ $python = Join-Path $env:MAA_SOURCE_ROOT 'MaaEnd/.venv-runtime/Scripts/python.ex
 - 暂存能量淤积点在战斗时补读左侧标题与目标。战后只在同位宝箱有唯一“打开”提示时操作，缺少战斗或开箱证据时保留 `partial`。不要重新激活挑战。
 - 同一平面坐标可能对应桥面、桥下或高台。没有提示不能直接判断物品已收过。`target_deck_unreachable` 只说明该起点与指定目标面的规划失败。不同入口、任务解锁状态和动态障碍都可能影响实走。
 
+### 战后宝箱可见但没有“打开”
+
+1. 核对战斗回执与唯一关联箱。仅在没有提交过开箱、没有资源或任务提示、已回到空闲大世界时靠近。已发出但未核清的交互继续保留。
+2. 角色紧贴箱子时，检查金色灯条、亮边和暗色箱体。识别只用于选择站位。两帧定位和箱体都稳定、原生路径确认平坦且无跨层时，向箱子一侧短移一次。两侧都不通就停下。
+3. 参考 [MaaEnd 的交互预筛](https://github.com/MaaEnd/MaaEnd/blob/8a0fff916f6846ff85259e495979d9e33d74b85c/assets/resource/pipeline/MapNavigator/Interact.json) 和 [BetterGI 的拾取识别](https://github.com/babalae/better-genshin-impact/blob/main/BetterGenshinImpact/GameTask/AutoPick/AutoPickTrigger.cs)，用 `MapNavigatorInteractScan` 复核图标和唯一“打开”文字，发键前再检查一次。只有箱子轮廓、出现多个选项、发现对话或费用提示时不按键。
+4. 领到奖励需有两张内容不同的获得提示图、提示消失及稳定的战后场景。专项验收另比对同区储藏箱计数。关联险情和宝箱可能写入两条回执，同一次领奖只计一次。
+
 ## 正式探索和恢复
 
 背包满时的免费转存仅在当前操作者已授权，且共享探索目录有本机审核过的 `materials.local.json` 时启用。参考[空白示例](../config.example/endfield-exploration-materials.json)，填写当前账号哈希、本地材料参考图的相对路径及 SHA-256。每个 `pairs` 条目为同种材料的背包与仓库格中心坐标 `[[x1,y1],[x2,y2]]`，只填审核过的格子。空数组不匹配任何物品。旧版主图省略此字段时沿用原有格位。配置和图片均不随源码分发。优先步行到本地图传送点，在背包和仓库中同时匹配相同的普通材料，逐组快速存入并验证空位增加。禁止出售、丢弃、销毁、购买扩容及自动补给。转移结果未明时检查 `storage_pending` 和原始画面，不能重复操作。只有网络角标在变化时不继续游戏输入。

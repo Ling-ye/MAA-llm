@@ -46,6 +46,9 @@ class Sim:
     def inspect(self, p):
         return self.view
 
+    def chest_side(self, p, view):
+        return view
+
     def final_approach(self, p, view):
         return view
 
@@ -1079,6 +1082,10 @@ class WholeRoute(unittest.TestCase):
     def test_hazard_receipts_and_duplicate_suppression(self):
         p = target("暂存能量淤积点")
         box = target(uid="box")
+        from types import SimpleNamespace
+
+        self.game.atlas = SimpleNamespace(areas={p.area: [p, box]})
+        self.game.chest_ready = lambda box, v: True
         self.assertEqual(ex.linked_chest(p, [p, box]), box)
         self.assertIsNone(ex.linked_chest(p, [box, target(uid="second")]))
         self.assertIsNone(ex.linked_chest(target("能量淤积点"), [box]))
@@ -1121,6 +1128,10 @@ class WholeRoute(unittest.TestCase):
     def test_battle_without_chest_prompt_never_opens_or_restarts(self):
         p = target("暂存能量淤积点")
         box = target(uid="box")
+        from types import SimpleNamespace
+
+        self.game.atlas = SimpleNamespace(areas={p.area: [p, box]})
+        self.game.chest_side = lambda box, v: v
         battle = frame(dialog="暂存能量淤积点击败")
         battle.combat = True
         views = iter([battle, frame(), frame(), frame(), frame()])
@@ -1134,6 +1145,116 @@ class WholeRoute(unittest.TestCase):
         self.assertFalse(self.book.eligible(p, True))
         self.assertEqual(len(self.book.points[p.key]["images"]), 3)
         self.assertNotIn(box.key, self.book.points)
+
+    def test_gold_chest_needs_more_than_a_highlight(self):
+        import numpy as np
+        from endfield_explore_cloud import gold_chest
+
+        image = np.zeros((720, 1280, 3), dtype=np.uint8)
+        image[430:436, 410:536] = 255
+        self.assertFalse(gold_chest(image))
+        image[441:468, 422:520] = (20, 90, 150)
+        image[441:449, 422:520] = (32, 172, 251)
+        self.assertTrue(gold_chest(image))
+        image[380:430, 550:610] = (245, 126, 75)
+        self.assertFalse(gold_chest(image))
+        self.assertFalse(gold_chest(image[:480]))
+
+    def test_side_step_flat_stable_and_once(self):
+        from endfield_explore_cloud import Cloud, chest_stands
+        from types import SimpleNamespace
+        from unittest.mock import Mock
+        from dataclasses import replace
+
+        point = target()
+        game = Cloud.__new__(Cloud)
+        game.atlas = SimpleNamespace(planes={point.zone: (1, 0, 1, 0)})
+        v = frame()
+        v.location = dict(mapName=point.zone, status=0, x=24.39, y=52.64, camRot=359.1)
+        game.current = v
+        game.frame = object()
+        xy = chest_stands(point, game.current_position())[0]
+        self.assertFalse(chest_stands(point, (point.zone, (27, 52))))
+        game.answer = dict(ok=True, diagnostics=[dict(planned_points=[[24.39, 52.64, 8.5], [*xy, 8.4]])])
+        game.preview = Mock(return_value=1.65)
+        game.inspect = Mock(return_value=v)
+        game.save = game.event = Mock()
+        game.take_step = Mock(return_value=frame(["打开"]))
+        with patch("endfield_explore_cloud.gold_chest", return_value=True):
+            self.assertEqual(game.chest_side(point, v).prompts, ["打开"])
+            game.take_step.assert_called_once()
+            key, seconds = game.take_step.call_args.args[1]
+            self.assertEqual(key, "WD")
+            self.assertAlmostEqual(seconds, 0.22, delta=0.02)
+            game.take_step.reset_mock()
+            for changed in (
+                replace(v, combat=True),
+                replace(v, dialog="接取任务"),
+                replace(v, prompts=["调查"]),
+                replace(v, location=dict(v.location, x=25.5)),
+            ):
+                game.inspect.return_value = changed
+                game.chest_side(point, v)
+            game.inspect.return_value = v
+            game.answer["diagnostics"][0]["planned_points"][-1][2] = 14.5
+            game.chest_side(point, v)
+            game.take_step.assert_not_called()
+
+    def test_chest_prompt_requires_native_icon_and_unique_text(self):
+        from endfield_explore_cloud import Cloud
+        from unittest.mock import Mock
+        from types import SimpleNamespace
+
+        p = target()
+        g = Cloud.__new__(Cloud)
+        g.atlas = SimpleNamespace(planes={p.zone: (1, 0, 1, 0)})
+        g.observe = Mock(return_value=False)
+        g.event = Mock()
+        g.frame = object()
+        v = frame(["打开"])
+        v.location = dict(mapName=p.zone, status=0, x=24, y=52)
+        with patch("endfield_explore_cloud.gold_chest", return_value=True):
+            self.assertFalse(g.chest_ready(p, v))
+            g.observe.assert_called_once_with("chest-icon", snapshot=False)
+            g.observe.return_value = True
+            self.assertTrue(g.chest_ready(p, v))
+            v.prompts = ["打开", "交付"]
+            self.assertFalse(g.chest_ready(p, v))
+            v.prompts = ["打开"]
+            v.dialog = "开门"
+            self.assertFalse(g.chest_ready(p, v))
+
+    def test_post_battle_side_collects_once_without_retrigger(self):
+        from types import SimpleNamespace
+        from unittest.mock import Mock
+
+        p = target("暂存能量淤积点")
+        box = target(uid="box")
+        self.game.atlas = SimpleNamespace(areas={p.area: [p, box]})
+        self.game.chest_side = Mock(return_value=frame(["打开"]))
+        self.game.chest_ready = Mock(return_value=True)
+        self.game.observe = lambda *args, **kwargs: ""
+        self.game.send_once = Mock()
+        self.game.inspect = Mock(return_value=frame())
+        self.game.reward_frames = lambda: ((self.game.save("loot"), "获得折金票×200") for _ in range(2))
+        proofs = [self.game.save("battle"), self.game.save("hold")]
+        self.book.record(p, "partial", "observed battle", proofs)
+        self.assertEqual(ex.finish_hazard(self.game, self.book, p, box, proofs, frame()), "done")
+        self.assertEqual(ex.finish_hazard(self.game, self.book, p, box, proofs, frame()), "held")
+        self.game.send_once.assert_called_once_with(box, "打开", cleared=p)
+        self.assertFalse(self.book.audit())
+
+    def test_frozen_reward_is_not_two_frames(self):
+        from unittest.mock import Mock
+
+        box = target()
+        img = self.game.save("reward")
+        self.game.send_once = Mock()
+        self.game.reward_frames = lambda: iter([(img, "获得折金票×100")] * 3)
+        self.game.inspect = Mock(return_value=frame())
+        self.assertEqual(ex.open_chest(self.game, self.book, box, self.game.save("front")), [])
+        self.assertEqual(self.book.points[box.key]["status"], "partial")
+        self.assertFalse(self.book.eligible(box, True))
 
     def test_fallback_only_previews_same_deck(self):
         from endfield_explore_cloud import Cloud
