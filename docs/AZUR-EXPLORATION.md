@@ -22,7 +22,15 @@ python scripts/azur_workflow.py world --full-explore
 
 ## 从中断恢复
 
-用 `status` 核对最后一次运行的 `reason`、`unresolved_sites` 和原始回执。遇到人工接管、暂停或特殊奇波时先保留现场。人工接管后须由操作者交还控制权。
+先用 `status` 核对 `full_exploration` 中的运行编号、停止原因和当前点位，再看只读预览。确认之前的执行器已经退出，保留原窗口、暂停标记和共享账本。
+
+| 现场或回执 | 处理方式 |
+| --- | --- |
+| 人工接管或提示重复登录 | 停止输入，等待操作者交还控制权。交还后重新核对窗口和账本，避免挤掉另一端 |
+| 提示超时 | 只读核对当前画面。若有未决交互，先对照原始回执和操作前截图 |
+| 下坐骑后仍有原挑战提示 | 保留未决结果。提示相同不能证明挑战成功，也不能证明之前的输入没有生效 |
+| 特殊奇波告警 | 先核对原图、标记图和告警编号，按[复核流程](AZUR.md)处理。保留未确认的告警 |
+| 领取、传送或施法结果不明 | 查对应的独立回执。不要清空账本、改写成功或重放操作 |
 
 ### 旧挑战只剩提交前截图
 
@@ -32,7 +40,9 @@ python scripts/azur_workflow.py world --full-explore
 python scripts/azur_workflow.py world --full-explore --defer-challenge MAP/ID
 ~~~
 
-预览列出 `deferred_challenge` 和原始 `blocking_inputs`。确认当次授权后加 `--start --execute`。只有类别、提交身份、独立回执和操作前图像均可核对，并连续看到两张有变化的安全野外画面，才会访问其他点位。此选项只用于正式探索，每次接续都复核原证据。不能用来跳过待核购买、领奖、传送、其他未决操作或 STOP，也不能据此报告全图完成。
+预览保留原始 `blocking_inputs`，并在 `deferred_challenge` 中显示已核对的单个旧挑战。先看 **`remaining_blockers`**。如果仍有第二条未决挑战或其他阻塞记录，执行器会在连接游戏前停止。即使列表为空，仍需分别核对 STOP、日常占用、`pending_puzzles` 和本次授权。`remaining_candidates` 已排除两图中暂缓的同类挑战，正式运行时还会按游戏内面板筛选。
+
+只有完成上述复核并获当次授权后，才在正式探索命令上增加 `--start --execute`。每次接续都要复核类别、提交身份、独立回执和操作前图像，并连续看到两张有变化的安全野外画面。仍有暂缓记录时不能报告全图完成。
 
 ### 锁屏与远程桌面断开
 
@@ -63,6 +73,19 @@ python scripts/azur_workflow.py world --full-explore --start --execute
 全局 STOP 始终有效。只有当前操作者明确恢复指定旧探索暂停时，才可以把本次预览中该标记的 pause_id 临时传给 AZUR_EXPLORE_RESUME_ID。仅作用于本次两图探索及其日常交接，保留原文件。新标记或内容、写入时间变化均需重新核实。不要在通用启动脚本或仓库里预置恢复授权。
 
 ## 查看结果与续跑
+
+### 区分本轮和当天累计
+
+用 `status` 读取 `full_exploration`。切换执行器后运行编号 `run` 会变化，上一轮的摘要保留在共享目录 `runs/azur/explore/<run>/summary.json`。
+
+| 字段 | 含义 |
+| --- | --- |
+| `visits`、`verified` | 本轮已有结果的访问次数、按任务统计的已验收次数。中断时仍需检查 `current` 和未决回执 |
+| `maps.<地图编号>.run_sites` | 本轮点位按任务和结果分类。例如 `chest.verified` 是已验收的开箱次数 |
+| `maps.<地图编号>.run_scan` | 本轮补扫单独统计。`chest.scanned` 只表示完成扫描，不能计为开箱 |
+| `maps.<地图编号>.visited` | 同一游戏日的点位检查记录，可能包含此前运行的结果 |
+
+没有返回结果的操作不计入访问次数。旧摘要可能没有本轮分类字段，不能把缺失字段当作零，也不能用当天累计数推算本轮成果。探索度以分区面板为准。
 
 ### 实测边界
 

@@ -5,7 +5,9 @@ description: 在官方云蓝原窗口监督家园种子采购与收获、活跃�
 
 # 云蓝原
 
-两图探索中断先看[恢复步骤](../../../docs/AZUR-EXPLORATION.md#从中断恢复)。已复核仍无法归因的单个旧挑战可用 `world --full-explore --defer-challenge MAP/ID` 预览，核对原回执与当次授权。保留未决状态、暂缓同类挑战。人工接管时必须停手，待交还控制权。远程桌面断开后的静帧等待与锁屏验收分别报告。
+两图探索中断先看[恢复步骤](../../../docs/AZUR-EXPLORATION.md#从中断恢复)。已复核仍无法归因的单个旧挑战可用 `world --full-explore --defer-challenge MAP/ID` 预览，核对原回执与当次授权。保留未决状态、暂缓同类挑战。`remaining_blockers` 非空时不得启动。人工接管或重复登录时停手，待交还控制权。远程桌面断开后的静帧等待与锁屏验收分别报告。
+
+汇报时按运行编号核对[本轮统计](../../../docs/AZUR-EXPLORATION.md#区分本轮和当天累计)，区分点位 `run_sites`、补扫 `run_scan` 与当天累计 `visited`。扫描未发现目标不算开箱。
 
 全地图开箱、解谜和补探索度用[两图自动探索](../../../docs/AZUR-EXPLORATION.md)。先读共享状态和 `world --full-explore` 预览，只处理新芽山谷、弗利斯城邦。锁屏实测用 `--locked-trial`，核验原会话、真实位移、宝箱到账和机关计数。仅有明确的当次授权才执行和恢复指定暂停。保留其他 STOP 和旧回执。按地区和类型报告已确认、剩余与受阻，不能用已访问点数推断探索度。
 

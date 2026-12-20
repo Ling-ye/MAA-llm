@@ -63,16 +63,22 @@ def audit(client, map_id, folder):
     return regions
 
 
+def remaining_blockers(inputs, hold):
+    return [k for k in inputs if not hold or k != hold["key"]]
+
+
 def preview(root, points, args):
     day = game_day()
     puzzles = prior_puzzles(root)
     world = read(root / "state/azur/world.json", {})
     selected = getattr(args,"defer_challenge",None)
     hold = challenge_hold(root,points,selected) if selected is not None else None
+    inputs = unresolved(root)
     return {"game": "azur", "mode": "preview", "input_sent": False, "maps": list(MAPS),
             "deferred_challenge": hold, "requires_field_check": bool(hold),
             "start_requested": args.start, "locked_trial": args.locked_trial, "limit": args.limit,
-            "shared_runtime": bool(os.environ.get("MAA_RUNTIME_ROOT")), "blocking_inputs": unresolved(root),
+            "shared_runtime": bool(os.environ.get("MAA_RUNTIME_ROOT")), "blocking_inputs": inputs,
+            "remaining_blockers": remaining_blockers(inputs, hold),
             "pause_id": exploration_pause_id(stops(root)[1]),
             "daily_state": daily_state(root),
             "stopped": any(p.exists() for p in stops(root)), "unresolved_sites": unresolved_world(world),
@@ -80,9 +86,10 @@ def preview(root, points, args):
                                 and r.get("status") in UNRESOLVED],
             "model": "codex" if os.environ.get("AZUR_EXPLORE_REVIEW") == "codex" else "off",
             "catalogue": {m: counts(pts) for m,pts in points.items()},
-            "remaining_candidates": {m: counts(candidates(pts,day,world,puzzles,
-                                              read(checkpoint(root,day,m,"sites"),{})))
-                                     for m,pts in points.items()},
+            "remaining_candidates": {
+                m: counts(candidates(pts, day, world, puzzles, read(checkpoint(root,day,m,"sites"),{}),
+                                     deferred_kind=hold["kind"] if hold else None))
+                for m, pts in points.items()},
             "last_run": read(root / "state/azur/exploration.json", None)}
 
 
@@ -229,8 +236,7 @@ class Expedition:
                 raise InputPaused("challenge_receipt_changed") from exc
             if original != self.hold:
                 raise InputPaused("challenge_receipt_changed")
-            holds = [k for k in holds if k != self.hold["key"]]
-        return holds
+        return remaining_blockers(holds, self.hold)
 
     def may_recover(self):
         return (not self.args.locked_trial and not self.blockers()
@@ -330,13 +336,18 @@ class Expedition:
                 field(self.client)
         self.client.watch.fix(atlas, loc)
 
-    def record(self, site, outcome):
+    def record(self, map_id, site, outcome, *, scan=False):
+        # The daily checkpoint includes earlier runs. Count only this run's returned outcomes.
+        part = self.report["maps"].setdefault(map_id, {})
+        counts = part.setdefault("run_scan" if scan else "run_sites", {}).setdefault(site["task"], {})
+        status = outcome["status"]
+        counts[status] = counts.get(status, 0) + 1
         self.report["visits"] += 1
-        if outcome["status"] == "verified":
+        if status == "verified":
             stats = self.report["verified"]
             stats[site["task"]] = stats.get(site["task"],0)+1
-        output({"site": site["id"], "task": site["task"], "status": outcome["status"]})
-        if outcome["status"] in UNRESOLVED:
+        output({"site": site["id"], "task": site["task"], "status": status})
+        if status in UNRESOLVED:
             raise InputPaused("unresolved_action:" + site["id"])
         self.report.pop("current", None)
         self.save()
@@ -359,10 +370,8 @@ class Expedition:
             if self.args.locked_trial:
                 full.update(self.report["verified"])
             loc,_ = position(self.client, atlas)
-            choices = list(candidates(self.points[m], self.day, self.ledger.rows,
-                                      self.puzzles, visited, full))
-            if self.hold:
-                choices = [p for p in choices if p["task"] != "challenge" or p["kind"] != self.hold["kind"]]
+            choices = list(candidates(self.points[m], self.day, self.ledger.rows, self.puzzles,
+                                      visited, full, deferred_kind=self.hold["kind"] if self.hold else None))
             point = nearest(choices,loc)
             if point and point["task"]=="puzzle":
                 from .explore_plan import confirmed_map_site
@@ -399,7 +408,7 @@ class Expedition:
             atomic_json(path,visited)
             part["visited"] = dict(Counter(r["status"] for r in visited.values()))
             part["sites"] = str(path)
-            self.record(point,result)
+            self.record(m,point,result)
             if result["status"] == "verified":
                 receipt(self.client)
             if result["status"] == "region_already_full":
@@ -453,7 +462,7 @@ class Expedition:
                               else outcome.get("reason","unobserved"))
                 atomic_json(path,cursor)
                 part.update(scan=str(path), scan_pass=cursor["pass"], scan_gaps=len(cursor["gaps"]))
-            self.record(extra if task == "puzzle" else {**p,"task":"chest"},outcome)
+            self.record(m,extra if task == "puzzle" else {**p,"task":"chest"},outcome,scan=True)
 
     def explore(self):
         from .explore_games import safe

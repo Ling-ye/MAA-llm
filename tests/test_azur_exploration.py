@@ -245,10 +245,10 @@ class ExploreTests(unittest.TestCase):
         session.report["locked_start"]={"id":1}
         session.client=Mock()
         with patch.object(exp,"daily_state",return_value="idle"),patch.object(exp,"locked_state",return_value={"id":1}):
-            session.record(point(),{"status":"verified"})
-            session.record(point("puzzle"),{"status":"no_hint_at_site"})
+            session.record("100000",point(),{"status":"verified"})
+            session.record("100000",point("puzzle"),{"status":"no_hint_at_site"})
             self.assertIsNone(session.boundary())
-            session.record(point("puzzle"),{"status":"verified"})
+            session.record("100000",point("puzzle"),{"status":"verified"})
             self.assertIsNone(session.boundary())
             session.report["flight_trial"]={"airborne":True}
             self.assertEqual(session.boundary(),"trial_verified")

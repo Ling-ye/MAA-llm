@@ -104,6 +104,52 @@ class RecoveryTests(unittest.TestCase):
         with self.assertRaises(InputPaused):
             e.blockers()
 
+    def test_preview_shows_second_blocker_and_skips_deferred_kind_on_both_maps(self):
+        other = "challenge/100000/555"
+        self.ledger.save(other, status="pending")
+        for m, points in self.points.items():
+            points.extend([dict(self.intent, id=m+"/456"),
+                           dict(self.intent, id=m+"/789", kind="祖赞卡之梯")])
+        before = self.ledger.path.read_bytes()
+        with patch.object(exp,"daily_state",return_value="done"):
+            preview = exp.preview(self.root,self.points,self.args)
+            self.assertCountEqual(preview["blocking_inputs"],[self.key,other])
+            self.assertEqual(preview["remaining_blockers"],[other])
+            self.assertFalse(preview["input_sent"])
+            for m in self.points:
+                self.assertEqual(preview["remaining_candidates"][m],{"challenge":1})
+            with patch.object(exp,"catalog",side_effect=self.points.get),patch("azur.session.connect") as connect:
+                report, code = exp.run(self.args)
+                self.assertEqual((code,report["status"]),(2,"blocked"))
+                self.assertIn(other,report["reason"])
+                connect.assert_not_called()
+            self.args.defer_challenge = None
+            preview = exp.preview(self.root,self.points,self.args)
+            self.assertEqual(preview["remaining_blockers"],preview["blocking_inputs"])
+            self.assertEqual(preview["remaining_candidates"]["100000"],{"challenge":2})
+        self.assertEqual(before,self.ledger.path.read_bytes())
+
+    def test_run_outcomes_separate_maps_daily_checkpoint_and_sweep(self):
+        session = exp.Expedition(self.root,self.args,self.points)
+        session.report["maps"]["101000"] = {"visited":{"verified":9}}
+        with patch.object(exp,"output"):
+            session.record("101000",dict(task="chest",id="101000/7"),{"status":"verified"})
+            session.record("101000",dict(task="chest",id="lane"),{"status":"scanned"},scan=True)
+            session.record("100000",dict(task="chest",id="100000/2"),{"status":"unobserved"})
+            session.report["current"] = self.key
+            with self.assertRaises(InputPaused):
+                session.record("101000",self.points["101000"][0],{"status":"unknown"})
+            session.end("paused","unresolved_action")
+        saved = read(session.path,{})
+        self.assertEqual(saved["current"],self.key)
+        self.assertEqual(saved["visits"],4)
+        self.assertEqual(saved["verified"],{"chest":1})
+        self.assertEqual(saved["maps"]["101000"],{
+            "visited":{"verified":9},"run_scan":{"chest":{"scanned":1}},
+            "run_sites":{"chest":{"verified":1},"challenge":{"unknown":1}}})
+        self.assertEqual(saved["maps"]["100000"]["run_sites"],{"chest":{"unobserved":1}})
+        self.assertEqual(exp.Expedition(self.root,self.args,self.points).report["maps"],{})
+
     def test_wrong_or_missing_original_is_not_an_exemption(self):
         for site in ["", "101000/999", "challenge/"+self.site, "100000/123"]:
             with self.assertRaises(ValueError):

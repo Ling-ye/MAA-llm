@@ -70,13 +70,15 @@ def unresolved_world(rows):
             and any("/" + m + "/" in k for m in MAPS)]
 
 
-def candidates(points, day, world, puzzles, visited, full=()):
+def candidates(points, day, world, puzzles, visited, full=(), *, deferred_kind=None):
     # Two sources can refer to one mechanism. Never try a second alias of a
     # submitted site. Too-close neighbours remain gaps unless the panel settles it.
     guarded = [p for p in points if p["task"] == "puzzle"
                and puzzles.get(p["id"], {}).get("status") in UNRESOLVED | {"verified", "observed_no_increment"}]
     for point in points:
         task = point["task"]
+        if task == "challenge" and deferred_kind is not None and point["kind"] == deferred_kind:
+            continue
         k = key(point, day)
         row = puzzles.get(point["id"], {}) if task == "puzzle" else world.get(k, {})
         if task in full or k in visited or row.get("status") in UNRESOLVED | {"verified"}:
