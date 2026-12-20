@@ -56,6 +56,14 @@ class AnniversaryModeTests(unittest.TestCase):
         with self.assertRaises(Blocked):
             encounter_preview(68000,77000,8,1,True,False)
 
+    def test_redstone_needs_occupied_neighbors_and_a_second_combat_check(self):
+        preview = encounter_preview(48000, 110000, 12, True, False, False)
+        self.assertIn("换队", preview)
+        self.assertIn("同时驻守所有相邻点", encounter_preview(69000, 110000, 12, True, False, False))
+        self.assertIn("对阵页", encounter_preview(76500, 110000, 12, True, True, False))
+        self.assertIn("对阵页", encounter_preview(56000, 110000, 12, True, True, False))
+        self.assertIn("撤回", encounter_preview(48000, 100000, 0, False, True, True))
+
     def test_hero_failures_cannot_be_scheduled_as_unattempted_or_as_challenge_success(self):
         data = dict(original_hero=False, current_hero=True, challenge_open=True,
                     stages={"LA-1-7":"failed","LZ-1-3":"cleared","LT-1-1":"unattempted","LT-1-2":"unknown"})

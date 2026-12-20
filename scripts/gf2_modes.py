@@ -86,8 +86,8 @@ def encounter_preview(unit, enemy, supplies, elite, quick, withdrawing):
     if not supplies or withdrawing or 2*unit < enemy:
         return "撤回路线，先补给、换队或绕行"
     if elite and not quick:
-        return "先占相邻点或诱入陷阱，再查快速战斗条件"
-    return "复核快速战斗和补给预览" if quick else "复核实际战斗与编队"
+        return "让人形小队同时驻守所有相邻点，或诱敌进入我方陷阱，再查快速战斗条件"
+    return "复核快速战斗对阵页的效能、胜负和补给预览，若显示失败则回撤" if quick else "复核实际战斗与编队"
 
 
 def assess(mode, facts, now):
