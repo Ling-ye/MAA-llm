@@ -187,6 +187,21 @@ class LockedLifecycleTests(unittest.TestCase):
         return {"day": "2030-01-01", "status": "partial", "verified_complete": False,
                 "blocked_items": ["daily-rewards"]}
 
+    def test_arknights_handoff_holds_its_own_controller_lock(self):
+        self.guest.game = "arknights"
+        self.guest.package = "com.hypergryph.arknights"
+        with patch.object(gf, "game_lock", wraps=gf.game_lock) as lock:
+            result = self.do_close()
+        lock.assert_called_once_with(self.root, "arknights")
+        self.assertTrue(result["vm_stopped"])
+
+    def test_busy_arknights_controller_blocks_handoff_before_input(self):
+        self.guest.game = "arknights"
+        with gf.game_lock(self.root, "arknights"):
+            with self.assertRaisesRegex(RuntimeError, "holds the lock"):
+                self.do_close()
+        self.assertFalse(self.guest.calls)
+
     def test_partial_daily_prevents_default_close_before_input(self):
         with self.assertRaisesRegex(Blocked, "daily incomplete"):
             self.do_close(completion_check=self.partial_coverage)

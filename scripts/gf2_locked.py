@@ -188,7 +188,9 @@ def close_locked(guest, ref, *, check=locked_session, pid_session=process_sessio
                  gone=endpoint_gone, wait=time.sleep, completion_check=None, partial_reason=None):
     root = guest.root
     session = check()
-    with game_lock(root, "gf2"):
+    # The scheduled handoff also closes Arknights through this function.
+    need(guest.game in ("gf2", "arknights"), "Unexpected MuMu game")
+    with game_lock(root, guest.game):
         no_pending(root)
         coverage = completion_check(root, utcnow()) if completion_check is not None else None
         if coverage is not None:
