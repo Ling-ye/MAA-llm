@@ -6,6 +6,7 @@ import re
 import unicodedata
 from pathlib import Path
 
+from gf2_periodic import periodic_review
 from gf2_material_review import resolved as material_reviewed
 from gf2_calendar import (ANNIVERSARY_END, ANNIVERSARY_START, EVENT_ITEMS, FREE_EVENTS, OBSERVE_ONLY,
                           ONCE, RELIC_SUPPLY, SIGNIN_SLOTS, check_observation, check_open, event_review,
@@ -314,6 +315,7 @@ def reported_state(root, game, now):
                    and row.get("resolution") != "reviewed_no_submission"]
         report["review_before_input"] = pending
         report["event_review"] = event_review(report["supervised_review"], rows)
+        report["event_review"]["periodic_review"] = periodic_review(root, now)
         opt = report["opt_in_activity_scope"]
         batch = opt.get("reviewed_material_batch")
         if batch:
@@ -433,7 +435,7 @@ def gf2_daily_completion(root, now, *, bind=None):
             "blocked_items": blocked, "unresolved_attempts": pending,
             "next_review": blocked[0] if blocked else None,
             "ineligible_reviewed": follow_up,
-            "event_review": event_review(review_plan(now), rows),
+            "event_review": {**event_review(review_plan(now), rows), "periodic_review": periodic_review(root, now)},
             "items": rows, "game_action_performed": False, "auto_replay": False}
 
 

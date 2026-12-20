@@ -471,6 +471,9 @@ def route_plan(game, hits, policy, day=None, now=None):
         from mumu_daily import route
         daily = route("gf2", now)
         result["supervised_review"] = daily["supervised_review"]
+        result["manual_checklist"].append(
+            "查委托 → 周期订单及 ledger_review.event_review.periodic_review。先查可领档和临近重置项，"
+            "分别核对峰值推定、首领常规和歧路、扩编与激化、逸趣导算。缺记录或已过期时先看游戏，不自动重打。")
         if daily["supervised_review"].get("mode_review"):
             result["manual_checklist"].append(
                 "按 mode_review 复查拓界阶段和个人事务、燃力各项目和转播、英雄地图及独立挑战。"

@@ -54,7 +54,7 @@ def mumu_review(root, game, now):
         result["optional_claims_to_review"] = [
             key for key in state.get("supervised_review", {}).get("optional_claims", [])
             if key not in result["do_not_repeat"] and not result["check_before_input"]]
-        result["review_order"] = ["tea", "cooking", "targeted-study", "rest-room-order",
+        result["review_order"] = ["periodic-review", "tea", "cooking", "targeted-study", "rest-room-order",
                                   "activity-review", "autonomous", "breakthrough-sweep", "daily-rewards"]
         batch = state["opt_in_activity_scope"].get("reviewed_material_batch")
         if batch:
