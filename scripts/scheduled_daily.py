@@ -471,6 +471,10 @@ def route_plan(game, hits, policy, day=None, now=None):
         from mumu_daily import route
         daily = route("gf2", now)
         result["supervised_review"] = daily["supervised_review"]
+        if daily["supervised_review"].get("mode_review"):
+            result["manual_checklist"].append(
+                "按 mode_review 复查拓界阶段和个人事务、燃力各项目和转播、英雄地图及独立挑战。"
+                "只在授权范围内操作，未开放和失败分开列，详见 docs/GF2-ANNIVERSARY-MODES.md。")
         if daily["supervised_review"]["reward_checks"]:
             result["manual_checklist"].append(
                 "按 ledger_review.event_review 的 before_cycle_review 查签到赠礼，循环后按 after_cycle_review "

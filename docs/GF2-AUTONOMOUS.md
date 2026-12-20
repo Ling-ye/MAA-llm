@@ -10,6 +10,8 @@
 
 ### 周年活动复核
 
+拓界征途的分期、燃力运动和天命终轨的英雄／挑战验收见[周年专项](GF2-ANNIVERSARY-MODES.md)。
+
 `mumu_daily.py status --game gf2`、`daily.py verify-gf2` 和 `scheduled_daily.py audit` 均提供 `event_review`。日常验收与活动分开，活动清单不会自动点击。定时报告提到过但缺少对应凭据的奖励，先看 `prior_report_for_review_only` 和当前已领标记，禁止根据缺项重新领取。
 
 1. 先查 `rewards` 的状态和原始日期。前线召集令的累计 900 拼图任务、600／800／1000 档及周年一次性赠礼跨日查本期原记录。每日任务单独核实。遇到预约未结、结果未知、证据损坏或重复凭据先停。

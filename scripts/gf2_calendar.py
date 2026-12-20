@@ -1,5 +1,6 @@
 """Read-only CN event reminders. No authorization or game input."""
 from datetime import datetime, timedelta, timezone
+from gf2_modes import review_modes
 
 CN = timezone(timedelta(hours=8))
 RELIC_SUPPLY = "relic-daily-supply"
@@ -77,6 +78,7 @@ def review_plan(now=None):
         "as_of": now.isoformat(timespec="minutes"),
         "signins": signins, "check_availability": modes, "exchange": exchange,
         "reward_checks": reward_checks(signins, now),
+        "mode_review": review_modes(now),
         "shop_checks": shop_checks(),
         "optional_claims": [RELIC_SUPPLY] if relic_open(now) and now.hour != 4 else [],
         "before_cycle": ["现场核对活动页和订单缺额", "调度储备和自然恢复空间",
@@ -153,6 +155,7 @@ def event_review(plan, rows):
     order = ("celebration-supply", "celebration-gift", "reunion-poster", *SIGNIN_SLOTS,
              "agreement-free", RELIC_SUPPLY, "frontline-login")
     return {"rewards": checks, "check_availability": plan["check_availability"],
+            "mode_review": plan["mode_review"],
             "before_cycle_review": [key for key in order if key in pending],
             "after_cycle_review": [c["id"] for c in checks if c["id"] in pending and c["id"] not in order],
             "exchange": plan["exchange"], "automatic_input": False,
