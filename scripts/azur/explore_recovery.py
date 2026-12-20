@@ -98,26 +98,35 @@ def dorm_controls(frame):
     return "离开宿舍" in text and "H" in text
 
 
-def leave_dorm(client):
+def home_controls(frame):
+    rows = words(frame,(1580,675,1900,865))
+    labels = {r["text"].replace(" ","") for r in rows if r.get("score",0)>=.7}
+    return {"家园中枢","离开家园","H"} <= labels
+
+
+def leave_residence(client, place):
+    controls, question = {"home": (home_controls, "是否要离开家园"),
+                          "dorm": (dorm_controls, "是否离开宿舍")}[place]
+    prompts = {question + end for end in ("？","?","")}
+
     def button(frame):
         rows = words(frame,(400,230,1550,1000))
         names = [r["text"].replace(" ","") for r in rows if r.get("score",0)>=.75]
-        if (not any(s in ("是否离开宿舍？","是否离开宿舍?","是否离开宿舍") for s in names)
-                or len(names)!=len(rows)
-                or "取消" not in names or any(s not in ("确认","取消","提示","X","×","是否离开宿舍？",
-                                                   "是否离开宿舍?","是否离开宿舍") for s in names)):
+        if (len(names)!=len(rows) or sum(s in prompts for s in names)!=1
+                or names.count("取消")!=1 or names.count("确认")!=1
+                or set(names) - prompts - {"确认","取消","提示","X","×"}):
             return None
         matches = [r["center"] for r in rows if r["text"]=="确认" and r.get("score",0)>=.8]
         return matches[0] if len(matches)==1 else None
-    if not dorm_controls(client.frame()):
-        raise InputPaused("dorm_controls_changed")
+    if not controls(client.frame()):
+        raise InputPaused(place+"_controls_changed")
     client.key("h")
-    modal = client.wait(button,description="leave dorm only")
+    modal = client.wait(button,description=f"leave {place} only")
     xy = button(modal)
     if not xy or xy != button(client.frame()):
-        raise InputPaused("dorm_dialog_changed")
+        raise InputPaused(place+"_dialog_changed")
     client.click(xy)
-    client.wait(clear_field,timeout=105,description="safe field after leaving dorm")
+    client.wait(clear_field,timeout=105,description=f"safe field after leaving {place}")
 
 
 def wait_for_motion(client, folder, interrupt, *, timeout=300, clock=time.monotonic, sleep=time.sleep):

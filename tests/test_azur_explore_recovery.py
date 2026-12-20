@@ -228,7 +228,44 @@ class RecoveryTests(unittest.TestCase):
                     patch.object(recovery,"words",return_value=[row(text),row("取消"),row("确认")]):
                 if text.startswith("消费"):
                     with self.assertRaises(InputPaused):
-                        recovery.leave_dorm(self.client)
+                        recovery.leave_residence(self.client,"dorm")
                 else:
-                    recovery.leave_dorm(self.client)
+                    recovery.leave_residence(self.client,"dorm")
         self.client.click.assert_called_once_with([500,600])
+
+    def test_exploration_leaves_home_once_then_requires_world(self):
+        from azur_cloud import entrance
+        cloud = SimpleNamespace(_resume_screen=lambda im: ("waiting",None))
+        client = self.client
+        client.explore_frames = object()
+        client.frame.side_effect = ["home","home","modal","world","world","world"]
+        client.wait.side_effect = ["modal","world"]
+        def rows(im,area):
+            names = {"home":["家园中枢","离开家园","H"],
+                     "modal":["提示","是否要离开家园？","取消","确认","X"]}
+            return [dict(text=s,center=[1250,660],score=.96) for s in names[im]]
+        with patch.dict(sys.modules,{"azp.cloud_session":cloud}), patch("time.sleep"), \
+                patch("azur_cloud.world",side_effect=lambda f:f=="world"), \
+                patch("azur_cloud.map_title",return_value=False),patch("azur_cloud.words",return_value=[]), \
+                patch("azur_cloud.check_duplicate_login"),patch("azur_cloud.read_region_progress",return_value={"ok":False}), \
+                patch.object(recovery,"words",side_effect=rows):
+            self.assertEqual(entrance(client),{"actions":["leave_home"],"screen":"world"})
+        client.key.assert_called_once_with("h")
+        client.click.assert_called_once_with([1250,660])
+        self.assertIs(client.wait.call_args.args[0],recovery.clear_field)
+
+    def test_home_rejects_changed_controls_or_wrong_confirmation(self):
+        def rows(*names):
+            return [dict(text=s,score=.96,center=[1250,660]) for s in names]
+        with patch.object(recovery,"words",return_value=rows("离开家园","H")):
+            with self.assertRaisesRegex(InputPaused,"home_controls_changed"):
+                recovery.leave_residence(self.client,"home")
+        self.client.key.assert_not_called()
+        modal = rows("是否要离开家园？","取消","确认")
+        for second in (rows("是否离开宿舍？","取消","确认"), modal+rows("消耗"),
+                       modal+rows("确认"), [*modal[:-1],dict(modal[-1],center=[1050,600])]):
+            with patch.object(recovery,"home_controls",return_value=True), \
+                    patch.object(recovery,"words",side_effect=[modal,second]), \
+                    self.assertRaisesRegex(InputPaused,"home_dialog_changed"):
+                recovery.leave_residence(self.client,"home")
+        self.client.click.assert_not_called()

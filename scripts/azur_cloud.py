@@ -381,11 +381,12 @@ def entrance(client, *, allow_home=False):
         if state == "waiting":
             gift = words(im, (75, 75, 610, 268))
             check_duplicate_login(im)
-            if getattr(client,"explore_frames",None) is not None and "leave_dorm" not in sent:
-                from azur.explore_recovery import dorm_controls, leave_dorm
-                if dorm_controls(im):
-                    leave_dorm(client)
-                    sent.append("leave_dorm")
+            if getattr(client,"explore_frames",None) is not None and not {"leave_dorm","leave_home"}.intersection(sent):
+                from azur.explore_recovery import dorm_controls, home_controls, leave_residence
+                place = "dorm" if dorm_controls(im) else "home" if home_controls(im) else None
+                if place:
+                    leave_residence(client,place)
+                    sent.append("leave_"+place)
                     deadline = max(deadline,time.monotonic()+12)
                     continue
             if any("礼赠" in v["text"] for v in gift):
