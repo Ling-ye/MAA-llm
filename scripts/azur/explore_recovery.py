@@ -43,7 +43,15 @@ def clear_field(frame, kind=None):
     from .takeoff import mount_wheel
     if not safe(frame) or mount_wheel(frame):
         return False
-    text = "".join(r["text"].replace(" ","") for r in words(frame,(20,50,1890,1000)))
+    rows = words(frame,(20,50,1890,1000))
+    # The loot card leaves the movement HUD visible and its confetti can
+    # satisfy the motion check while a reward is still being displayed.
+    for row in rows:
+        x, y = row["center"]
+        if (780 <= x <= 1140 and 275 <= y <= 615
+                and row["text"].replace(" ","") in {"获得", "获得奖励", "获得物品", "挑战奖励"}):
+            return False
+    text = "".join(r["text"].replace(" ","") for r in rows)
     return bool(text and not (DANGER.search(text) or (kind and kind in text)
                               or any(t in text for t in ("挑战目标","挑战剩余","挑战失败","挑战成功",
                                                          "重新挑战","选择容器","选择正确","退出挑战"))))

@@ -77,6 +77,24 @@ class RecoveryTests(unittest.TestCase):
             self.assertEqual((result["reason"],code),("overlay",3))
             run.assert_not_called()
 
+    def test_reward_animation_is_not_a_live_field_for_recovery(self):
+        hud = {"text":"骑乘", "center":[1734,660]}
+        loot = {"text":"获 得", "center":[959.5,463]}
+        with patch("azur.explore_games.safe",return_value=True), \
+                patch("azur.takeoff.mount_wheel",return_value=False), \
+                patch.object(recovery,"words",side_effect=[[hud,loot],[hud]]):
+            self.assertFalse(recovery.clear_field(object()))
+            self.assertTrue(recovery.clear_field(object()))
+
+    def test_reward_on_second_frame_stops_before_navigation(self):
+        with patch.object(recovery,"map_title",return_value=False), \
+                patch.object(recovery,"read_region_progress",return_value={}), \
+                patch.object(recovery,"clear_field",side_effect=[True,False]),patch("time.sleep"):
+            with self.assertRaisesRegex(InputPaused,"safe_live_field_not_confirmed"):
+                recovery.confirm_field(self.client,self.root)
+            self.client.key.assert_not_called()
+            self.client.click.assert_not_called()
+
     def test_frame_wait_never_resubmits_original_input(self):
         with patch("gf2_locked.process_session",return_value=2), \
                 patch("gf2_locked.guest_host_session",return_value={"id":2,"state":"locked"}), \
