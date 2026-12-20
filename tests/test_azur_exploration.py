@@ -13,7 +13,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 from azur import exploration as exp, explore_plan as plan, explore_actions as actions
 from azur import explore_games as games, explore_daily as schedule, explore_review as review
 from azur.state import Journal, read
-from azur_cloud import InputPaused
+from azur_cloud import InputPaused, ScreenTimeout
 from runner import TZ, atomic_json
 import azur_workflow
 
@@ -295,6 +295,46 @@ class ExploreTests(unittest.TestCase):
         self.assertIsNone(actions.chest_target([mark(55,-17),mark(55,-45)],first))
         self.assertIsNone(actions.chest_target([mark(83,0),mark(7,0),mark(60,0,.52)],first))
         self.assertIsNone(actions.chest_target([mark(None,11)]))
+
+    def test_ladder_requires_same_prompt_on_foot_before_submission(self):
+        site = dict(point("challenge"),kind="祖赞卡之梯")
+        def arrive(*args, **kwargs):
+            kwargs["on_arrival"]()
+            return "hint"
+
+        for after in ("missing","unknown","on_foot","remounted"):
+            with self.subTest(after=after):
+                client, ledger = Mock(), Mock()
+                client.frame.side_effect = ["grounded_mount",after,
+                                            "grounded_mount" if after=="remounted" else after]
+                def mode(f):
+                    return "on_foot" if f in ("missing","remounted") else f
+                def submit(k, before, act, **kw):
+                    self.assertEqual(mode(before),"on_foot")
+                    return act()[0]
+                ledger.submit.side_effect = submit
+                with patch.object(actions,"approach",side_effect=arrive), \
+                        patch.object(actions,"panel",return_value=("panel",{})), \
+                        patch.object(actions,"labels",return_value="搭建祖赞卡之梯"), \
+                        patch.object(actions,"interaction",side_effect=lambda f,p:f!="missing"), \
+                        patch.object(actions,"play",side_effect=ScreenTimeout("no start")), \
+                        patch("azur.takeoff.mount_mode",side_effect=mode), \
+                        patch("azur.flight.land_on_foot",return_value=True) as land:
+                    if after=="on_foot":
+                        with self.assertRaises(ScreenTimeout):
+                            actions.visit(client,Mock(),site,ledger,"day")
+                        client.key.assert_called_once_with("f")
+                        ledger.submit.assert_called_once()
+                        land.assert_called_once_with(client,above_confirmed=True)
+                        continue
+                    outcome=actions.visit(client,Mock(),site,ledger,"day")
+                land.assert_called_once_with(client,above_confirmed=True)
+                if after in ("missing","unknown"):
+                    ledger.submit.assert_not_called()
+                else:
+                    ledger.submit.assert_called_once()
+                client.key.assert_not_called()
+                self.assertEqual(outcome["status"],"unobserved")
 
     def test_chest_chase_recovers_from_tree_then_lands(self):
         from azur import flight

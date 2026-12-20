@@ -308,6 +308,7 @@ def extra_result(client, point, old_lines):
 
 def visit(client, atlas, point, ledger, day):
     from .flight import land_on_foot
+    from .takeoff import mount_mode
     task, kind = point["task"], point["kind"]
     k = key(point, day)
     if task == "puzzle":
@@ -345,7 +346,6 @@ def visit(client, atlas, point, ledger, day):
         return miss("no_pre_action_region")
     frame = client.frame()
     if task == "chest":
-        from .takeoff import mount_mode
         if mount_mode(frame) in ("flying","grounded_mount"):
             if not land_on_foot(client, above_confirmed=True):
                 return miss("chest_landing_unconfirmed")
@@ -358,7 +358,15 @@ def visit(client, atlas, point, ledger, day):
         if increment(baseline[0], after, task):
             return ledger.observe(k, after_frame, status="verified", before=baseline[0], after=after)
         frame = field(client)
-    if observed_hud(frame)["is_flying"] and interaction(frame, point):
+    # F on a grounded mount can dismount the rider without entering the challenge.
+    if task == "challenge" and interaction(frame, point):
+        if mount_mode(frame) in ("grounded_mount", "flying"):
+            if not land_on_foot(client, above_confirmed=True):
+                return miss("challenge_landing_unconfirmed")
+            frame = client.frame()
+        if mount_mode(frame) != "on_foot" or not interaction(frame, point):
+            return miss("challenge_prompt_not_confirmed_on_foot")
+    elif observed_hud(frame)["is_flying"] and interaction(frame, point):
         if not land_on_foot(client, above_confirmed=True):
             raise ScreenTimeout("Landing beside interaction unconfirmed")
         frame = client.frame()
@@ -380,7 +388,7 @@ def visit(client, atlas, point, ledger, day):
                 return miss("combat_target_changed"), check
             fight(client, point)
         else:
-            if not interaction(check, point):
+            if (task == "challenge" and mount_mode(check) != "on_foot") or not interaction(check, point):
                 return miss("interaction_changed"), check
             client.key("f")
             time.sleep(.6)
