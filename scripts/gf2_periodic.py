@@ -7,7 +7,7 @@ from supervised_evidence import Blocked, contained, integer, need, stamp
 
 CN = timezone(timedelta(hours=8))
 CHECKS = {
-    "peak": ("峰值推定", "先查周期报酬可领档，再看下一子群的实际目标"),
+    "peak": ("峰值推定", "关卡绿勾只表示达标。通关后返回阶群总览，单独打开周期报酬并核对领取结果"),
     "boss": ("首领挑战·常规", "分开核对已挑战次数、剩余凭证、挑战目标和评级"),
     "branch": ("首领挑战·歧路", "单独核对开放条件、凭证与奖励红点"),
     "drill": ("扩编实练", "普通目标、已领奖档和下一关分开核实"),

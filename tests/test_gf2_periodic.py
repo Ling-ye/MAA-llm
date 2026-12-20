@@ -29,6 +29,13 @@ class PeriodicReview(unittest.TestCase):
         drill = {"progress":[10,40], "reset_at": (reset+dt.timedelta(days=8)).isoformat()}
         self.assertEqual(review_one("drill", drill, captured, reset)["remaining_progress"], 30)
 
+    def test_peak_stage_clear_does_not_claim_period_reward(self):
+        result = review_one("peak", {"progress": [3,35]}, self.now, self.now)
+        self.assertEqual(result["rewards"], "unknown")
+        pending = review_one("peak", {"progress": [3,35], "rewards": "claimable"}, self.now, self.now)
+        self.assertEqual(pending["rewards"], "claimable")
+        self.assertEqual(result["remaining_progress"], pending["remaining_progress"])
+
     def test_invalid_readings(self):
         for row in (dict(progress=[True,5]),dict(objectives=[6,5]),dict(progress=[2,0]),
                     dict(progress="20"),dict(tickets=-1),dict(rewards="complete"),
