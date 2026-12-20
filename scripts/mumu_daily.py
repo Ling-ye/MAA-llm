@@ -17,7 +17,7 @@ from gf2_zero_stamina import (
 from ark_rerun import rerun_plan, check_scheduled_batch
 from ark_recruit_refill import review_skip as recruit_refill_skip, review_slot as recruit_refill_review, slot_number
 from project_paths import config_path, require_execution, runtime_root
-from runner import exclusive_lock, read_json
+from runner import game_lock, read_json
 from supervised_evidence import Blocked, contained, image_size, integer, need, save, seal, sha, stamp
 
 ROOT = runtime_root()
@@ -757,7 +757,7 @@ def mutate(root, game, item, action, review, reason, now, *, authorize=require_e
     need(not (root/"STOP").exists(), "STOP exists")
     if game == "endfield":
         raise Blocked("Endfield Android login/workflow not validated; plan/status only")
-    with exclusive_lock(root/"state/pipeline.lock"):
+    with game_lock(root, game):
         need(not (root/"STOP").exists(), "STOP exists")
         previous = review_record(root, game, item, now)
         need(item not in ONCE or not previous or previous["period"] == period(item, now),
@@ -837,8 +837,10 @@ def mutate(root, game, item, action, review, reason, now, *, authorize=require_e
                     other = read(root, other_game, other_item, now)
                     if game == other_game and other_item in ONCE:
                         need(not other or other["status"] != "unknown", "Resolve previous event attempt first")
-                    need(not other or other["status"] != "reserved",
-                         "another supervised item still reserved; finish or mark unknown first")
+                    if other and other["status"] == "reserved":
+                        owner = other["before"]["binding"]
+                        need(other_game != game and all(owner[k] != obs["binding"][k] for k in ("vm_index", "serial")),
+                             "another supervised item still reserved on this game or instance")
             all_true(facts, scope + " current_exact_item_eligible")
             if item == "breakthrough-sweep":
                 for required in BEFORE_SWEEP:

@@ -1,0 +1,9 @@
+{
+  "reserve_mib": 3072,
+  "launch_mib": {
+    "arknights": 4096,
+    "gf2": 6144,
+    "endfield": 2048,
+    "azur": 2048
+  }
+}

@@ -137,11 +137,12 @@ class Cloud:
             background_config(cloud.CloudConfig.from_env(url="manjuu", auto_launch=False), os.environ)
         )
         self.check()
-        self.window = (
-            self.backend.launch()
-            if start
-            else self.backend.find_window(auto_launch=False)
-        )
+        if start:
+            from launch_memory import before_launch
+            before_launch(runtime_root(), "azur")
+            self.window = self.backend.launch()
+        else:
+            self.window = self.backend.find_window(auto_launch=False)
         if isinstance(guard, CloudWindowTakeover) and guard.game_in_foreground is None:
             guard.bind(self.window.hwnd)
         if start and min(self.window.width, self.window.height) <= 0:

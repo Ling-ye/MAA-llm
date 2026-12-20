@@ -22,7 +22,7 @@ def daily_state(root, now=None):
         if not results["azur"].get("evidence", {}).get("exit_verified"):
             return "blocked"
         return "done" if len(results) == 4 and all(r.get("reported") for r in results.values()) else "wait"
-    if batch.get("selected") or results or batch.get("cloud_pair") == "in_progress":
+    if batch.get("active") or batch.get("selected") or results or batch.get("cloud_pair") == "in_progress":
         return "wait"
     return "due" if (4, 55) <= (now.hour, now.minute) < (5, 15) else "idle"
 

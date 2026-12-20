@@ -115,12 +115,12 @@ def submit_once(guest, name, point, current, path, row):
 def checked_step(guest, receipt, authorize, *, expected=None):
     from mumu_daily import game_day, load_record
     from mumu_guest import guard_replay, load, proof, stop, utcnow
-    from runner import exclusive_lock
+    from runner import game_lock
     from scheduled_daily import inventories
     root = guest.root
     need(guest.game == "arknights" and guest.cfg["vm_index"] == 0, "Dedicated Arknights guest required")
     authorize(guest.game)
-    with exclusive_lock(root/"state/pipeline.lock"):
+    with game_lock(root, "arknights"):
         stop(root)
         guard_replay(root)
         now = utcnow()

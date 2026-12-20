@@ -414,7 +414,7 @@ def run(config,execute=False,home_reviewed=False,resume=None,home_evidence=None,
  proof=None if native_home or infrast_overview_probe or page_probe else home_proof(home_evidence)
  overview_frame=None
 
- with base.exclusive_lock(ROOT/'state'/'pipeline.lock'):
+ with base.game_lock(ROOT, "arknights"):
 
   stop_check()
   if native_home:
@@ -649,7 +649,7 @@ def validated_final_review(record,folder):
 def record_final_review(summary,stage,paths):
     if stage not in (None,'final-awards'):
         raise RuntimeError('Final reward review requires the Award run')
-    with base.exclusive_lock(ROOT/'state'/'pipeline.lock'):
+    with base.game_lock(ROOT, "arknights"):
         stop_check()
         path,record=bound_summary(summary,stage)
         saved,config,plan,_=resume_check(path,stage=stage,require_reward_review=True)
@@ -693,7 +693,7 @@ def collect_ready(config,probe):
     c=base.load_config(config)
     if c.get('ready') is not True:
         raise RuntimeError('Config not ready')
-    with base.exclusive_lock(ROOT/'state'/'pipeline.lock'):
+    with base.game_lock(ROOT, "arknights"):
         stop_check()
         base.preflight(c,False)
         _,rec=bound_summary(stage='infrast')

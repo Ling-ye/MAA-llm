@@ -585,12 +585,12 @@ def run_native(root, phase, guest, src):
     from gf2_locked import no_pending
     from mumu_guest import stop, utcnow
     from mumu_daily import load_record
-    from runner import exclusive_lock, game_day
+    from runner import game_lock, game_day
     from supervised_evidence import save
     from maa.context import ContextEventSink
     from maa.event_sink import NotificationType
 
-    with exclusive_lock(root/"state"/"pipeline.lock"):
+    with game_lock(root, "gf2"):
         stop(root)
         path=journal_root(root)/game_day()/f"{phase}.json"
         if phase == "dispatch" and path.is_file():
@@ -732,10 +732,10 @@ def main():
         elif args.action=="reconcile-mail":
             if args.phase!="mail" or args.frame or not args.execute:
                 raise ValueError("Reconcile the original mail journal only; explicit --execute writes local evidence")
-            from runner import exclusive_lock, game_day
+            from runner import game_lock, game_day
             from mumu_guest import stop
             require_execution("gf2")
-            with exclusive_lock(root/"state/pipeline.lock"):
+            with game_lock(root, "gf2"):
                 stop(root)
                 path=journal_root(root)/game_day()/"mail.json"
                 def observed(frame):

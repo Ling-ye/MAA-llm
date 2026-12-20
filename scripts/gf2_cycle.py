@@ -520,7 +520,7 @@ def main(argv=None):
     from gf2_locked import no_pending
     from mumu_guest import Guest, config, require_execution, stop, utcnow
     from project_paths import runtime_root
-    from runner import exclusive_lock
+    from runner import game_lock
     from supervised_evidence import Blocked, need, save
     def day():
         return cycle_game_day(utcnow())
@@ -532,7 +532,7 @@ def main(argv=None):
                  "Recover only the original dorm attempt without game input")
             path = journal_root(root)/day()/"dorm-guarded.json"
             if args.execute:
-                with exclusive_lock(root/"state/pipeline.lock"):
+                with game_lock(root, "gf2"):
                     report = recover_dorm_no_submission(root, path, execute=True)
             else:
                 report = recover_dorm_no_submission(root, path)
@@ -562,7 +562,7 @@ def main(argv=None):
                          "Set the autonomous profile and review the current queue and spending before Start")
             validate_binding(src)
             guest = Guest(root,"gf2",config("gf2"))
-            with exclusive_lock(root/"state/pipeline.lock"):
+            with game_lock(root, "gf2"):
                 stop(root)
                 if args.execute:
                     from workflow import observe_handoff

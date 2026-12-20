@@ -1,6 +1,6 @@
 ---
 name: maa-daily-automation
-description: 管理 MAA-llm 的三游戏日常编排、共享运行目录、证据检查和阶段交接。用于查询状态、部署配置或监督串行日常，不授予执行权限。
+description: 管理 MAA-llm 的四款游戏日常编排、共享运行目录、证据检查和阶段交接。用于查询状态、部署配置或按可用内存监督日常，不授予执行权限。
 ---
 
 # Daily Automation 统一入口
@@ -9,7 +9,7 @@ description: 管理 MAA-llm 的三游戏日常编排、共享运行目录、证�
 
 先读 [运行框架](../../../docs/DAILY-AUTOMATION.md)。默认使用 python scripts/daily.py plan 或 status，只读，不启动游戏。迁移时所有执行、验证和收尾入口指向现有 MAA_RUNTIME_ROOT 与同一配置，不能为排查创建另一个可写实例。STOP、未知提交或运行范围不明时不盲重试。
 
-- 按明日方舟、少前 2、终末地串行，分别读相邻的技能；方舟/少前 2 用已审核的各自专用 MuMu，终末地走源码 CloudWeb，按当前阶段授权和真实云端画面验收。
+- 每次启动前按[可用内存](../../../docs/SCHEDULED-DAILY.md#按内存启动)分组，分别读相邻的技能。方舟/少前 2 用已审核的各自专用 MuMu，终末地走源码 CloudWeb，按当前阶段授权和真实云端画面验收。
 - 少前 2 执行回执逐项提交，不读旧 PC 的布尔回调作为完成。最终用 python scripts/daily.py verify-gf2，只有退出码 0 和 verified_complete=true 才报完整。活跃、四档奖励、未决、待完成、确证不适用以及进程是否真正退出分别报告。
 - 跨触发器防重：核对已有当日/当周状态和同一个 guard 后再做受授权的下一步；收尾必须核对确切游戏、实例身份和已退出，不默认关掉其他程序。
 - 公开提交前执行回归测试和文件检查，只提交代码、可分享策略和技能，不发布本地配置、截图、游戏流水或账号标记。
@@ -21,10 +21,10 @@ description: 管理 MAA-llm 的三游戏日常编排、共享运行目录、证�
 按 [定时入口与中断接续](../../../docs/SCHEDULED-DAILY.md#定时入口与中断接续) 先核对触发时间、实际目录和同步版本。
 各进程绑定同一私有配置及共享账本。运行 `python scripts/scheduled_daily.py audit` 和 `preflight`，先检查已交付、未决项与原窗口。
 启用 `single_dispatch` 时，以本次 `next` 或 `wait` 返回的 `dispatch_claimed` 为准。遇到 `dispatch_in_progress` 时只核对原进程和原回执，不重复启动或提交。预检不分派。
-仅由派发者调用 `python scripts/scheduled_daily.py next`。核对 `ledger_review`，以当期配置和画面为准，不沿用历史关卡。返回 `ready` 时运行所选游戏。两款 MuMu 均已记录并汇报后，新批次默认并行监督云终末地和云蓝原。
-`next` 或 `wait` 首次返回 `parallel_ready` 时，由同一监督者并发启动 `games` 内两条已授权阶段，分别使用各游戏的专用进程、窗口和回执；每款游戏内部逐阶段核对实机证据。
-只有一款就绪时先做该款。`parallel_in_progress` 表示该组已分派，接手时先查在跑进程和原回执，勿重复启动。
-蓝原探索暂停仅使用日常专用选项；遇到其他 STOP 按原范围停手。两边输入进程结束后各自核对退出、记录和汇报。
+仅由派发者调用 `python scripts/scheduled_daily.py next`。核对 `ledger_review`，以当期配置和画面为准，不沿用历史关卡。返回 `ready` 时运行所选游戏。内存不足时先执行已获派的游戏，交付后复查其余游戏。读不到内存时只运行一款。
+`next` 或 `wait` 首次返回 `parallel_ready` 时，由同一监督者并发启动 `games` 内两至四款游戏的已授权阶段，分别使用各游戏的专用进程、窗口和回执；每款游戏内部逐阶段核对实机证据。
+遇到 `waiting_memory` 保留原派发，等待内存释放，重新核实现场后只接续未发出的启动。`parallel_in_progress` 表示该组已分派，接手时先查在跑进程和原回执，勿重复启动。
+蓝原探索暂停仅使用日常专用选项；遇到其他 STOP 按原范围停手。输入进程结束后各自核对退出、记录和汇报。
 方舟 MuMu #0 和少前 2 MuMu #1（自主循环）按各自实例和
 ADB 验证。终末地 CloudWeb 和蓝色星原 CloudShell 各查自己的窗口，已有可读窗口可复用；
 两款云游戏复用同一个本机配置和启动检查。锁屏或远程断开时先运行 preflight；原会话核验通过后，蓝原首个获授权的日常阶段加 --start。原会话不可核验时先推进其他就绪游戏。全部剩余游戏都在等待时运行 `wait`，同一

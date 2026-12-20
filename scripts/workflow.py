@@ -489,7 +489,7 @@ def main(argv=None):
                 live = a.mode == "execute"
                 if live and not os.environ.get("MAA_RUNTIME_ROOT"):
                     raise ValueError("Use the existing MAA_RUNTIME_ROOT explicitly")
-                with (exclusive_lock(runtime_root()/"state"/"workflow-serial.lock") if live and a.game != "endfield" else nullcontext()):
+                with (exclusive_lock(runtime_root()/"state"/"gf2-workflow.lock") if live and a.game != "endfield" else nullcontext()):
                     python = sys.executable
                     if a.game == "endfield" and (live or a.mode in {"reserve","reserve-transfer"}):
                         from maa_source import checkout

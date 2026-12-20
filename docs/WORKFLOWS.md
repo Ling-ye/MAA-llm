@@ -1,6 +1,6 @@
 # 终末地 / 少前 2 配置化日常
 
-`scripts/workflow.py` 是监督式单步入口，不是无人值守的一键全清。终末地用国服云网页 + 源码 MaaEnd，少前 2 用独立 MuMu + 本地 ADB。两个游戏串行，启动前有进程冲突检查，遇到占用只阻止，不替你杀进程。
+`scripts/workflow.py` 是监督式单步入口，不是无人值守的一键全清。终末地用国服云网页 + 源码 MaaEnd，少前 2 用独立 MuMu + 本地 ADB。两款游戏可[按内存并行](SCHEDULED-DAILY.md#按内存启动)，遇到进程冲突时保留现场。
 
 ## 改配置与预览
 
@@ -25,6 +25,6 @@ python scripts/workflow.py step --game gf2 --step enter-commission
 - 完成后的退出与部分收尾是两件事。部分收尾必须使用真实原因，不能记录成已完成。
 ## Windows 单开检查
 
-用 `python scripts/workflow.py handoff --game gf2`（或 `--game endfield`）运行与执行前完全相同的只读检查。会话 ID 一致还不够：进程列表也必须看得见 Windows 桌面所属的进程。`unverified` 表示无法核实，不能据此启动；`occupied` 列出冲突的游戏或专用助手；`clear` 表示本次核实未发现已知冲突。检查不会自动关闭任何进程。
+用 `python scripts/workflow.py handoff --game gf2`（或 `--game endfield`）检查独占桌面交接条件。日常并行派发以 scheduled_daily.py preflight 为准。会话 ID 一致还不够：进程列表也必须看得见 Windows 桌面所属的进程。`unverified` 表示无法核实，不能据此启动；`occupied` 列出冲突的游戏或专用助手；`clear` 表示本次核实未发现已知冲突。检查不会自动关闭任何进程。
 
 切换到少前 2 时，鹰角启动器单独存在、MaaEnd 经其本机只读接口确认无运行任务时，可以保留。终末地本体、MaaEnd 工作进程存在，或任务状态未知时，仍不切换。

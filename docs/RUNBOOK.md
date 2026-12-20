@@ -31,13 +31,13 @@
 
 ## 通用准备
 
-在仓库根目录运行命令。新机先按 README 初始化 config.local 并确认软件路径、固定版本、执行授权起始游戏日。不要把 ready/enabled 当作一次性跳过现场核验的开关。三款游戏串行执行；不要同时启动两个工作副本。
+在仓库根目录运行命令。新机先按 README 初始化 config.local 并确认软件路径、固定版本、执行授权起始游戏日。不要把 ready/enabled 当作一次性跳过现场核验的开关。四款游戏按[可用内存](SCHEDULED-DAILY.md#按内存启动)分组。不要同时启动两个工作副本。
 
 1. python scripts/daily_pipeline.py status 和 python scripts/daily_audit.py 只读现有记录。
 2. 核对当前游戏日与独立阶段 attempt。存在失败、未知或进行中的 attempt 时读恢复说明，不重新执行。
 3. 默认先跑 `python scripts/mumu_daily.py plan --game <游戏>`；该命令只读。明日方舟的另行授权启动仍用 prepare_game.py；少前2和终末地只有明确选择旧 PC 时才加 `--transport pc` 使用该启动器。
 4. 查看真实进程、窗口、登录和最新画面。没有首页、界面白屏、UAC 未完成都停止。新鲜截图保存在 scripts/evidence/，不提交。
-5. 每阶段串行执行、检查回调和实际结果、记录资源前后差异；全部要求完成后才清理。
+5. 同一游戏内各阶段串行执行、检查回调和实际结果、记录资源前后差异；全部要求完成后才清理。
 
 默认目录：配置 config.local/，软件 tools/<game>/<version>/，运行脚本/状态根 scripts/。相对路径均从仓库根目录解释。Win32 HWND 必须现场重新获取并核对进程，不能复用历史数字。
 
@@ -123,7 +123,7 @@ python scripts/endfield_safe.py --transport pc --record-verification scripts/run
 - games.gf2.receipt 引用已验证的基础/每日总结，包含 day、verified、daily_reward_verified、daily_activity、daily_goal 与 PNG。supplemental attempt 还需 cooking_completed、tea_completed、watering_completed、partial_verified 和当日证据；games.gf2.breakthrough_receipt 或突破 attempt 必须绑定最高突破扫荡 summary，包含 verified=true、highest_sweepable_breakthrough_verified=true、natural_or_levelup_stamina_only=true 与实际 PNG，不能重复扫荡。
 - games.endfield.receipt 引用 daily summary；regional_supplement.environment_monitoring / stock_sell / stock_buy 的 receipt 指向对应阶段 summary，包含正确 phase、automation_succeeded=true、verified=true 和 PNG。
 
-daily_pipeline prepared 对方舟还须 --stage-reviewed --stage-evidence <TL-9图>，run 会传递对应的阶段/画面证据；prepared/run/collect/verified/closed 只管理基础串行生命周期，补充阶段由监督者调用并补充明确链接；它不是自动串联所有步骤的全自动入口。不要为了推进状态而把未观察的值填成 true。
+daily_pipeline prepared 对方舟还须 --stage-reviewed --stage-evidence <TL-9图>，run 会传递对应的阶段/画面证据；prepared/run/collect/verified/closed 只管理各游戏的基础生命周期，补充阶段由监督者调用并补充明确链接；它不是自动串联所有步骤的全自动入口。不要为了推进状态而把未观察的值填成 true。
 
 ## 收尾
 

@@ -11,7 +11,7 @@ import uuid
 
 from mumu_guest import Guest, config, guard_replay, proof, record_frame, require_execution, stop, utcnow
 from project_paths import runtime_root
-from runner import exclusive_lock
+from runner import game_lock, exclusive_lock
 from supervised_evidence import Blocked, contained, need, save, sha
 
 ROOT = runtime_root()
@@ -99,17 +99,29 @@ def no_pending(root, *, prestart_candidate=None):
 
     guard_replay(root, prestart_candidate=prestart_candidate)
     now = utcnow()
-    need(not any((rec := load_record(root, g, item, now) or {}).get("status") in {"reserved", "unknown"}
-                 and not (g == "gf2" and (material_reviewed(root, item, now, rec) or
-                          (item == "prewar-signin" and rejected_without_input(root, rec))))
-                 for g in ITEMS for item in current_items(root, g, now)),
-         "unresolved daily item; reconcile the current run first")
+    for game in ITEMS:
+        for item in current_items(root, game, now):
+            rec = load_record(root, game, item, now)
+            if not rec or rec.get("status") not in {"reserved", "unknown"}:
+                continue
+            if game == "gf2":
+                if (material_reviewed(root, item, now, rec) or
+                        (item == "prewar-signin" and rejected_without_input(root, rec))):
+                    continue
+            elif rec["status"] == "reserved":
+                from mumu_daily import binding
+                target = binding("gf2")
+                owner = rec["before"]["binding"]
+                if all(owner[k] != target[k] for k in ("vm_index", "serial")):
+                    continue
+            raise Blocked("unresolved daily item; reconcile the current run first")
 
 
 def start_locked(guest, *, resume=False, check=locked_session, pid_session=process_session, wait=time.sleep):
+    from launch_memory import before_launch
     root = guest.root
     session = check()
-    with exclusive_lock(root / "state/pipeline.lock"):
+    with game_lock(root, "gf2"):
         no_pending(root)
         previous = vm_info(guest)
         if resume:
@@ -119,6 +131,7 @@ def start_locked(guest, *, resume=False, check=locked_session, pid_session=proce
                  "dedicated MuMu already running; do not start or restart")
         began = same_session(check, session)
         if not resume:
+            before_launch(root, "gf2")
             ctrl(guest, "launch")
         app_requested = False
         for _ in range(36):
@@ -145,6 +158,7 @@ def start_locked(guest, *, resume=False, check=locked_session, pid_session=proce
                     if resume:
                         names = adb_processes(guest)
                         need(not package_running(names, guest.package), "GF2 is already active; do not relaunch")
+                        before_launch(root, "gf2")
                     same_session(check, session)
                     launch = json.loads(ctrl(guest, "app", "launch", "-pkg", guest.package))
                     need(launch.get("errcode") == 0, "MuMu did not accept GF2 launch")
@@ -174,7 +188,7 @@ def close_locked(guest, ref, *, check=locked_session, pid_session=process_sessio
                  gone=endpoint_gone, wait=time.sleep, completion_check=None, partial_reason=None):
     root = guest.root
     session = check()
-    with exclusive_lock(root / "state/pipeline.lock"):
+    with game_lock(root, "gf2"):
         no_pending(root)
         coverage = completion_check(root, utcnow()) if completion_check is not None else None
         if coverage is not None:

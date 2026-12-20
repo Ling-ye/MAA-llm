@@ -137,6 +137,6 @@ def overview(root, data, order, now):
                     if reward["id"] in games[game]["optional_claims_to_review"]:
                         games[game]["optional_claims_to_review"].remove(reward["id"])
     return {"status": "review_only", "game_day": day, "stop": (root / "STOP").exists(),
-            "selected": data.get("selected"), "cloud_pair": data.get("cloud_pair"),
+            "active": data.get("active", []), "selected": data.get("selected"), "cloud_pair": data.get("cloud_pair"),
             "pending_reports": [g for g in results if not results[g]["reported"]],
             "games": games, "instructions": "先查原进程、在途提交及当日画面。旧关卡不覆盖当前配置。缺记录不代表未执行。"}

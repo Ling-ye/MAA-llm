@@ -13,7 +13,7 @@ import uuid
 import zlib
 
 from project_paths import config_path, require_execution, resolve_user_path, runtime_root
-from runner import exclusive_lock
+from runner import game_lock
 from supervised_evidence import Blocked, contained, need, seal, sha, stamp, save
 
 ROOT = runtime_root()
@@ -510,7 +510,7 @@ def acknowledge(root, guest, receipt, reason, reviewed, authorize):
     need(guest.game == "gf2" and reviewed and isinstance(reason,str) and reason.strip(),
          "acknowledgment needs GF2, a reviewed new frame and a factual reason")
     authorize(guest.game)
-    with exclusive_lock(root/"state/pipeline.lock"):
+    with game_lock(root, "gf2"):
         stop(root)
         prior = load(unresolved(root))
         need(seal(prior)==prior and prior.get("status") in ("reserved_no_replay","unknown_after_submission"),
@@ -591,7 +591,7 @@ def gesture(root, guest, action, receipt, xy, *, reviewed, navigation, item, aut
     if source_claim:
         need(item == "daily-rewards" and not xy, "source reward requires the GF2 daily-rewards reservation")
     authorize(guest.game)
-    with exclusive_lock(root/"state/pipeline.lock"):
+    with game_lock(root, "gf2"):
         stop(root)
         expected = proof(root,receipt,guest.game,guest.cfg,utcnow())
         guard_replay(root)
