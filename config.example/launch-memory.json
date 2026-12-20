@@ -3,7 +3,7 @@
   "launch_mib": {
     "arknights": 3072,
     "gf2": 3072,
-    "endfield": 2048,
-    "azur": 2048
+    "endfield": 1024,
+    "azur": 1024
   }
 }
