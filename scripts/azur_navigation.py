@@ -525,13 +525,12 @@ def rise(client, im):
                          description="mounted flight or verified ground mount")
         mode = state(im)
     if mode == "grounded_mount":
-        # Some selected flying mounts start on the ground. Ascend once in place,
-        # then require the airborne HUD instead of repeating the mount toggle.
-        client.check()
-        if not client.backend.hold_keys(["space"],1.0,gw=client.window):
+        from azur.takeoff import launch_from_ground
+        if not launch_from_ground(client, im):
             return False
         im = client.wait(lambda f: state(f)=="flying",description="airborne mount after a single takeoff")
-        return bool(im)
+        return bool(im) and (getattr(client, "use_current_mount", False) is not True
+                             or state(client.frame())=="flying")
     if mode != "flying":
         return False
     client.check()

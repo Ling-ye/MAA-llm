@@ -27,7 +27,9 @@ def takeoff(client, frame):
     if mode not in ("on_foot", "grounded_mount"):
         return False
     template = runtime_root() / "config/azur/rare-flight-mount.png"
-    airborne = recover(client, None, frame, template=template if template.is_file() else None,
+    # The patrol portrait may no longer be on the player's exploration wheel.
+    select = getattr(client, "use_current_mount", False) is not True and template.is_file()
+    airborne = recover(client, None, frame, template=template if select else None,
                        avoid_patrol_city=False)
     return mount_mode(airborne) == "flying"
 

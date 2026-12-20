@@ -14,6 +14,10 @@ python scripts/azur_workflow.py world --full-explore
 
 首次需要准备视觉资源时给 prepare 增加 --download。音游使用经过版本和 SHA-256 校验的 [ok-ap 纯图像识别模块](https://github.com/longer-sausage/ok-ap/blob/1930500d7376abdfa5b92f367baa2ec80b8b1dc2/src/image/rhythm_detector.py)。开锁参考[钥匙与色带位置](https://github.com/longer-sausage/ok-ap/blob/1930500d7376abdfa5b92f367baa2ec80b8b1dc2/src/tasks/trigger/treasure_unlock_task.py)，所有游戏输入使用本项目绑定的云窗口。下载物只保存在本机。
 
+## 飞行坐骑
+
+双图探索使用玩家当前选中的坐骑，不编辑轮盘。请预先选中能飞行的坐骑。若连续两帧确认地面骑乘和「起飞 双击 Space」，程序会先跳起，再按住空格。只有画面确认升空才按飞行路线移动。特殊奇波巡航仍按自己的头像模板选坐骑。
+
 ## 从中断恢复
 
 用 `status` 核对最后一次运行的 `reason`、`unresolved_sites` 和原始回执。遇到人工接管、暂停或特殊奇波时先保留现场。人工接管后须由操作者交还控制权。

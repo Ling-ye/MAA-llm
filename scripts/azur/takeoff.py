@@ -1,6 +1,7 @@
 """Bounded recovery for rare patrol startup; no cursor writes."""
 import math
 import random
+import time
 
 from azur_cloud import ScreenTimeout, field, observed_hud, output, words
 from azur_navigation import grounded_mount, minimap_translation, position, travel
@@ -68,7 +69,29 @@ def mount_card(frame, template):
 def mount_wheel(frame):
     return all(any(item["text"] == label and item["score"] >= .85 for item in words(frame, area))
                for label, area in (("坐骑", (760,130,880,200)),
-                                   ("点击编辑轮盘", (820,455,1100,580))))
+                                   ("点击编辑轮盘", (820,455,1100,640))))
+
+
+def launch_from_ground(client, frame):
+    """Some mounts only accept the ascent key once their initial jump is underway."""
+    if getattr(client, "use_current_mount", False) is True:
+        def double_jump(im):
+            hints = "".join(r["text"] for r in words(im, (1575,589,1900,835))
+                            if r.get("score",0) >= .8).replace(" ", "").lower()
+            return "起飞双击space" in hints and "退出骑乘" in hints
+
+        if mount_mode(frame) != "grounded_mount" or mount_wheel(frame):
+            return False
+        if double_jump(frame):
+            check = client.frame()
+            if mount_mode(check) != "grounded_mount" or not double_jump(check) or mount_wheel(check):
+                return False
+            client.key("space")
+            time.sleep(.23)
+            client.check()
+            return client.backend.hold_keys(["space"], .9, gw=client.window)
+    client.check()
+    return client.backend.hold_keys(["space"], 1.0, gw=client.window)
 
 
 def select_flying_mount(client, frame, template, record):
@@ -125,8 +148,8 @@ def recover(client, atlas, frame, record=output, template=None, *, avoid_patrol_
             except ScreenTimeout:
                 im = read()
             mode = mount_mode(im)
-        if mode == "grounded_mount":
-            hold("space", 1.0)
+        if mode == "grounded_mount" and not launch_from_ground(client, im):
+            raise RuntimeError("Grounded takeoff state or input unconfirmed")
         if mode in ("flying", "grounded_mount"):
             streak = 0
 

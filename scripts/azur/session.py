@@ -380,6 +380,7 @@ def connect(world_task, *, start=False, allow_daily_under_exploration_pause=Fals
         if exploration:
             client.explore_locked_check = locked_check
             client.explore_cold_start = not existing
+            client.use_current_mount = True
         if quest:
             from .rare_alerts import EncounterAlerts
             client.passive_alerts = EncounterAlerts(root, "quest")

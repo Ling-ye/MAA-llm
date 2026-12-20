@@ -16,6 +16,58 @@ import azur_workflow
 
 
 class RecoveryTests(unittest.TestCase):
+    def test_double_space_only_for_stable_ground_prompt(self):
+        from azur import takeoff
+        c = Mock(use_current_mount=True)
+        c.frame.return_value = "ground"
+        c.backend.hold_keys.return_value = True
+        hints = [{"text":t, "score":.99} for t in ("起飞 双击","Space","退出骑乘")]
+        with patch.object(takeoff,"mount_mode",return_value="grounded_mount"), \
+                patch.object(takeoff,"mount_wheel",return_value=False), \
+                patch.object(takeoff,"words",side_effect=[hints,[],hints,hints]), \
+                patch.object(takeoff.time,"sleep") as delay:
+            self.assertFalse(takeoff.launch_from_ground(c,"ground"))
+            c.key.assert_not_called()
+            c.backend.hold_keys.assert_not_called()
+            self.assertTrue(takeoff.launch_from_ground(c,"ground"))
+        c.key.assert_called_once_with("space")
+        delay.assert_called_once_with(.23)
+        c.backend.hold_keys.assert_called_once_with(["space"],.9,gw=c.window)
+
+    def test_takeover_between_jump_and_ascent_keeps_keys_released(self):
+        from azur import takeoff
+        c = Mock(use_current_mount=True)
+        c.check.side_effect = InputPaused("operator_takeover")
+        with patch.object(takeoff,"mount_mode",return_value="grounded_mount"), \
+                patch.object(takeoff,"mount_wheel",return_value=False),patch.object(takeoff.time,"sleep"), \
+                patch.object(takeoff,"words",return_value=[{"text":"起飞双击Space退出骑乘","score":1}]), \
+                self.assertRaises(InputPaused):
+            takeoff.launch_from_ground(c,"ground")
+        c.backend.hold_keys.assert_not_called()
+
+    def test_current_mount_does_not_open_patrol_wheel(self):
+        from azur import flight, takeoff
+        portrait = self.root/"config/azur/rare-flight-mount.png"
+        portrait.parent.mkdir(parents=True)
+        portrait.touch()
+        with patch.object(takeoff,"mount_mode",side_effect=lambda f:f), \
+                patch.object(takeoff,"recover",return_value="flying") as recover:
+            for current, expected in [(True,None),(False,portrait)]:
+                self.assertTrue(flight.takeoff(Mock(use_current_mount=current),"on_foot"))
+                self.assertEqual(recover.call_args.kwargs["template"],expected)
+
+    def test_shifted_mount_wheel_blocks_takeoff(self):
+        from azur import takeoff
+        c = Mock(use_current_mount=True)
+        def words(frame, area):
+            return [{"text":t,"score":1} for t,y in (("坐骑",166),("点击编辑轮盘",594))
+                    if area[1]<y<area[3]]
+        with patch.object(takeoff,"mount_mode",return_value="grounded_mount"), \
+                patch.object(takeoff,"words",side_effect=words):
+            self.assertFalse(takeoff.launch_from_ground(c,"wheel"))
+        c.key.assert_not_called()
+        c.backend.hold_keys.assert_not_called()
+
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
