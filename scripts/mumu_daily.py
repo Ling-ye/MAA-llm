@@ -941,7 +941,7 @@ def mutate(root, game, item, action, review, reason, now, *, authorize=require_e
                 need(facts.get("slot") == start["facts"]["slot"] and "reward" in obs["screens"],
                      "Review prewar reward and same slot claimed")
             specific_review(item, action, obs, previous)
-            if item in (RELIC_SUPPLY, "tea-cake-earned"):
+            if item in (RELIC_SUPPLY, "tea-cake-earned", "glory-signin"):
                 from mumu_guest import load
                 key = load(contained(root, start["guest_proof"]["path"]))["integrity_sha256"]
                 dismissal = load(contained(root, f"state/guest-steps/{key}-dismiss.json"))

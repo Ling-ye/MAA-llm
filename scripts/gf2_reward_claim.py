@@ -8,6 +8,7 @@ BOX = "daily-free-box"
 REST = "commission-rest-rewards"
 ITEMS = (BOX, REST, RELIC_SUPPLY)
 CAKE = "tea-cake-earned"
+GLORY = "glory-signin"
 RELIC_REWARD = (([24,300,295,90], "^获得道具$"), ([490,567,300,93], "^点击空白区域关闭$"))
 
 
@@ -138,14 +139,15 @@ def prepare(guest, item, before, expected, check):
     return submit, {"item":item,"controls":[pattern for _,pattern in controls]}
 
 
-def check_cake_submission(before, last, source):
+def check_event_submission(item, before, last, source):
     from gf2_calendar import check_event_reward
-    check_event_reward(CAKE, before["facts"], stamp(before["at"]))
-    need(last.get("action") == "tap" and last.get("item") == CAKE
+    need(item in (CAKE, GLORY), "Unsupported event overlay")
+    check_event_reward(item, before["facts"], stamp(before["at"]))
+    need(last.get("action") == "tap" and last.get("item") == item
          and last["probe_sha256"] == source["integrity_sha256"]
          and source["identity"] == before["guest_identity"]
          and source["frame"]["sha256"] == before["screens"]["primary"]["sha256"]
-         and not source.get("navigation_anchor"), "Require original free cake submission")
+         and not source.get("navigation_anchor"), "Require original free event submission")
 
 
 def finish_reward(item, *, action="dismiss"):
@@ -163,7 +165,7 @@ def finish_reward(item, *, action="dismiss"):
     require_execution("gf2")
     day = game_day()
     daily_maps = {scope_key(s):s["stage"].split()[0] for s in (daily_material_scope(day), destiny_scope(day))}
-    need(item in (*ITEMS, *daily_maps, scope_key(MATERIAL_SCOPE), CAKE),
+    need(item in (*ITEMS, *daily_maps, scope_key(MATERIAL_SCOPE), CAKE, GLORY),
          "Unsupported reward dismissal")
     with game_lock(root, "gf2"):
         row = load_record(root, "gf2", item, utcnow())
@@ -209,12 +211,12 @@ def finish_reward(item, *, action="dismiss"):
         need(not latch.exists(), "Reward dismissal already requested")
         overlay = ([465,55,355,95], "^获得道具$")
         close = ([470,573,360,99], "^点击空白处关闭$")
-        if item in (RELIC_SUPPLY, CAKE):
+        if item in (RELIC_SUPPLY, CAKE, GLORY):
             from mumu_guest import proof
             before = row["before"]
             source = proof(root, before["guest_proof"]["path"], "gf2", guest.cfg, stamp(before["at"]))
-            if item == CAKE:
-                check_cake_submission(before, last, source)
+            if item in (CAKE, GLORY):
+                check_event_submission(item, before, last, source)
             else:
                 need(last["probe_sha256"] == source["integrity_sha256"] and last["action"] == "source-free-claim",
                      "Require the original native Suomi submission")

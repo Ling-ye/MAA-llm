@@ -32,6 +32,36 @@ def paired_controls(pic, reference):
     return True
 
 
+def _recovery_blue(pic):
+    count = 0
+    for x in range(185,216,5):
+        for y in range(213,226,4):
+            r, g, b = pic.getpixel((x,y))
+            count += b > 175 and b > g + 50 and g > r + 20
+    return count >= 20
+
+
+def bench_state(pic, ready, exhausted):
+    """Identify the reviewed bench controls without inferring a score or a successful recovery."""
+    if not _scoreboard(pic, ready) or not _matches(pic, ready, (311,24,359,56), 16):
+        return None
+    if paired_controls(pic, ready):
+        return None if _recovery_blue(pic) else "ready"
+    if not _scoreboard(pic, exhausted) or not _matches(pic, exhausted, (311,24,355,53), 14):
+        return None
+    # A pause also greys out the arrows. Require the blue recovery icon as well.
+    for frame in (pic, exhausted):
+        if not _recovery_blue(frame):
+            return None
+        for x in (94,705):
+            if any(_green(frame,x+dx,350) for dx in (-20,0,20)):
+                return None
+    boxes = ((175,219,225,266),(60,338,127,379),(678,338,727,379))
+    if all(_matches(pic, exhausted, roi, 14) for roi in boxes):
+        return "exhausted"
+    return None
+
+
 def broadcast_side(pic, left, right):
     """A side is visible only when its turn tag and item icon agree."""
     matches = []

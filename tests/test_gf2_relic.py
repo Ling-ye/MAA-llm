@@ -44,15 +44,30 @@ class RelicSupplyTests(unittest.TestCase):
                       screens={"primary":{"sha256":"frame"}})
         last = dict(item=claim.CAKE, action="tap", probe_sha256="original")
         source = dict(identity={"pid":42}, integrity_sha256="original", frame={"sha256":"frame"})
-        claim.check_cake_submission(before, last, source)
+        claim.check_event_submission(claim.CAKE, before, last, source)
         for change in (dict(action="swipe"), dict(item="glory-signin"), dict(probe_sha256="other")):
             with self.assertRaises(daily.Blocked):
-                claim.check_cake_submission(before, dict(last, **change), source)
+                claim.check_event_submission(claim.CAKE, before, dict(last, **change), source)
         for change in (dict(identity={"pid":43}), dict(frame={"sha256":"other"}), dict(navigation_anchor={"x":1})):
             with self.assertRaises(daily.Blocked):
-                claim.check_cake_submission(before, last, dict(source, **change))
+                claim.check_event_submission(claim.CAKE, before, last, dict(source, **change))
         with self.assertRaises(daily.Blocked):
-            claim.check_cake_submission(dict(before, facts=dict(facts, price=1)), last, source)
+            claim.check_event_submission(claim.CAKE, dict(before, facts=dict(facts, price=1)), last, source)
+
+    def test_glory_dismissal_requires_matching_free_slot_and_original_receipt(self):
+        facts = dict(event="荣光议程", objective="专访许可", price=0, current_free_reward=True,
+                     slot=3, confirm_xy=[1040,662])
+        before = dict(at=self.now.isoformat(), facts=facts, guest_identity={"pid":42},
+                      screens={"primary":{"sha256":"screen"}})
+        last = dict(item=claim.GLORY, action="tap", probe_sha256="original")
+        source = dict(identity={"pid":42}, integrity_sha256="original", frame={"sha256":"screen"})
+        claim.check_event_submission(claim.GLORY, before, last, source)
+        for change in (dict(price=1), dict(slot=2), dict(current_free_reward=False)):
+            with self.assertRaises(daily.Blocked):
+                claim.check_event_submission(claim.GLORY, dict(before, facts=dict(facts, **change)), last, source)
+        for change in (dict(item=claim.CAKE), dict(probe_sha256="other"), dict(action="swipe")):
+            with self.assertRaises(daily.Blocked):
+                claim.check_event_submission(claim.GLORY, before, dict(last, **change), source)
 
     def test_native_match_requires_exact_depth_and_claim(self):
         anchors = claim.relic_controls(2)
