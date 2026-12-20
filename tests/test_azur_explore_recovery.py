@@ -123,6 +123,12 @@ class RecoveryTests(unittest.TestCase):
             self.client.key.assert_called_once_with("esc")
             self.client.click.assert_not_called()
 
+    def test_parallel_daily_batch_owns_the_window_before_first_result(self):
+        from azur import explore_daily
+        path=self.root/"state/scheduled-daily"/(exp.game_day()+".json")
+        atomic_json(path,{"game_day":exp.game_day(),"results":{},"active":["azur","endfield"]})
+        self.assertEqual(explore_daily.daily_state(self.root),"wait")
+
     def test_challenge_handoff_binds_old_evidence(self):
         from azur import explore_daily
         hold=recovery.challenge_hold(self.root,self.points,self.site)
