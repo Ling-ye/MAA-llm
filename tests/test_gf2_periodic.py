@@ -63,5 +63,20 @@ class PeriodicReview(unittest.TestCase):
                 self.assertEqual(result["drill"]["status"], "invalid_evidence")
                 self.assertEqual(result["boss"]["status"], "invalid_evidence")
                 self.assertEqual(result["enhanced"]["status"], "unreviewed")
+                for key, name in (("branch-01", "要塞伯爵"), ("branch-02", "冰海舰骸"),
+                                  ("branch-03", ""), ("branch-00", "无效编号")):
+                    row = dict(id=key, probe=ref, boss_name=name, objectives=[1,5],
+                               rewards="claimable" if key=="branch-02" else "claimed_available")
+                    (folder/f"{key}.json").write_text(json.dumps(row), encoding="utf8")
+                (folder/"branch.json").write_text(json.dumps(
+                    dict(id="branch", probe=ref, objectives=[5,5])), encoding="utf8")
+                result = entries()
+                self.assertEqual(result["branch"]["status"], "unreviewed")
+                self.assertEqual(result["branch-01"]["remaining_objectives"], 4)
+                self.assertEqual(result["branch-01"]["rewards"], "claimed_available")
+                self.assertEqual(result["branch-02"]["boss_name"], "冰海舰骸")
+                self.assertEqual(result["branch-02"]["rewards"], "claimable")
+                self.assertEqual(result["branch-03"]["status"], "invalid_evidence")
+                self.assertNotIn("branch-00", result)
                 proof.side_effect = Blocked("changed image")
                 self.assertEqual(entries()["peak"]["status"], "invalid_evidence")

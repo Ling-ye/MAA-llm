@@ -36,6 +36,11 @@ def review_one(key, row, captured, now):
         need(integer(done) and integer(total, 1) and done <= total, "Invalid counter")
         result[name] = [done, total]
         result["remaining_" + name] = total - done
+    if re.fullmatch(r"branch-(?!00)[0-9]{2}", key):
+        name = row.get("boss_name")
+        need(isinstance(name, str) and re.fullmatch(r"[一-鿿a-zA-Z0-9·?？ -]{1,24}", name)
+             and name == name.strip(), "Invalid boss name")
+        result["boss_name"] = name
     if "tickets" in row:
         need(key in ("boss", "branch") and integer(row["tickets"]), "Invalid ticket count")
         result["tickets"] = row["tickets"]
@@ -50,11 +55,23 @@ def periodic_review(root, now):
     from mumu_daily import binding
     from mumu_guest import load, proof
     checks = []
-    for key, (title, hint) in CHECKS.items():
+    modes = dict(CHECKS)
+    # Each OB stage has independent rewards. Leave the overview unreviewed
+    # when only some encounters have been checked.
+    try:
+        folder = contained(root, "state/gf2-periodic")
+        for path in folder.glob("branch-[0-9][0-9].json"):
+            if path.stem != "branch-00":
+                modes[path.stem] = (f"歧路 {path.stem[-2:]}", "分别核对参与奖励和各阶段分数或击杀目标")
+    except (Blocked, OSError):
+        pass
+    for key, (title, hint) in sorted(modes.items()):
         item = {"id": key, "title": title, "check": hint, "status": "unreviewed"}
         try:
             path = contained(root, f"state/gf2-periodic/{key}.json")
-            if path.is_file():
+            if key == "branch" and len(modes) > len(CHECKS):
+                item["check"] = "逐个查看未核实的首领，已记录的首领单列"
+            elif path.is_file():
                 need(path.stat().st_size <= 65536, "Review file too large")
                 row = json.loads(path.read_text(encoding="utf-8-sig"))
                 need(isinstance(row, dict) and row.get("id") == key, "Wrong mode")
@@ -68,6 +85,8 @@ def periodic_review(root, now):
                 frame = proof(root, ref, "gf2", binding("gf2"), captured)
                 need("navigation_anchor" not in frame, "Full frame required")
                 item.update(review_one(key, row, captured, now))
+                if "boss_name" in item:
+                    item["title"] += " · " + item["boss_name"]
         except (Blocked, ValueError, TypeError, OSError, KeyError, AttributeError):
             item["status"] = "invalid_evidence"
         checks.append(item)
