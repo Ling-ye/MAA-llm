@@ -2,7 +2,7 @@
 import argparse, json, os, subprocess, sys, time
 from pathlib import Path
 from project_paths import configured_path, config_path, install_path, require_execution, select_transport, supervised_mumu_handoff, add_native_transport_argument, is_loopback_adb_serial
-from runner import read_json, load_config, preflight, call, screenshot, game_day, exclusive_lock
+from runner import game_lock, read_json, load_config, preflight, call, screenshot, game_day, exclusive_lock
 from project_paths import runtime_root
 ROOT = runtime_root()
 
@@ -27,7 +27,7 @@ def prepare(game, transport='mumu'):
     journal = ROOT/'state'/('daily-'+game_day()+'.json')
     if journal.exists() and read_json(journal)['games'][game]['phase'] == 'closed':
         return {'game':game, 'status':'already_closed_today', 'launched':False}
-    with exclusive_lock(ROOT/'state'/'pipeline.lock'):
+    with (game_lock(ROOT, game) if game == "arknights" else exclusive_lock(ROOT/'state'/'pipeline.lock')):
         if game == 'arknights':
             c = load_config(config_path('arknights.json'))
             if not is_loopback_adb_serial(c.get('serial')):

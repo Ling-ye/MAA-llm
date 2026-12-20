@@ -4,8 +4,12 @@ from unittest.mock import patch
 ROOT=Path(__file__).resolve().parents[1] / 'scripts';sys.path.insert(0,str(ROOT))
 import daily_pipeline as d,prepare_game as prep
 class CoordinatorTests(unittest.TestCase):
- def test_serial_order(self):
+ def test_independent_game_phases(self):
   s=d.new_state('2026-11-17')
+  d.transition(s,'gf2','prepared',{})
+  d.transition(s,'arknights','prepared',{})
+  d.transition(s,'gf2','started',{})
+  self.assertEqual(s['games']['arknights']['phase'],'prepared')
   with self.assertRaises(ValueError):d.transition(s,'gf2','prepared',{})
  def test_happy_lifecycle(self):
   s=d.new_state('2026-11-17')

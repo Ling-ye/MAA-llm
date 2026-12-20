@@ -712,6 +712,8 @@ class Cloud:
             render = self.run / "video-mirror.js"
             render.write_text(VIDEO_MIRROR, encoding="utf8")
             args.extend(["--inject", str(render)])
+            from launch_memory import before_launch
+            before_launch(root, "endfield")
             proc = subprocess.Popen(args, cwd=src / "install")
             self.event("requested", pid=proc.pid)
         self.expected = cloud.wait_launch_frame(root, src)

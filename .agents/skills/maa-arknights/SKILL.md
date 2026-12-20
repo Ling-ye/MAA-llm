@@ -11,7 +11,7 @@ description: 在 Windows 的指定 MuMu 实例中准备、监督和核验官服�
 
 默认只走 MuMu；先读 [MuMu 路由与固定清单](../../../docs/MUMU-DAILY.md) 和 [证据命令](../../../docs/MUMU-EVIDENCE.md)。用 `python scripts/mumu_daily.py plan --game arknights` 及 `status` 检查计划、同账号旧账和当前状态。此入口不接管游戏输入，也不会替代受限 MAA 任务的现有门禁。
 
-与其他游戏串行时使用 [统一编排技能](../maa-daily-automation/SKILL.md) 的共享数据目录，不从第二份账本启动。
+与其他游戏按内存调度时使用 [统一编排技能](../maa-daily-automation/SKILL.md) 的共享数据目录，不从第二份账本启动。
 
 ## 必做验收顺序（优先于下方旧加急流程）
 

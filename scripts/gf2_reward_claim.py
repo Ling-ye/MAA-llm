@@ -157,7 +157,7 @@ def finish_reward(item, *, action="dismiss"):
     from mumu_daily import load_record
     from mumu_guest import Guest, config, load, record_frame, stop, unresolved, utcnow
     from project_paths import require_execution, runtime_root
-    from runner import exclusive_lock, game_day
+    from runner import game_lock, game_day
     from supervised_evidence import contained, save, seal
     root = runtime_root()
     require_execution("gf2")
@@ -165,7 +165,7 @@ def finish_reward(item, *, action="dismiss"):
     daily_maps = {scope_key(s):s["stage"].split()[0] for s in (daily_material_scope(day), destiny_scope(day))}
     need(item in (*ITEMS, *daily_maps, scope_key(MATERIAL_SCOPE), CAKE),
          "Unsupported reward dismissal")
-    with exclusive_lock(root/"state/pipeline.lock"):
+    with game_lock(root, "gf2"):
         row = load_record(root, "gf2", item, utcnow())
         need(row and row["status"] == "reserved", "No matching reserved claim")
         last = load(unresolved(root))

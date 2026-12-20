@@ -34,7 +34,8 @@ class CloudRouteTests(unittest.TestCase):
             setattr(self, target.split(".")[-1], fixture.start())
             self.addCleanup(fixture.stop)
 
-    def test_wait_selects_only_missing_azur_when_disconnected(self):
+    @patch("launch_memory.available_mib", return_value=32768)
+    def test_wait_selects_only_missing_azur_when_disconnected(self, _memory):
         now = dt.datetime.now(dt.timezone.utc)
         day = batch.game_day(now)
         path = self.root / "state/scheduled-daily" / (day + ".json")

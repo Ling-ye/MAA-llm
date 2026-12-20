@@ -105,24 +105,26 @@ def make_plan(c):
 
 
 @contextlib.contextmanager
-def exclusive_lock(path):
+def exclusive_lock(path, *, wait_seconds=0):
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     f = path.open("a+b")
-    try:
-        if f.tell() == 0:
-            f.write(b"0")
-            f.flush()
-        f.seek(0)
-        if os.name == "nt":
-            import msvcrt
-            msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 1)
-        else:
-            import fcntl
-            fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except OSError:
-        f.close()
-        raise RuntimeError("Another daily pipeline holds the lock")
+    deadline = time.monotonic() + wait_seconds
+    while True:
+        try:
+            f.seek(0)
+            if os.name == "nt":
+                import msvcrt
+                msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 1)
+            else:
+                import fcntl
+                fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            break
+        except OSError:
+            if time.monotonic() >= deadline:
+                f.close()
+                raise RuntimeError("Another daily pipeline holds the lock")
+            time.sleep(0.05)
     try:
         yield
     finally:
@@ -134,6 +136,35 @@ def exclusive_lock(path):
             import fcntl
             fcntl.flock(f, fcntl.LOCK_UN)
         f.close()
+
+
+@contextlib.contextmanager
+def game_lock(root, game):
+    """Dedicated controllers share the pipeline gate. Legacy desktop actions own it exclusively."""
+    if game not in ("arknights", "gf2", "endfield"):
+        raise ValueError("Unknown controller")
+    state = root / "state"
+    with exclusive_lock(state / f"{game}-controller.lock"), (state / "pipeline.lock").open("a+b") as gate:
+        try:
+            if os.name == "nt":
+                import ctypes
+                import msvcrt
+                kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+                handle = ctypes.c_void_p(msvcrt.get_osfhandle(gate.fileno()))
+                # Zeroed OVERLAPPED at offset zero. FAIL_IMMEDIATELY, shared one-byte range.
+                offset = (ctypes.c_size_t * 5)()
+                if not kernel.LockFileEx(handle, 1, 0, 1, 0, offset):
+                    raise ctypes.WinError(ctypes.get_last_error())
+            else:
+                import fcntl
+                fcntl.flock(gate, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        except OSError as exc:
+            raise RuntimeError("Another daily pipeline holds the lock") from exc
+        try:
+            yield
+        finally:
+            if os.name == "nt":
+                kernel.UnlockFileEx(handle, 0, 1, 0, offset)
 
 
 def call(argv, timeout=30):
@@ -149,16 +180,33 @@ def screenshot(c, target):
     Path(target).write_bytes(result.stdout)
 
 
+def check_ark_instance(c):
+    # The native launcher reads a separate profile from the supervised MuMu routes.
+    guests = read_json(config_path("mumu-supervised.json"))["emulators"]
+    for game, guest in guests.items():
+        if not guest.get("enabled"):
+            continue
+        same = [c[key] == guest[key] for key in ("vm_index", "serial")]
+        if (game == "arknights" and not all(same)) or (game != "arknights" and any(same)):
+            raise ValueError("Arknights must use its own reviewed MuMu instance and ADB serial")
+
+
 def preflight(c, launch):
+    from launch_memory import before_launch
+    check_ark_instance(c)
     for key in ("adb_path", "mumu_cli"):
         if not Path(c[key]).is_file():
             raise FileNotFoundError(c[key])
     if not (Path(c["maa_dir"]) / "MaaCore.dll").is_file():
         raise FileNotFoundError("MaaCore.dll missing")
     data = json.loads(call([c["mumu_cli"], "info", "-v", str(c["vm_index"])]).stdout)
-    if not data.get("is_android_started"):
+    warm = data.get("is_android_started")
+    if not warm:
         if not launch:
             raise RuntimeError("Emulator not started; explicit --launch-emulator required")
+        if data.get("is_process_started"):
+            raise RuntimeError("MuMu is still starting; inspect the existing instance")
+        before_launch(ROOT, "arknights")
         call([c["mumu_cli"], "control", "-v", str(c["vm_index"]), "launch"])
         for _ in range(18):
             time.sleep(5)
@@ -184,6 +232,12 @@ def preflight(c, launch):
     package = call([c["adb_path"], "-s", c["serial"], "shell", "pm", "path", "com.hypergryph.arknights"]).stdout
     if b"package:" not in package:
         raise RuntimeError("Official Arknights package missing")
+    if warm and launch:
+        names = call([c["adb_path"], "-s", c["serial"], "shell", "ps", "-A", "-o", "NAME"]).stdout.splitlines()
+        if not names or names[0].strip() != b"NAME" or len(names) < 2:
+            raise RuntimeError("Cannot verify active Android packages")
+        if not any(n.strip() == b"com.hypergryph.arknights" for n in names):
+            before_launch(ROOT, "arknights")
 
 
 def task_success(events, task_type):
@@ -258,7 +312,7 @@ def run(args):
             raise RuntimeError("Verify TL-9 is open and auto-deployable this game day; --stage-reviewed required")
         from ark_operations_v2 import home_proof
         stage_proof = home_proof(getattr(args, "stage_evidence", None))
-    with exclusive_lock(ROOT / "state" / "pipeline.lock"):
+    with game_lock(ROOT, "arknights"):
         if (ROOT / "STOP").exists():
             raise RuntimeError("STOP file exists; inspect reason before removing it")
         day = game_day()

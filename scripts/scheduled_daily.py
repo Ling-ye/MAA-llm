@@ -11,13 +11,14 @@ import subprocess
 import sys
 import time
 
+import launch_memory
 from ark_rerun import rerun_plan
 from scheduled_review import AZUR_SUPPLIES, inspect_game, overview
 from game_report import HEADER, report, review_rows
 from project_paths import PROJECT, config_path, runtime_root
 from runner import TZ, atomic_json, exclusive_lock, game_day
 
-ORDER = ("arknights", "gf2", "endfield", "azur")
+ORDER = launch_memory.GAMES
 ROUTES = (("mumu", 0), ("mumu", 1), ("cloudweb", None), ("cloudshell", None))
 PLAN = {
     "arknights": "python scripts/mumu_daily.py plan --game arknights",
@@ -135,9 +136,14 @@ def guest_inventory(game, *, check_adb=False):
         return []
     if type(vm.get("pid")) is not int or vm["pid"] <= 0:
         raise ValueError("Missing dedicated MuMu process identity")
-    if check_adb and vm["is_android_started"] and guest.adb("get-state").strip() != b"device":
-        raise RuntimeError("The dedicated Android ADB connection is not ready")
+    running = False
+    if check_adb:
+        from gf2_locked import adb_processes, package_running
+        if not vm["is_android_started"] or guest.adb("get-state").strip() != b"device":
+            raise RuntimeError("The dedicated Android ADB connection is not ready")
+        running = package_running(adb_processes(guest), guest.package)
     return [{"name": f"mumu-vm-{index}", "game": game, "vm_index": index, "pid": vm["pid"],
+             "package_running": running if check_adb else None,
              "created_timestamp": vm["created_timestamp"], "serial": cfg["serial"]}]
 
 
@@ -518,13 +524,16 @@ def step(args, root, policy, *, observe=inventories, ready=route_ready, targets=
                 closed = False
             return {"status": "closed" if closed else "close_unverified", "detail": detail,
                     "game": args.game}, 0 if closed else 2
-        # A batch already underway keeps the selection policy it started with.
-        data = read(state) if state.exists() else {"game_day": day, "results": {}, "cloud_pair": "available"}
+        data = read(state) if state.exists() else {"game_day": day, "results": {}}
         results = data["results"]
         selected = data.get("selected")
         pair = data.get("cloud_pair") == "in_progress"
         clouds_left = [game for game in CLOUD_PROCESS if game not in results]
-        if (data["game_day"] != day or not set(results).issubset(ORDER) or
+        # Keep the original selection of a batch already in flight, including old cloud pairs.
+        active = data.get("active", [])
+        if (not isinstance(active, list) or any(g not in ORDER or g in results for g in active)
+                or len(set(active)) != len(active) or (active and (selected or pair))
+                or data["game_day"] != day or not set(results).issubset(ORDER) or
                 (pair and (selected or not clouds_left or not all(g in results for g in ORDER[:2]))) or
                 (selected is not None and (selected not in ORDER or selected in results))):
             raise ValueError("Invalid batch journal")
@@ -548,29 +557,23 @@ def step(args, root, policy, *, observe=inventories, ready=route_ready, targets=
                 gaps = {game: item["evidence"]["status"] for game, item in results.items()
                         if item.get("evidence", {}).get("status") in ("partial", "blocked")}
                 return {"status": "batch_complete", **({"incomplete_games": gaps} if gaps else {})}, 0
-            if pair:
-                # Only the caller receiving parallel_ready dispatches fresh work.
-                return {"status": "parallel_in_progress", "remaining": clouds_left}, 0
+            if pair or active:
+                return {"status": "parallel_in_progress", "remaining": active or clouds_left}, 0
             single_dispatch = policy.get("single_dispatch", False)
             if type(single_dispatch) is not bool:
                 raise ValueError("Invalid single_dispatch policy")
             if (single_dispatch and policy.get("schedule") == "05:00 Asia/Shanghai"
                     and args.action != "preflight" and now.astimezone(TZ).hour == 4):
                 return {"status": "waiting", "reason": "北京时间 05:00 前仅允许预检"}, 2
-            if single_dispatch and selected:
+            if selected and (single_dispatch or selected in data.get("dispatch_claims", {})):
                 return {"status": "dispatch_in_progress", "game": selected,
                         "instructions": "已有派发。只核原进程、账本和画面，不要重新启动或提交。"}, 0
             host = observe()
             if any(row["game"] == "worker" for row in host):
                 return {"status": "waiting", "reason": "A managed automation worker is still running"}, 2
-            if selected:
-                remaining.remove(selected)
-                remaining.insert(0, selected)
             waiting = {}
-            plans = []
-            can_pair = (data.get("cloud_pair") == "available" and not selected
-                        and remaining == list(CLOUD_PROCESS))
-            for game in remaining:
+            candidates = {}
+            for game in ([selected] if selected else remaining):
                 try:
                     hits = ready(game, host)
                 except OBSERVATION_ERRORS as exc:
@@ -580,6 +583,33 @@ def step(args, root, policy, *, observe=inventories, ready=route_ready, targets=
                 if review.get("input_blocked"):
                     waiting[game] = review["review_error"]
                     continue
+                candidates[game] = (hits, review)
+            config = launch_memory.policy()
+            sample = launch_memory.snapshot(root)
+            available = sample["budget_mib"]
+            occupied = sample["warming"]
+            if available is None:
+                try:
+                    owners = {row["game"] for row in host}
+                    owners.update(g for g in ORDER[:2] if targets(g, host))
+                    occupied = occupied or bool(owners)
+                    if len(owners) == 1 and not host and not sample["warming"]:
+                        # An empty VM may open its own game, never a second client.
+                        for game in set(candidates) - owners:
+                            waiting[game] = "无法读取可用内存，等待已有客户端退出"
+                            del candidates[game]
+                        occupied = False
+                except OBSERVATION_ERRORS:
+                    occupied = True
+            chosen, deferred = launch_memory.choose(
+                [(game, bool(hits) and hits[0].get("package_running", True))
+                 for game, (hits, _) in candidates.items()],
+                config, available, occupied=occupied)
+            waiting.update(deferred)
+            memory = {**sample, **config}
+            plans = []
+            for game in chosen:
+                hits, review = candidates[game]
                 plan = route_plan(game, hits, policy, day, now)
                 plan["ledger_review"] = review
                 if game == "gf2":
@@ -599,12 +629,10 @@ def step(args, root, policy, *, observe=inventories, ready=route_ready, targets=
                     plan["manual_checklist"] = [s for s in plan["manual_checklist"] if not s.startswith("大地图")]
                     plan["manual_checklist"].insert(0, "保留探索暂停。只按日常专用选项执行，禁止巡查。")
                 plans.append(plan)
-                if not can_pair:
-                    break
-            if not plans:
-                return {"status": "waiting", "waiting": waiting}, 2
             if (root / "STOP").exists() or game_day(clock or dt.datetime.now(dt.timezone.utc)) != day:
                 raise ValueError("STOP or game-day change during inventory; do not proceed")
+            if not plans:
+                return {"status": "waiting", "waiting": waiting, "memory": memory}, 2
             # Bind the grant to the same locked write as selection. A preview never owns it.
             grant = {}
             if single_dispatch and args.action != "preflight":
@@ -615,19 +643,20 @@ def step(args, root, policy, *, observe=inventories, ready=route_ready, targets=
                 for key in games:
                     claimed[key] = {"claimed_at": now.isoformat(timespec="seconds")}
                 grant = {"dispatch_claimed": games, "game_day": day}
-            if len(plans) == 2:
+            details = {"waiting": waiting, "memory": memory, **grant}
+            if len(plans) > 1:
                 if args.action != "preflight":
-                    data["cloud_pair"] = "in_progress"
+                    data["active"] = chosen
                     atomic_json(state, data)
-                return {"status": "parallel_ready", "games": plans, **grant}, 0
+                return {"status": "parallel_ready", "games": plans, **details}, 0
             game = plans[0]["game"]
             if args.action != "preflight" and selected != game:
                 data["selected"] = game
                 atomic_json(state, data)
-            return {"status": "ready", **plans[0], "waiting": waiting, **grant}, 0
-        recordable = clouds_left if pair else [selected]
+            return {"status": "ready", **plans[0], **details}, 0
+        recordable = clouds_left if pair else active or [selected]
         if (not args.execute or not args.receipt or not args.game or args.game not in recordable
-                or (pending and not pair)):
+                or (pending and not (pair or active))):
             raise ValueError("Record only the selected game using --receipt and --execute after any pending report")
         game = args.game
         host = observe()
@@ -653,6 +682,10 @@ def step(args, root, policy, *, observe=inventories, ready=route_ready, targets=
         results[game] = {"reported": False, "evidence": evidence,
                          "report": report(policy["games"][ORDER.index(game)]["label"], evidence)}
         data.pop("selected", None)
+        if active:
+            active.remove(game)
+            if not active:
+                data.pop("active")
         if pair and len(clouds_left) == 1:
             data.pop("cloud_pair")
         atomic_json(state, data)

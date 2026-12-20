@@ -48,6 +48,7 @@ def daily_complete(root, day):
     results = data.get("results", {})
     return (
         data.get("game_day") == day
+        and not data.get("active")
         and not data.get("selected")
         and data.get("cloud_pair") != "in_progress"
         and set(results) == {"arknights", "gf2", "endfield", "azur"}

@@ -1,0 +1,78 @@
+import sys
+import tempfile
+import unittest
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+import launch_memory as memory
+from runner import exclusive_lock, game_lock
+
+
+class LaunchTests(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.root = Path(folder.name)
+        self.policy_reader = memory.policy
+        settings = patch.object(memory, "policy", return_value={
+            "reserve_mib": 1024, "launch_mib": dict.fromkeys(memory.GAMES, 2048)})
+        settings.start()
+        self.addCleanup(settings.stop)
+
+    def test_parallel_starts_cannot_spend_the_same_memory_twice(self):
+        def launch(game):
+            try:
+                memory.before_launch(self.root, game)
+                return True
+            except RuntimeError as exc:
+                self.assertIn("waiting_memory", str(exc))
+                return False
+        with patch.object(memory, "available_mib", return_value=5120):
+            with ThreadPoolExecutor(max_workers=4) as pool:
+                self.assertEqual(sum(pool.map(launch, memory.GAMES)), 2)
+            self.assertEqual(memory.snapshot(self.root)["budget_mib"], 1024)
+            with patch("launch_memory.time.time", return_value=9999999999):
+                self.assertEqual(memory.snapshot(self.root)["budget_mib"], 5120)
+
+    def test_unknown_memory_serializes_and_stop_remains_authoritative(self):
+        with patch.object(memory, "available_mib", return_value=None), patch.object(memory, "other_client") as busy:
+            busy.return_value = True
+            with self.assertRaisesRegex(RuntimeError, "waiting_memory"):
+                memory.before_launch(self.root, "gf2")
+            busy.return_value = False
+            memory.before_launch(self.root, "gf2")
+            with self.assertRaisesRegex(RuntimeError, "waiting_memory"):
+                memory.before_launch(self.root, "azur")
+            (self.root / "STOP").touch()
+            with self.assertRaisesRegex(RuntimeError, "STOP"):
+                memory.before_launch(self.root, "azur")
+
+    def test_bad_config_does_not_silently_disable_reserve(self):
+        # Check the file reader independently of the deterministic launch fixtures.
+        with patch("launch_memory.read_json", return_value={
+                "reserve_mib": True, "launch_mib": dict.fromkeys(memory.GAMES, 2048)}):
+            with self.assertRaises(ValueError):
+                self.policy_reader()
+
+    def test_native_ark_profile_cannot_alias_other_guest(self):
+        from runner import check_ark_instance
+        gf = {"enabled": True, "serial": "127.0.0.1:12345", "vm_index": 1}
+        ark = {"enabled": True, "serial": "127.0.0.1:12346", "vm_index": 0}
+        with patch("runner.read_json", return_value={"emulators": {"gf2": gf}}):
+            check_ark_instance(ark)
+            for key in ("serial", "vm_index"):
+                with self.assertRaises(ValueError):
+                    check_ark_instance({**ark, key: gf[key]})
+
+    def test_game_locks_overlap_but_still_exclude_desktop_and_duplicates(self):
+        gate = self.root / "state/pipeline.lock"
+        with game_lock(self.root, "gf2"), game_lock(self.root, "arknights"), game_lock(self.root, "endfield"):
+            with self.assertRaises(RuntimeError), game_lock(self.root, "gf2"):
+                self.fail("duplicate controller")
+            with self.assertRaises(RuntimeError), exclusive_lock(gate):
+                self.fail("desktop conflict")
+        with exclusive_lock(gate):
+            with self.assertRaises(RuntimeError), game_lock(self.root, "arknights"):
+                self.fail("desktop conflict")

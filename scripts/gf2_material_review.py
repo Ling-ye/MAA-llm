@@ -6,7 +6,7 @@ import re
 
 from gf2_zero_stamina import daily_material_scope, destiny_scope, scope_key, key_format
 from supervised_evidence import contained, need, save, seal, sha, stamp, verify_record_evidence
-from runner import exclusive_lock, read_json
+from runner import game_lock, read_json
 
 
 def review_path(root, item):
@@ -173,7 +173,7 @@ def main():
     def ref(name):
         path = contained(root, name)
         return {"path": name, "sha256": sha(path.read_bytes())}
-    with exclusive_lock(root / "state/pipeline.lock"):
+    with game_lock(root, "gf2"):
         now = dt.datetime.now(dt.timezone.utc)
         original = load_record(root, "gf2", a.item, now)
         data = seal({"original": original["integrity_sha256"], "confirmation": ref(a.confirmation),

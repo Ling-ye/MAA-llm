@@ -205,7 +205,15 @@ class MuMuDailyTests(unittest.TestCase):
             with self.assertRaisesRegex(m.Blocked, "existing attempt"):
                 self.call(item, "reserve", before, game="arknights")
 
-    def test_reservation_blocks_other_game_till_reconciled(self):
+    def test_independent_guests_may_reserve_concurrently(self):
+        self.call("tea", "reserve", self.review("tea"))
+        self.binding = {"serial": "127.0.0.1:12346", "vm_index": 0}
+        ark = self.call("base", "reserve", self.review("base", game="arknights"), game="arknights")
+        self.assertEqual(ark["status"], "reserved")
+        with self.assertRaises(m.Blocked):
+            self.call("base", "reserve", self.review("base", game="arknights"), game="arknights")
+
+    def test_reservation_blocks_same_guest_till_reconciled(self):
         self.call("tea", "reserve", self.review("tea"))
         with self.assertRaises(m.Blocked):
             self.call("base", "reserve", self.review("base", game="arknights"), game="arknights")

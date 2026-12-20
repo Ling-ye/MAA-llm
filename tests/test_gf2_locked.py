@@ -111,6 +111,9 @@ class LockedLifecycleTests(unittest.TestCase):
         self.addCleanup(self.tmp.cleanup)
         self.root = Path(self.tmp.name)
         self.guest = FakeGuest(self.root)
+        ram = patch("launch_memory.available_mib", return_value=32768)
+        ram.start()
+        self.addCleanup(ram.stop)
 
     def test_disconnected_session_is_allowed_only_for_guest_lifecycle(self):
         raw = gf.c.create_string_buffer(struct.pack("<I4xIIi", 1, 1, 4, -1))
@@ -139,6 +142,11 @@ class LockedLifecycleTests(unittest.TestCase):
         self.assertEqual(res["host_before"]["id"], res["host_after"]["id"])
         with self.assertRaisesRegex(Blocked, "already running"):
             gf.start_locked(self.guest, check=locked, pid_session=session_of)
+
+    def test_no_launch_request_when_memory_is_insufficient(self):
+        with patch("launch_memory.available_mib", return_value=1), self.assertRaisesRegex(RuntimeError, "waiting_memory"):
+            gf.start_locked(self.guest, check=locked, pid_session=session_of)
+        self.assertNotIn("control", [cmd[1] for cmd in self.guest.calls])
 
     def test_wrong_serial_never_connects(self):
         self.guest.launch_port = 1234

@@ -17,7 +17,7 @@ from project_paths import config_path, require_execution, runtime_root
 from endfield_extras import cloud_extra, cloud_extra_request
 import endfield_cloud_navigation as navigation
 from endfield_cloud_regions import REGIONAL_PAGES, inspection_overrides, match_regional_navigation, independent_monitor_failure
-from runner import atomic_json, exclusive_lock, game_day
+from runner import atomic_json, exclusive_lock, game_lock, game_day
 
 # Workflow step -> Project Interface definition. A supported upstream task can still
 # need a region-, order- or budget-specific adapter before it is safe to submit.
@@ -183,7 +183,7 @@ def verify_visual(root, step, image, note, result=None, *, locked=False, receipt
     if not note or not note.strip() or image is None:
         raise ValueError("Supply the observed result and the reviewed image")
     link = receipt or active_attempt_file(root, day, step)
-    with (nullcontext() if locked else exclusive_lock(root / "state/pipeline.lock")):
+    with (nullcontext() if locked else game_lock(root, "endfield")):
         report = json.loads(link.read_text("utf8"))
         if (report["step"], report["game_day"], report["status"]) != (step, day, "awaiting_visual_verification"):
             raise ValueError("No matching completed source task awaiting review")
@@ -1293,7 +1293,7 @@ def run_task(root, src, step, review, transaction=None, *, recover_valley=False,
 
 def observe_extra(root, step, review, *, locked=False):
     from endfield_extras import NO_ACTION, OUTCOMES
-    with (nullcontext() if locked else exclusive_lock(root / "state/pipeline.lock")):
+    with (nullcontext() if locked else game_lock(root, "endfield")):
         today = game_day()
         if prior_attempts(root, today, step):
             raise ValueError("Read existing same-day attempts before observing")
@@ -1378,7 +1378,7 @@ def main(argv=None):
             require_execution("endfield")
             if not a.execute:
                 raise ValueError("Review the original tier-five entry frame")
-            with exclusive_lock(root / "state/pipeline.lock"):
+            with game_lock(root, "endfield"):
                 day = game_day()
                 navigation.reconcile_tier_five(root,attempt_file(root,day,navigation.CURRENCY_NOOP),
                                                day,PINS["endfield"][2],a.home_evidence,atomic_json)
@@ -1388,7 +1388,7 @@ def main(argv=None):
             require_execution("endfield")
             if not a.execute:
                 raise ValueError("Explicit review of unchanged stock and balance required")
-            with exclusive_lock(root / "state/pipeline.lock"):
+            with game_lock(root, "endfield"):
                 day = game_day()
                 original = attempt_file(root, day, navigation.CREDIT_NOOP)
                 navigation.credit_card_recovery(root, original, day, PINS["endfield"][2], a.home_evidence, atomic_json)
@@ -1398,7 +1398,7 @@ def main(argv=None):
             require_execution("endfield")
             if not a.execute or a.step not in navigation.STEPS:
                 raise ValueError("Reconciliation requires explicit navigation recovery execution scope")
-            with exclusive_lock(root / "state/pipeline.lock"):
+            with game_lock(root, "endfield"):
                 day = game_day()
                 report = navigation.persist(root, attempt_file(root, day, a.step), day, PINS["endfield"][2], atomic_json, step=a.step,
                                             reviewed_after=a.home_evidence)
@@ -1419,7 +1419,7 @@ def main(argv=None):
             root = shared_root()
             require_execution("endfield", cloud_launch=a.action == "launch")
             from scheduled_daily import check_endfield_cloud_launch, endfield_conflicts, inventories, target_inventory
-            with exclusive_lock(root / "state/workflow-serial.lock"), exclusive_lock(root / "state/pipeline.lock"):
+            with exclusive_lock(root / "state/workflow-serial.lock"), game_lock(root, "endfield"):
                 if (root / "STOP").exists():
                     raise RuntimeError("STOP prevents CloudWeb actions")
                 host = inventories()
@@ -1438,6 +1438,8 @@ def main(argv=None):
                             raise RuntimeError("An existing CloudWeb client is outside the verified window view")
                         check_endfield_cloud_launch()
                         exe = shell_exe(src)
+                        from launch_memory import before_launch
+                        before_launch(root, "endfield")
                         proc = subprocess.Popen([str(exe), "--user-data-dir", str(root / "cache/endfield-cloud/WebView2")],
                                                 cwd=src / "install")
                         report = {"status": "window_requested", "pid": proc.pid}

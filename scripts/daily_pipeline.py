@@ -1,4 +1,4 @@
-"""Fail-closed serial day coordinator. Default/read commands never launch games.
+"""Fail-closed per-game day coordinator. Default/read commands never launch games.
 The supervising dot verifies live screenshots between prepare, run and close.
 """
 from __future__ import annotations
@@ -30,7 +30,7 @@ def verified_receipt(game,r):
  return r.get('daily_reward_verified') is True and r.get('activity')==100
 
 def transition(state,game,event,payload):
- if game not in GAMES or next_game(state)!=game:raise ValueError('Games must finish and close serially')
+ if game not in GAMES:raise ValueError('Unknown game')
  item=state['games'][game];phase=item['phase']
  required={'prepared':('pending',),'started':('prepared',),'returned':('running',),'verified':('awaiting_verification',),'closed':('verified',),'blocked':('pending','prepared','running','awaiting_verification','verified')}
  if event not in required or phase not in required[event]:raise ValueError(f'Invalid transition {phase}->{event}; do not reset/replay automatically')

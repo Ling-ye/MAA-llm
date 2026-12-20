@@ -1,17 +1,23 @@
 # Scheduled four-game daily batch
 
-This is the supervised entry point for the **05:00 Asia/Shanghai** recurring job:
-**明日方舟 MuMu #0 → 少女前线2 MuMu #1 → 终末地 CloudWeb 和蓝色星原 CloudShell 并行**.
-It does not replace the per-game MAA adapters or send chat messages. Use the same
-explicit existing `MAA_RUNTIME_ROOT` and reviewed local `MAA_CONFIG_DIR` throughout.
-The ordered route and maximum three attempts are in `config.example/scheduled-daily.json`.
+北京时间 05:00 的监督批次按可用内存安排明日方舟 MuMu #0、少前 2 MuMu #1、终末地 CloudWeb 和蓝色星原 CloudShell。顺序只用于优先选择。全程使用同一份 `MAA_RUNTIME_ROOT` 和 `MAA_CONFIG_DIR`。调度器只派发计划，各游戏仍按已有授权执行和验收。
+
+## 按内存启动
+
+先用 `python scripts/scheduled_daily.py preflight` 查看 `memory`、`waiting` 和可执行计划。只有派发者运行 `next` 或 `wait`。
+
+- 每次选择都读 Windows 可用物理内存。默认给系统留 3 GiB，方舟预估 4 GiB，少前 2 预估 6 GiB，两款云游戏各 2 GiB。全冷启动且四款均就绪时，可用 17 GiB 即可同时派发四款。可用 9 GiB 时会选择方舟和终末地。已有可复用的游戏不重复扣预算，只有模拟器在运行仍需预估启动成本。
+- 这些数值是起始估值。要调整，请复制 [launch-memory.json](../config.example/launch-memory.json) 到本地配置目录，按设备修改 `reserve_mib` 和 `launch_mib`。单位 MiB，均为正整数。已有定时配置无需修改。
+- `ready` 对应一款，`parallel_ready` 对应两至四款。只启动本次获派且获授权的游戏，按各自回执收尾。未入选的游戏等该组交付后重新评估。没有可启动目标时，`wait` 每 30 秒复查，遇 STOP 或换日停止。等待不扣尝试次数。无法读取内存时优先复用一款，不能确认其它客户端已退出时不再新开。
+- 各默认入口在发出启动请求前再次检查。为避免并发进程重复使用同一份内存，前一次启动后 60 秒内按实时可用量与预计剩余量的较小值计算。若返回 `waiting_memory`，该次启动请求未发出。保留已有派发，由原监督者等内存释放，重新核实原进程、会话、授权、STOP 和回执后仅接续未发出的启动。不得重放已提交或结果不明的动作。
+- 同一游戏只允许一个控制器。两台 MuMu 的实例和 ADB 地址都必须不同。需要独占桌面的步骤等冲突解除再做，未知工作进程仍会阻止交接。不要通过关闭其它游戏或删除账本腾出资源。
 
 ## 定时入口与中断接续
 
 调度服务的唤醒记录、同步脚本的版本和游戏回执要分开核对。先确认原任务的时区、启用状态、运行目录与最近一次触发，再用同步后的代码执行以下检查。脚本子进程设置的环境变量不会回传给父进程，每个新进程都应绑定同一配置和账本。不要从存放回执的目录运行历史脚本。
 
 1. 用 `python scripts/scheduled_daily.py audit` 只读检查当天四款。可在 STOP 下查看。它不锁定批次、不启动客户端，也不确认报告送达。
-2. 对照 `selected`、`pending_reports`、`cloud_pair` 和各款的原始回执。遇到 `review_error` 先查配置或原始文件。核实 `check_before_input` 中的提交。缺记录不能证明没点过。
+2. 对照 `selected`、`active`、`pending_reports`、旧批次的 `cloud_pair` 和各款的原始回执。遇到 `review_error` 先查配置或原始文件。核实 `check_before_input` 中的提交。缺记录不能证明没点过。
 3. 使用 `preflight` 确认实际客户端。只有负责派发的监督者运行 `next`。每次交接及中断恢复都先验原窗口、原进程和当天画面，按 `ledger_review` 排除已做、在途及不可重复操作。
 4. 结束时再跑 `audit`。逐款对照已交付结果和最新原生记录。方舟用 `verified_today` 查看补做后的原回执，蓝原用 `production` 区分已排产与已产出，用 `activity_tiers` 逐档核对。仍有缺口时保留原报告，仅在获得授权并确认未提交后单项补办。
 
@@ -24,7 +30,7 @@ The ordered route and maximum three attempts are in `config.example/scheduled-da
 
 ## 同日重复触发
 
-示例配置已启用 `single_dispatch`。已有本机 `scheduled-daily.json` 的用户可在顶层设为 `true`。北京时间 04:00 换日后到 05:00 前只允许预检，`wait` 会等到 05:00。首次 `next` 或 `wait` 在原批次锁内同时记录选择和执行权，返回 `dispatch_claimed`。预检不授予执行权。单款已派发时返回 `dispatch_in_progress`，双云已派发时返回 `parallel_in_progress`。第二个调用方只能复查，禁止再开游戏或重放输入。报告待送达时优先用原清单。中断后由原监督者核对进程及单项凭据再接续，不重置执行权。此选项不授予任何额外游戏权限。
+示例配置已启用 `single_dispatch`。已有本机 `scheduled-daily.json` 的用户可在顶层设为 `true`。北京时间 04:00 换日后到 05:00 前只允许预检，`wait` 会等到 05:00。首次 `next` 或 `wait` 在原批次锁内同时记录选择和执行权，返回 `dispatch_claimed`。预检不授予执行权。单款已派发时返回 `dispatch_in_progress`，多款已派发时返回 `parallel_in_progress`。第二个调用方只能复查，禁止再开游戏或重放输入。报告待送达时优先用原清单。中断后由原监督者核对进程及单项凭据再接续，不重置执行权。此选项不授予任何额外游戏权限。
 
 ## 后台日常与当日补查
 
@@ -57,9 +63,8 @@ The ordered route and maximum three attempts are in `config.example/scheduled-da
 ## Route selection and cloud supervision
 
 1. Start with `python -X utf8 scripts/scheduled_daily.py next`. For `ready`,
-   supervise the returned game. Once both MuMu results have been delivered, new
-   batches select both ready cloud games together. On `parallel_ready`, the
-   caller owns both plans in `games`. Run their authorized stages in separate
+   supervise the returned game. On `parallel_ready`, the caller owns the
+   selected plans in `games`. Run their authorized stages in separate
    processes concurrently. Keep one input controller per game and review each
    game's fresh frame and ledger before its next stage. Use the verified
    CloudWeb and AZP windows, including for background input. A stage requiring
@@ -79,7 +84,7 @@ The ordered route and maximum three attempts are in `config.example/scheduled-da
    `python -X utf8 scripts/scheduled_daily.py wait` in the same runtime. It polls
    for a ready route, releases the batch lock between checks, and stops on STOP
    or at the game-day boundary. Desktop readiness checks do not consume gameplay
-   attempts. A repeat call during a reserved cloud pair returns
+   attempts. A repeat call during an active group returns
    `parallel_in_progress`. Check the original workers and each remaining
    game's receipts before resuming interrupted supervision. Keep an explicit
    exploration pause in place when using Blue's scoped daily option.
@@ -109,11 +114,10 @@ The ordered route and maximum three attempts are in `config.example/scheduled-da
    with the local review JSON below. Deliver the report, then acknowledge it
    with `python -X utf8 scripts/scheduled_daily.py reported --game GAME --execute`.
    `next` and `wait` return a pending report before selecting another game.
-   For a cloud pair, wait for running input workers to yield before coordinator
-   cleanup or recording. Each game requires its own exit and evidence. Either
-   game can be recorded and acknowledged first. A blocked or partial result
-   belongs only to that game. A batch already underway at upgrade keeps its
-   original route for that day. Each recorded game is excluded from further selection that game day, even
+   Wait for running input workers to yield before coordinator cleanup or
+   recording. Each game requires its own exit and evidence. Record and
+   acknowledge games in any order. A blocked or partial result belongs only
+   to that game. Upgrades preserve in-flight selections and old cloud pairs. Each recorded game is excluded from further selection that game day, even
    when an earlier game was deferred. `status` reads the current journal.
 
 Apply existing resource limits and the three-attempt limit to gameplay. Resolve

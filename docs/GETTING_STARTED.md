@@ -2,7 +2,7 @@
 
 ## 1. 确认适用范围
 
-本项目面向 Windows 本机、MuMu 优先的监督工作流。需要 Python 3.12、PowerShell、Git；游戏及对应官方 Android 客户端由用户自行安装并完成登录。为各游戏配置独立的 MuMu 实例及精确 loopback ADB，串行运行。MuMu 阻塞就停止对应游戏；不要自动回退 PC。
+本项目面向 Windows 本机、MuMu 优先的监督工作流。需要 Python 3.12、PowerShell、Git；游戏及对应官方 Android 客户端由用户自行安装并完成登录。为各游戏配置独立的 MuMu 实例及精确 loopback ADB，按[可用内存](SCHEDULED-DAILY.md#按内存启动)分组。MuMu 阻塞就停止对应游戏；不要自动回退 PC。
 
 | 游戏 | 上游版本与方式 | 验证范围 |
 | --- | --- | --- |

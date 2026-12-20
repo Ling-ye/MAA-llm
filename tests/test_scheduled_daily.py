@@ -24,6 +24,14 @@ class ScheduledDailyTests(unittest.TestCase):
         self.root = Path(self.temp.name).resolve()
         self.env = patch.dict(os.environ, {"MAA_RUNTIME_ROOT": str(self.root)})
         self.env.start()
+        # Deterministic capacity for single-emulator and paired-cloud recovery cases.
+        self.ram = patch("launch_memory.available_mib", return_value=9216)
+        self.available = self.ram.start()
+        self.addCleanup(self.ram.stop)
+        self.config = {"reserve_mib": 3072, "launch_mib": dict(zip(batch.ORDER, [4096, 6144, 3072, 3072]))}
+        config = patch("launch_memory.policy", return_value=self.config)
+        config.start()
+        self.addCleanup(config.stop)
         self.addCleanup(self.env.stop)
         proof = self.root / "proof.json"
         proof.write_text('{"observed":true}', encoding="utf-8")
@@ -168,7 +176,8 @@ class ScheduledDailyTests(unittest.TestCase):
         self.assertIn("| 公招 | 检查四槽 | 三槽已在招募 | 第四槽 | 标签未核实 |", message["report"])
         self.assertEqual(message, self.step("next")[0])
 
-    def test_existing_batch_keeps_serial_selection_and_per_game_delivery(self):
+    def test_existing_selection_and_per_game_delivery(self):
+        self.config["launch_mib"] = dict.fromkeys(batch.ORDER, 6144)
         state = self.root / "state/scheduled-daily" / (DAY + ".json")
         state.parent.mkdir(parents=True)
         state.write_text(json.dumps({"game_day": DAY, "results": {}, "selected": "arknights"}))
@@ -211,6 +220,76 @@ class ScheduledDailyTests(unittest.TestCase):
             self.assertEqual(self.step("next")[0], recorded)
             self.step("reported", game, execute=True)
         self.assertEqual(self.step("next")[0]["status"], "batch_complete")
+
+    def test_four_game_grant_is_atomic_and_records_in_any_order(self):
+        self.available.return_value = 32768
+        with patch.dict(POLICY, single_dispatch=True):
+            preview = self.step("preflight")[0]
+            self.assertEqual([p["game"] for p in preview["games"]], list(batch.ORDER))
+            self.assertNotIn("dispatch_claimed", preview)
+            self.assertEqual(self.step("status")[0]["results"], {})
+            grant = self.step("next")[0]
+            self.assertEqual(grant["dispatch_claimed"], list(batch.ORDER))
+            self.assertEqual(self.step("audit")[0]["active"], list(batch.ORDER))
+            self.assertEqual(self.step("next")[0]["status"], "parallel_in_progress")
+            for game in reversed(batch.ORDER):
+                self.review(game, status="partial")
+                self.step("record", game, "report.json", True)
+                self.assertEqual(self.step("wait")[0]["status"], "report_pending")
+                self.step("reported", game, execute=True)
+                with self.assertRaisesRegex(ValueError, "selected game"):
+                    self.step("record", game, "report.json", True)
+            self.assertEqual(self.step("next")[0]["status"], "batch_complete")
+
+    def test_shortage_waits_without_claim_and_rechecks_for_mixed_grant(self):
+        self.available.return_value = 4096
+        with patch.dict(POLICY, single_dispatch=True):
+            result, code = self.step("next")
+            self.assertEqual((result["status"], code), ("waiting", 2))
+            self.assertEqual(set(result["waiting"]), set(batch.ORDER))
+            self.assertNotIn("dispatch_claims", self.step("status")[0])
+            self.available.return_value = 3072 + 4096 + 3072
+            result, code = self.step("wait")
+            self.assertEqual(result["dispatch_claimed"], ["arknights", "endfield"])
+            self.assertEqual(set(result["waiting"]), {"gf2", "azur"})
+            self.assertEqual(result["memory"]["available_mib"], 10240)
+
+    def test_no_memory_sample_prefers_reuse_and_never_opens_a_second_game(self):
+        self.available.return_value = None
+        self.assertEqual(self.step("preflight")[0]["game"], "arknights")
+        host = [{"game": "azur"}]
+        self.assertEqual(self.step("preflight", observed=host)[0]["game"], "azur")
+        def unavailable(game, rows):
+            if game == "azur":
+                raise RuntimeError("unreadable")
+            return []
+        self.assertEqual(self.step("wait", observed=host, ready=unavailable)[0]["status"], "waiting")
+        self.available.return_value = 1
+        self.assertEqual(self.step("preflight", observed=host)[0]["game"], "azur")
+
+    def test_empty_emulator_still_requires_launch_capacity(self):
+        host = [{"game": "gf2", "package_running": False}]
+        self.available.return_value = 1
+        self.assertEqual(self.step("preflight", observed=host)[0]["status"], "waiting")
+        host[0]["package_running"] = True
+        self.assertEqual(self.step("preflight", observed=host)[0]["game"], "gf2")
+
+    def test_existing_cloud_does_not_spend_the_cold_start_budget(self):
+        host = [{"game": "azur"}]
+        self.available.return_value = 3072 + 4096
+        plans = self.step("preflight", observed=host)[0]["games"]
+        self.assertEqual([row["game"] for row in plans], ["arknights", "azur"])
+        self.assertEqual(plans[-1]["existing_client"], host)
+
+    def test_legacy_cloud_pair_survives_upgrade(self):
+        path = self.root / "state/scheduled-daily" / (DAY + ".json")
+        batch.atomic_json(path, {"game_day": DAY, "cloud_pair": "in_progress",
+                                 "results": {g: {"reported": True} for g in batch.ORDER[:2]}})
+        self.assertEqual(self.step("next")[0]["remaining"], ["endfield", "azur"])
+        self.review("endfield", status="partial")
+        self.step("record", "endfield", "report.json", True)
+        self.step("reported", "endfield", execute=True)
+        self.assertEqual(self.step("next")[0]["remaining"], ["azur"])
 
     def finish_emulators(self):
         for game in ("arknights", "gf2"):
@@ -386,7 +465,7 @@ class ScheduledDailyTests(unittest.TestCase):
             return []
         with self.assertRaisesRegex(ValueError, "STOP"):
             self.step("next", ready=ready)
-        self.assertEqual(self.step("status")[0]["cloud_pair"], "available")
+        self.assertNotIn("active", self.step("status")[0])
 
     def test_incomplete_missing_measurements_not_misrepresented(self):
         self.step("next")
@@ -502,7 +581,7 @@ class ScheduledDailyTests(unittest.TestCase):
             return batch.route_ready(game, rows, guests=lambda _: [], launch=launch, window=window)
 
         for game in ("arknights", "gf2", "azur"):
-            selected, code = self.step("next", observed=host, ready=ready)
+            selected, code = self.step("next", observed=host if game == "azur" else [], ready=ready)
             self.assertEqual((selected["game"], code), (game, 0))
             if game == "azur":
                 self.assertEqual(selected["waiting"], {"endfield": "RDP disconnected"})
