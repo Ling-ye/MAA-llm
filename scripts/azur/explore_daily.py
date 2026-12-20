@@ -73,6 +73,14 @@ def wait_for_daily(ticket):
             if any(row["game"] in ("worker", "azur") for row in inventories()):
                 continue
             atomic_json(path, {**record, "status": "consumed", "time": timestamp()})
+        extra = []
+        if hold := current.get("deferred_challenge"):
+            from .explore_plan import MAPS, catalog
+            from .explore_recovery import challenge_hold
+            site = hold["key"].removeprefix("challenge/")
+            if challenge_hold(root,{m:catalog(m) for m in MAPS},site) != hold:
+                return 3
+            extra = ["--defer-challenge",site]
         return subprocess.call([sys.executable, "-B", "-X", "utf8", str(PROJECT/"scripts/azur_workflow.py"),
-                                "world", "--full-explore", "--start", "--execute"],
+                                "world", "--full-explore", "--start", "--execute",*extra],
                                cwd=PROJECT, stdin=subprocess.DEVNULL)

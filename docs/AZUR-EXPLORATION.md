@@ -14,6 +14,30 @@ python scripts/azur_workflow.py world --full-explore
 
 首次需要准备视觉资源时给 prepare 增加 --download。音游使用经过版本和 SHA-256 校验的 [ok-ap 纯图像识别模块](https://github.com/longer-sausage/ok-ap/blob/1930500d7376abdfa5b92f367baa2ec80b8b1dc2/src/image/rhythm_detector.py)。开锁参考[钥匙与色带位置](https://github.com/longer-sausage/ok-ap/blob/1930500d7376abdfa5b92f367baa2ec80b8b1dc2/src/tasks/trigger/treasure_unlock_task.py)，所有游戏输入使用本项目绑定的云窗口。下载物只保存在本机。
 
+## 从中断恢复
+
+用 `status` 核对最后一次运行的 `reason`、`unresolved_sites` 和原始回执。遇到人工接管、暂停或特殊奇波时先保留现场。人工接管后须由操作者交还控制权。
+
+### 旧挑战只剩提交前截图
+
+核对原图和现场，确认旧挑战已结束且无法追溯结果时，可明确指定一个挑战暂缓。本轮将跳过两图中同一玩法的点位，原始记录仍显示未决。把下面的 MAP/ID 换成 `challenge/` 后面的地图和点位编号。
+
+~~~powershell
+python scripts/azur_workflow.py world --full-explore --defer-challenge MAP/ID
+~~~
+
+预览列出 `deferred_challenge` 和原始 `blocking_inputs`。确认当次授权后加 `--start --execute`。只有类别、提交身份、独立回执和操作前图像均可核对，并连续看到两张有变化的安全野外画面，才会访问其他点位。此选项只用于正式探索，每次接续都复核原证据。不能用来跳过待核购买、领奖、传送、其他未决操作或 STOP，也不能据此报告全图完成。
+
+### 锁屏与远程桌面断开
+
+锁屏时可继续使用原会话。远程桌面断开后，若启动时 15 秒内画面始终不变，暂停在 `disconnected_cloud_frame_not_refreshing`。途中输入后画面冻结时先释放按键。仅在没有新增未决操作时，正式探索可以在同一窗口等待画面恢复，单次最多 5 分钟，每轮最多两次。
+
+恢复时复核进程、会话、两帧画面与野外状态，从账本重新定位。若已确认停在坐骑轮盘，只退出该轮盘，不重放之前的选卡。辨不清弹窗、超时、人工接管或每日任务到期时停手。若系统始终不再渲染，需恢复原 Windows 会话。不切换桌面、不修改系统设置、不额外启动云窗口。
+
+### 启动时身处宿舍
+
+两帧识别到离开宿舍的按键提示后，程序会单次打开离开弹窗。只有确认文字、按钮和位置一致时才离开，随后核实安全场景。家园地图通过世界地图图标中心切换区域，保留家园内原有生产和采购状态。
+
 ## 实机验收
 
 同时获得锁屏验收和验收通过后正式探索两项授权时，可以从解锁状态运行 `python scripts/exploration_wait.py --when-locked --execute`。这是一次性等待进程，状态见 `status` 中的 `exploration_wait`。它不会主动锁屏或关闭已有云窗口。等待同一登录会话实际锁定、蓝原窗口和执行器都退出、日常空闲后，才开始冷启动试跑。只有同一轮锁屏下的传送、飞行、移动、开箱、解谜证据齐全，才会转入正式探索。新 STOP 或新的探索批次会令等待失效。

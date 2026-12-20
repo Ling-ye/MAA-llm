@@ -380,6 +380,13 @@ def entrance(client, *, allow_home=False):
         if state == "waiting":
             gift = words(im, (75, 75, 610, 268))
             check_duplicate_login(im)
+            if getattr(client,"explore_frames",None) is not None and "leave_dorm" not in sent:
+                from azur.explore_recovery import dorm_controls, leave_dorm
+                if dorm_controls(im):
+                    leave_dorm(client)
+                    sent.append("leave_dorm")
+                    deadline = max(deadline,time.monotonic()+12)
+                    continue
             if any("礼赠" in v["text"] for v in gift):
                 state = "gift_back"
             else:

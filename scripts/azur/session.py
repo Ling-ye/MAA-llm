@@ -397,6 +397,8 @@ def connect(world_task, *, start=False, allow_daily_under_exploration_pause=Fals
             wait_daily_frame(client)
         if exploration:
             client.explore_frames = ExplorationFrames()
+            from .explore_recovery import require_rendering
+            require_rendering(client)
         if farm or quest:
             stack.enter_context(client.monitoring())
         if start:

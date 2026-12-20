@@ -170,7 +170,7 @@ def review(root, event_id, decision, label=None, message_id=None):
             raise ValueError("Label the visually confirmed evidence")
         if decision == "delivered" and not (message_id and message_id.strip()):
             raise ValueError("Record the actual chat send receipt ID")
-        if decision == "confirmed":
+        if decision in ("confirmed","rejected") and label and label.strip():
             row["label"] = label.strip()
         if decision == "delivered":
             row["message_id"] = message_id.strip()

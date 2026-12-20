@@ -143,6 +143,8 @@ def main(argv=None):
     world = sub.add_parser("world")
     world.add_argument("--full-explore", action="store_true",
                        help="resume two-map exploration, including nearby chests and puzzles")
+    world.add_argument("--defer-challenge", metavar="MAP/ID",
+                       help="retain a reviewed unresolved challenge and skip its kind in full exploration")
     world.add_argument("--locked-trial", action="store_true",
                        help="verify a locked cloud session and one chest and puzzle before a full run")
     world.add_argument("--stage", choices=WORLD,
@@ -253,6 +255,8 @@ def main(argv=None):
     is_world = args.action == "world"
     definitions = None if is_world else catalog()
     if is_world:
+        if args.defer_challenge is not None and (not args.full_explore or args.locked_trial):
+            parser.error("--defer-challenge requires regular --full-explore")
         if args.locked_trial and not args.full_explore:
             parser.error("--locked-trial requires --full-explore")
         if args.full_explore:

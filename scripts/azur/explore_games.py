@@ -326,7 +326,7 @@ def track_object(client, kind):
     tags = [r["center"] for r in words(start,(390,300,1520,750)) if r["text"]=="乌咪"]
     if len(tags) != 1:
         return
-    x,y=tags[0]
+    x,y=map(round,tags[0])
     old = gray(start)
     tracks = cv2.goodFeaturesToTrack(old[y+12:y+108,x-47:x+47],35,.03,5)
     if tracks is None or len(tracks)<6:

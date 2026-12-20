@@ -102,7 +102,12 @@ def select_map(client, atlas):
         ]
         if len(control) != 1:
             raise RuntimeError("World-map button unreadable")
-        client.click(control[0])
+        point = control[0]
+        if (getattr(client,"explore_frames",None) is not None and point[1]>995
+                and any(r["text"]=="家园" for r in words(im,(770,15,1180,110)))):
+            # In the home map the text ribbon itself can ignore a click.
+            point = (point[0],point[1]-80)
+        client.click(point)
         zone = atlas.map["Name"]
 
         def zone_buttons(frame):

@@ -16,6 +16,7 @@ from .explore_plan import (MAPS, REGIONS, COUNTERS, UNRESOLVED, candidates, cata
                            completed_categories, counts, key, map_full, nearest, prior_puzzles,
                            progress_text, ratio, unresolved_world, xy)
 from .state import Journal, check_exploration_pause, exploration_pause_id, frame_file, read, stops, timestamp
+from .explore_recovery import challenge_hold, confirm_field, wait_for_motion
 
 
 def region_progress(image, name):
@@ -66,7 +67,10 @@ def preview(root, points, args):
     day = game_day()
     puzzles = prior_puzzles(root)
     world = read(root / "state/azur/world.json", {})
+    selected = getattr(args,"defer_challenge",None)
+    hold = challenge_hold(root,points,selected) if selected is not None else None
     return {"game": "azur", "mode": "preview", "input_sent": False, "maps": list(MAPS),
+            "deferred_challenge": hold, "requires_field_check": bool(hold),
             "start_requested": args.start, "locked_trial": args.locked_trial, "limit": args.limit,
             "shared_runtime": bool(os.environ.get("MAA_RUNTIME_ROOT")), "blocking_inputs": unresolved(root),
             "pause_id": exploration_pause_id(stops(root)[1]),
@@ -163,7 +167,7 @@ def run(args):
         while True:
             try:
                 check_exploration_pause(root, os.environ.get("AZUR_EXPLORE_RESUME_ID"))
-                if pending := unresolved(root):
+                if pending := session.blockers():
                     return session.end("blocked", "Unresolved inputs: " + ", ".join(pending))
                 if session.should_yield():
                     return session.yielded()
@@ -177,7 +181,12 @@ def run(args):
                         session.check_lock()
                     client.quest_travel_observer = session.teleport
                     session.ledger = Journal("world", root)
-                    result = session.explore()
+                    if session.hold:
+                        session.report["field_checked"] = confirm_field(
+                            client,session.folder/"deferred",session.hold["kind"])
+                    if session.blockers():
+                        raise InputPaused("unresolved_input_changed")
+                    result = session.explore_with_recovery()
                 if result == "yielded":
                     return session.yielded()
                 return session.end(result)
@@ -187,8 +196,7 @@ def run(args):
             except InputPaused as exc:
                 return session.end("paused", exc.reason)
             except CloudDisconnected as exc:
-                if (not args.start or args.locked_trial or retries >= 1 or unresolved(root)
-                        or set(session.pending_puzzle()) - set(session.report["previous_pending"])):
+                if not args.start or retries >= 1 or not session.may_recover():
                     return session.end("partial", str(exc))
                 retries += 1
                 session.report["reconnections"] = retries
@@ -207,6 +215,49 @@ class Expedition:
         self.folder = root / "runs/azur/explore" / self.report["run"]
         self.path = root / "state/azur/exploration.json"
         self.client = None
+        site = getattr(args,"defer_challenge",None)
+        self.hold = challenge_hold(root,points,site) if site is not None else None
+        if self.hold:
+            self.report["deferred_challenge"] = self.hold
+
+    def blockers(self):
+        holds = unresolved(self.root)
+        if self.hold:
+            try:
+                original = challenge_hold(self.root,self.points,self.args.defer_challenge)
+            except (ValueError,OSError) as exc:
+                raise InputPaused("challenge_receipt_changed") from exc
+            if original != self.hold:
+                raise InputPaused("challenge_receipt_changed")
+            holds = [k for k in holds if k != self.hold["key"]]
+        return holds
+
+    def may_recover(self):
+        return (not self.args.locked_trial and not self.blockers()
+                and not (set(self.pending_puzzle())-set(self.report["previous_pending"])))
+
+    def explore_with_recovery(self):
+        while True:
+            try:
+                return self.explore()
+            except InputPaused as exc:
+                if exc.reason != "cloud_frame_unchanged_after_input" or not self.may_recover():
+                    raise
+                freezes = self.report.setdefault("frame_recovery",[])
+                if len(freezes) >= 2:
+                    raise
+                event = {"at":timestamp(),"site":self.report.get("current")}
+                freezes.append(event)
+                self.report["status"] = "waiting_for_frames"
+                self.save()
+                event["restored"] = wait_for_motion(
+                    self.client,self.folder/f"resume-{len(freezes)}",self.should_yield)
+                if not self.may_recover():
+                    raise InputPaused("unresolved_after_freeze")
+                self.report["status"] = "running"
+                self.ledger = Journal("world", self.root)
+                self.puzzles = prior_puzzles(self.root)
+                self.save()
 
     def pending_puzzle(self):
         return [k for k,v in prior_puzzles(self.root).items()
@@ -310,6 +361,8 @@ class Expedition:
             loc,_ = position(self.client, atlas)
             choices = list(candidates(self.points[m], self.day, self.ledger.rows,
                                       self.puzzles, visited, full))
+            if self.hold:
+                choices = [p for p in choices if p["task"] != "challenge" or p["kind"] != self.hold["kind"]]
             point = nearest(choices,loc)
             if point and point["task"]=="puzzle":
                 from .explore_plan import confirmed_map_site
@@ -334,7 +387,7 @@ class Expedition:
                 else:
                     result = visit(self.client,atlas,point,self.ledger,actual_day)
             except ScreenTimeout:
-                if (unresolved(self.root) or set(self.pending_puzzle())-set(self.report["previous_pending"])
+                if (self.blockers() or set(self.pending_puzzle())-set(self.report["previous_pending"])
                         or not safe(self.client.frame())):
                     raise
                 result = {"status": "unobserved", "reason": "navigation_timeout"}
@@ -452,10 +505,10 @@ class Expedition:
             complete = all(p.get("full") and p.get("scan_complete") and
                            len(p.get("categories_complete", [])) == len(COUNTERS)
                            for p in self.report["maps"].values())
-            result = ("finished" if complete and len(self.report["maps"]) == 2
+            result = ("finished" if complete and not self.hold and len(self.report["maps"]) == 2
                       and not self.pending_puzzle() else "partial")
         client.release()
-        if (not safe(field(client)) or not safe(client.frame()) or unresolved(self.root)):
+        if (not safe(field(client)) or not safe(client.frame()) or self.blockers()):
             raise InputPaused("unsafe_handoff")
         if result != "yielded" or self.args.start:
             self.report["window_close"] = close_bound_window(self.folder/"close.json",client)
