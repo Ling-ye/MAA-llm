@@ -6,13 +6,16 @@ from gf2_calendar import RELIC_SUPPLY
 
 BOX = "daily-free-box"
 REST = "commission-rest-rewards"
-ITEMS = (BOX, REST, RELIC_SUPPLY)
+WEEK_BOX = "weekly-free-box"
+ITEMS = (BOX, WEEK_BOX, REST, RELIC_SUPPLY)
 CAKE = "tea-cake-earned"
 GLORY = "glory-signin"
 RELIC_REWARD = (([24,300,295,90], "^获得道具$"), ([490,567,300,93], "^点击空白区域关闭$"))
 
 
 TITLE = ([372, 117, 238, 74], "^每日补给箱$")
+WEEK_TITLE = ([365, 117, 316, 74], "^周周乐补给箱$")
+WEEK_LIMIT = ([165, 309, 161, 64], r"^周限购\s*1\s*/\s*1$")
 FREE = ([1036, 121, 145, 74], "^免费$")
 LIMIT = ([165, 309, 161, 64], r"^日限购\s*1\s*/\s*1$")
 BUY = ([764, 557, 188, 94], "^购买$")
@@ -32,12 +35,13 @@ def relic_controls(depth):
 def claim_controls(item, scan):
     def matches(anchor):
         return len(scan(*anchor)) == 1
-    if item == BOX:
-        anchors = [TITLE, FREE, LIMIT, BUY]
+    if item in (BOX, WEEK_BOX):
+        title, limit = (TITLE, LIMIT) if item == BOX else (WEEK_TITLE, WEEK_LIMIT)
+        anchors = [title, FREE, limit, BUY]
         amounts = scan(BALANCE, r"^[0-9]+\s*[+＋]?$")
         if all(matches(a) for a in anchors) and len(amounts) == 1:
             amount = int(re.match(r"[0-9]+", amounts[0])[0])
-            return [TITLE, FREE, LIMIT, (BALANCE, rf"^{amount}\s*[+＋]?$"), BUY]
+            return [title, FREE, limit, (BALANCE, rf"^{amount}\s*[+＋]?$"), BUY]
     elif item == REST and matches(ORDERS) and matches(ACTIVITY):
         # Each claim must share its row with the exact watering task and the 1/1 marker.
         rows = []
@@ -120,7 +124,7 @@ def prepare(guest, item, before, expected, check):
     _, _, _, replay = native_session(root, src, frame=path, classifier=classifier)
     controls = replay(item)
     need(controls, "No exact eligible reward on the reserved frame")
-    if item == BOX:
+    if item in (BOX, WEEK_BOX):
         need(controls[-2][1] == rf"^{before['facts']['paid_balance']}\s*[+＋]?$",
              "Paid balance differs from the reviewed offer")
     ctl, resource, tasker, live = native_session(root, src, guest, classifier=classifier)

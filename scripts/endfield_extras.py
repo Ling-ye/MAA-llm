@@ -74,9 +74,13 @@ def credit_discount_pattern(policy_config=None):
     return r"^[-−－]\s*(?:" + values + r")\s*[%％]$"
 
 
+# 1..100 are discount percentages. Never alias an old discounted receipt.
+REGULAR_GIFT = 101
+
+
 def scope(phase, region=None, unit=None, cycle=0, *, cloud=False):
     p = policy()
-    if phase not in PHASES or type(cycle) is not int or not 0 <= cycle <= (100 if phase=="gifts" else 4):
+    if phase not in PHASES or type(cycle) is not int or not 0 <= cycle <= ((REGULAR_GIFT if cloud else 100) if phase=="gifts" else 4):
         raise ValueError("Invalid phase/cycle")
     if phase == "gifts":
         if region != "valleyiv" or unit not in p["gifts"]: raise ValueError("Valley gift required")
@@ -105,7 +109,11 @@ def gift_discount(label):
     return int(match[1])
 
 def gift_quantity(review, limits):
-    off = gift_discount(review.get("discount"))
+    regular = review.get("cycle") == REGULAR_GIFT
+    if regular and (review.get("discount") is not None or review.get("full_price_reviewed") is not True
+                    or review.get("unit_price") != 30000):
+        raise ValueError("Full-price cultural gift requires an exact reviewed 30000 price and no badge")
+    off = 0 if regular else gift_discount(review.get("discount"))
     price, stock, balance = (review.get(k) for k in ("unit_price", "stock", "balance"))
     if any(type(n) is not int for n in (price, stock, balance)):
         raise ValueError("Gift stock, unit price and balance must be integers")
@@ -128,6 +136,9 @@ def gift_shelf(shelf):
             or type(balance) is not int or balance < 0):
         raise ValueError("A Valley cultural shelf and its actual bill balance are required")
     offers = shelf["offers"]
+    include_regular = shelf.get("include_regular") is True
+    if include_regular:
+        offers = sorted(offers, key=lambda o: o.get("discount") in (None, "", "0%", "-0%"))
     seen = set()
     discounts = {}
     for offer in offers:
@@ -143,12 +154,16 @@ def gift_shelf(shelf):
         unit, tag = offer["unit"], offer.get("discount")
         review = dict(offer, currency=shelf["currency"], balance=balance)
         if tag in (None, "", "0%", "-0%"):
-            result.append(dict(unit=unit,outcome="not_discounted",quantity=0));continue
-        pct = gift_discount(tag)
+            if not include_regular:
+                result.append(dict(unit=unit,outcome="not_discounted",quantity=0));continue
+            review.update(cycle=REGULAR_GIFT, full_price_reviewed=True, discount=None)
+            cycle = REGULAR_GIFT
+        else:
+            pct = gift_discount(tag)
+            cycle = pct if len(discounts[unit]) > 1 else 0
         qty = gift_quantity(review,p["limits"])
         cost = qty * review["unit_price"]
-        group = discounts[unit]
-        cycle = pct if len(group)>1 else 0
+        group = discounts.get(unit, [])
         result.append(dict(unit=unit,cycle=cycle,offer_discounts=group,discount=tag,
                            stock=review["stock"],unit_price=review["unit_price"],balance_before=balance,
                            quantity=qty,unbought=review["stock"]-qty,cost=cost,
@@ -347,7 +362,10 @@ def validate_review(plan, review, root=ROOT, fresh=True):
                 raise ValueError("Item price does not exceed its cap")
         return 0
     if phase == "gifts":
-        if plan["cycle"] and (gift_discount(review.get("discount")) != plan["cycle"] or
+        if plan["cycle"] == REGULAR_GIFT:
+            if not plan.get("cloud_policy") or review.get("screen") != "purchase_dialog":
+                raise ValueError("Regular stock requires the exact CloudWeb purchase dialog")
+        elif plan["cycle"] and (gift_discount(review.get("discount")) != plan["cycle"] or
                 plan["cycle"] not in review.get("offer_discounts",[])):
             raise ValueError("Gift offer does not match the reviewed shelf")
         expected = gift_quantity(review, lim)
@@ -415,9 +433,17 @@ def previous(plan, root=ROOT):
     return records
 
 def preflight_budget(plan, review, root=ROOT, *, cloud_records=(), cloud_policy=False):
-    if (plan["phase"] == "gifts" and review.get("outcome") not in NO_ACTION
-            and gift_discount(review.get("discount")) != 80):
-        raise ValueError("Only exact -80% Valley gifts may be purchased")
+    if plan["phase"] == "gifts" and review.get("outcome") not in NO_ACTION:
+        regular = plan["cycle"] == REGULAR_GIFT
+        if regular and (type(review.get("quantity")) is not int or type(review.get("total")) is not int
+                        or review.get("title") not in policy()["gifts"][plan["unit"]]
+                        or review.get("total") != review.get("quantity", 0) * 30000):
+            raise ValueError("Exact regular offer and quoted total required")
+        if regular or gift_discount(review.get("discount")) != 80:
+            from endfield_daily_scope import enabled
+            if (not cloud_policy or not plan.get("cloud_policy") or not enabled("all_cultural")
+                    or review.get("screen") != "purchase_dialog" or not review.get("exact_product_dialog_reviewed")):
+                raise ValueError("Only exact -80% Valley gifts may be purchased without local CloudWeb opt-in")
     cost = validate_review(plan, review, root)
     records = [*previous(plan, root), *cloud_records]
     if plan["phase"] == "delivery" and not any(r["phase"]=="tail" and r["region"]==plan["region"] for r in records):
@@ -682,6 +708,8 @@ def cloud_extra(step):
         if unit == "refresh":
             return "credit-refresh", None, None, int(cycle)
         return "credit-buy", None, unit, int(cycle)
+    if step.startswith("gift-regular-"):
+        return "gifts", "valleyiv", step.removeprefix("gift-regular-"), REGULAR_GIFT
     if step.startswith("gift-"):
         return "gifts", "valleyiv", step.removeprefix("gift-"), 0
     if step.startswith("tail-"):
@@ -693,6 +721,14 @@ def cloud_extra(step):
 
 def cloud_extra_request(step, review):
     phase, region, unit, cycle = cloud_extra(step)
+    if phase == "gifts" and cycle == REGULAR_GIFT:
+        empty = (review.get("screen") == "cultural_shelf" and review.get("outcome") == "sold_out"
+                 and type(review.get("stock")) is int and review["stock"] == 0
+                 and review.get("title") in policy()["gifts"][unit] and review.get("unit_price") == 30000
+                 and review.get("discount") is None and review.get("full_price_reviewed") is True)
+        if (review.get("cycle") != REGULAR_GIFT or (review.get("screen") != "purchase_dialog" and not empty)
+                or review.get("outcome") == "not_discounted"):
+            raise ValueError("Use an independently reviewed regular-price cultural dialog")
     args = (phase, region, unit, cycle, None, review)
     plan = make_plan(*args) if phase == "tail" else mxu_extra_plan(*args, cloud=True)
     if not plan["tasks"]:
@@ -704,17 +740,28 @@ def cloud_extra_request(step, review):
     for part in parts:
         overrides.update(part)
     if phase == "gifts" and review.get("screen") == "purchase_dialog" and not review.get("outcome"):
-        if (review.get("exact_product_dialog_reviewed") is not True or gift_discount(review["discount"]) != 80
+        regular = cycle == REGULAR_GIFT
+        off = 0 if regular else gift_discount(review["discount"])
+        if off != 80:
+            from endfield_daily_scope import enabled
+            if not enabled("all_cultural"):
+                raise ValueError("Expanded cultural purchases require private CloudWeb opt-in")
+            if not regular and review.get("original_unit_price") != 30000:
+                raise ValueError("Verify the cultural offer against its base price")
+        if (review.get("exact_product_dialog_reviewed") is not True
                 or not review.get("quantity") or review["quantity"] != gift_quantity(review, policy()["limits"])):
-            raise ValueError("Review an exact -80% Valley gift and all affordable stock")
+            raise ValueError("Review an exact Valley gift offer and all affordable stock")
         # Start with recognition, never execute a confirmation as an unguarded entry action.
         confirm = "AutoStockStapleQuantityControlConfirmBuy"
         def ocr(roi, expected):
             return {"recognition":"OCR","roi":roi,"expected":["^"+expected+"$"]}
         checks = overrides[confirm]["recognition"]["param"]
+        if regular:
+            checks["all_of"].append(ocr([1028,227,69,39], str(review["unit_price"])))
+        else:
+            checks["all_of"].extend([ocr([1031,228,66,39], rf"[-−－]{off}[%％]"),
+                                     ocr([972,227,57,38], str(review["unit_price"]))])
         checks["all_of"].extend(["AutoStockStapleQuantityControl",
-            ocr([1031,228,66,39], r"[-−－]80[%％]"),
-            ocr([972,227,57,38], str(review["unit_price"])),
             ocr([1084,9,116,39], str(review["balance"])),
             ocr([460,227,73,39], r"库存\s*"+str(review["stock"])),
             ocr([970,562,93,45],"确认购买")])

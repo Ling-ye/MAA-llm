@@ -16,12 +16,17 @@ from endfield_queue import LaunchWatch, configure_login
 from project_paths import config_path, require_execution, runtime_root
 from endfield_extras import cloud_extra, cloud_extra_request
 import endfield_cloud_navigation as navigation
+import endfield_rebuilding as rebuilding
+import endfield_stockpile as stockpile
+import endfield_outposts as outposts
 from endfield_cloud_regions import REGIONAL_PAGES, inspection_overrides, match_regional_navigation, independent_monitor_failure
 from runner import atomic_json, exclusive_lock, game_lock, game_day
 
 # Workflow step -> Project Interface definition. A supported upstream task can still
 # need a region-, order- or budget-specific adapter before it is safe to submit.
 TASKS = {
+    outposts.STEP: "SellProduct",
+    rebuilding.STEP: "ExclusionZoneRebuilding",
     "safe-maintenance": "DijiangRewards", "recover-activity-rewards": "DailyRewards",
     "visit-friends": "VisitFriends", "dijiang-cabins": "DijiangRewards",
     "environment-monitoring": "EnvironmentMonitoring", "elastic-sell": "AutoSell",
@@ -33,7 +38,7 @@ TASKS = {
 }
 FAMILIES = {"tail-": "DeliveryJobs", "transfer-": "DeliveryJobs", "gift-": "AutoStockStaple",
             "credit-": "CreditShoppingN2"}
-IMPLEMENTED = {"safe-maintenance", "recover-activity-rewards", "environment-monitoring", "visit-friends",
+IMPLEMENTED = {outposts.STEP, rebuilding.STEP, "safe-maintenance", "recover-activity-rewards", "environment-monitoring", "visit-friends",
                "dijiang-cabins", "recycle-valleyiv", "recycle-wuling", "inventory", "currency-highest", "inventory-currency-fallback", "elastic-buy", "elastic-sell", "claim-daily-rewards",
                "claim-daily-rewards-post-fight"}
 
@@ -139,6 +144,14 @@ def request(step, index, review=None):
         override = {name: {"enabled": False} for name in ("DailyTaskCheckActivityStatus",
                     "DailyTaskUpgradeWeapon", "DailyTaskCreation", "DailyTaskAssemble",
                     "DailyTaskLevelUpOperator", "DailyTaskActivityFullCheck")}
+    elif step == outposts.STEP:
+        if entry != outposts.ENTRY:
+            raise ValueError("Unexpected SellProduct entry")
+        override = outposts.overrides()
+    elif step == rebuilding.STEP:
+        if entry != rebuilding.ENTRY:
+            raise ValueError("Unexpected exclusion zone entry")
+        override = {"ExclusionZoneRebuildingClaim": {"max_hit": 1}}
     elif step == "elastic-sell":
         from endfield_extras import cloud_sell_overrides
         override = cloud_sell_overrides()
@@ -161,6 +174,8 @@ def request(step, index, review=None):
         override.update(navigation.teleport_patch())
     elif step in ("visit-friends", "dijiang-cabins", "elastic-buy"):
         override = dict(daily_policy()["native"][step]["pipeline_override"])
+        if step == "elastic-buy":
+            override.update(stockpile.slider_patch())
         if step == "dijiang-cabins":
             # A stalled stream must not receive the upstream default of 100 Escape presses.
             override["__ScenePrivateAnyExit"] = {"max_hit": 6}
@@ -171,7 +186,7 @@ def request(step, index, review=None):
             override["ClaimDeliveryJobsInMyTransferredTab"] = {"next": ["[JumpBack]ClaimDeliveryJobsClaimButton",
                                                                         "ClaimDeliveryJobsFinished"]}
             override["ClaimDeliveryJobsClaimButton"] = {"next": ["SceneNoticeRewardsConfirm"], "max_hit": 1}
-    if step in ("elastic-sell","elastic-buy","environment-monitoring") or step.startswith(("gift-","tail-")):
+    if step in ("elastic-sell","elastic-buy","environment-monitoring",rebuilding.STEP) or step.startswith(("gift-","tail-")):
         from endfield_cloud_regions import region_switch_patch
         override.update(region_switch_patch())
     return entry, override
@@ -204,11 +219,18 @@ def verify_visual(root, step, image, note, result=None, *, locked=False, receipt
             from endfield_cloud_audit import validate_currency
             validate_currency(result, proof["sha256"], batch=report.get("currency_batch"))
             report["result_review"] = result
+        if step == outposts.STEP:
+            outposts.verify(root, day, run, report["outpost_approval"], result or {})
+            report["result_review"] = result
+        if step == rebuilding.STEP:
+            report["result_review"] = rebuilding.outcome(run)
         if step in NATIVE_REVIEW:
             from endfield_mxu_basic import check_native_review
             if step == "elastic-buy" and (result or {}).get("controller") != "CloudWeb":
                 raise ValueError("Review CloudWeb elastic purchases by item and region")
             check_native_review(root, step, result or {}, day)
+            if step == "elastic-buy" and report.get("quota_review_required"):
+                stockpile.check_quota_review(result)
             if any(Path(shot["path"]).stat().st_mtime < (run / "before.png").stat().st_mtime for shot in result["screens"].values()):
                 raise ValueError("A scope screenshot predates this task")
             report["result_review"] = result
@@ -314,6 +336,11 @@ def active_attempt_file(root, day, step):
     original = attempt_file(root, day, step)
     if step == "credit-review":
         return current_credit_review(root, day)
+    if step == "elastic-buy" and navigation.retry_file(original).exists():
+        child = navigation.retry_file(original)
+        if definition(child).get("recovery") != stockpile.recovery_proof(root, day):
+            raise ValueError("Stockpile recovery is not tied to a proven pre-buy failure")
+        return child
     if step == "elastic-sell" and navigation.retry_file(original).exists():
         child = navigation.retry_file(original)
         if json.loads(child.read_text("utf8")).get("recovery") != price_failure_proof(root, day):
@@ -515,6 +542,7 @@ def prior_attempts(root, day, step):
     for other in state.glob(f"endfield-cloud-{day}-*.attempt.json"):
         if (other in resolved or independent_credit_timeout(root,day,other,step)
                 or independent_monitor_failure(root,day,other,step)
+                or stockpile.independent_quantity_failure(root, day, other, step)
                 or isolated_price_failure(root,day,other,step)
                 or separate_reception_timeout(root,day,other,step)):
             continue
@@ -611,7 +639,7 @@ def attach_task_evidence(tasker, ctl, run, stack, step):
     tail = step.startswith("tail-")
     filename = ("tail-nodes.jsonl" if tail else "recycle-nodes.jsonl" if recycle else
                 "sell-nodes.jsonl" if step == "elastic-sell" else "quick-collect-nodes.jsonl")
-    if step in {"elastic-buy", navigation.MONITORING} or step.startswith("gift-"):
+    if step in {"elastic-buy", navigation.MONITORING, rebuilding.STEP, outposts.STEP} or step.startswith("gift-"):
         filename = "regional-nodes.jsonl"
     trace = stack.enter_context((run / filename).open("x", encoding="utf8"))
     prefix = "AutoSell" if step == "elastic-sell" else "DijiangRewardsFastCollect"
@@ -624,20 +652,27 @@ def attach_task_evidence(tasker, ctl, run, stack, step):
         prefix = ("RecoveryEmotion", "ReceptionRoom", "MFGCabin", "GrowthChamber")
         frames = {"ControlNexus", "RecoveryEmotionMain", "ReceptionRoomMain", "MFGCabinMain",
                   "GrowthChamberMain", "RecoveryEmotionSelectCurrentOperator", "DijiangRewardsEnd"}
+    if step == outposts.STEP:
+        prefix, frames = outposts.PREFIX, outposts.FRAMES
+    if step == rebuilding.STEP:
+        prefix = rebuilding.PREFIX
+        frames = {"ExclusionZoneRebuildingClaim", "ExclusionZoneRebuildingEmpty",
+                  "ExclusionZoneRebuildingConstructionStage", "SceneNoticeRewardsConfirmClick"}
     if step == "elastic-buy":
         prefix = "AutoStockpile"
-        frames = {"AutoStockpileCheckBuy", "AutoStockpileCheckQuota", "AutoStockpileBuy",
+        frames = {"AutoStockpileGetQuota", "AutoStockpileGetQuotaAddition", "AutoStockpileCheckBuy", "AutoStockpileCheckQuota", "AutoStockpileBuy",
                   "AutoStockpileCheckBuyResult","AutoStockpileCancelBuy","AutoStockpileReconcileDecision"}
     if step.startswith("gift-"):
         prefix = ("AutoStock", "DotGift")
         frames = {"AutoStockBuyItemValleyIVTaskCultural","AutoStockStapleQuantityControl",
                   "AutoStockStapleQuantityControlConfirmBuy","DotGiftReceipt"}
     if step == navigation.MONITORING:
-        prefix = ("EnvironmentMonitoring", "DotMonitor", *navigation.MONITOR_ROUTES, *navigation.ROTATING_TELEPORTS, *navigation.DEPOT_WATERFALL)
+        prefix = ("EnvironmentMonitoring", "DotMonitor", *navigation.MONITOR_ROUTES, *navigation.ROTATING_TELEPORTS, *navigation.DEPOT_WATERFALL, *navigation.JADE_PILLAR)
         frames = {"EnvironmentMonitoringInOutskirtsMonitoringTerminal",
                   "EnvironmentMonitoringInMarkerStoneMonitoringTerminal", "EnvironmentMonitoringTerminalFinish",
                   *(k for k in navigation.monitoring_patch() if k.startswith("DotMonitor")),
-                  *(r+"Failed" for r in navigation.MONITOR_ROUTES + navigation.ROTATING_TELEPORTS + navigation.DEPOT_WATERFALL)}
+                  *(r+"Failed" for r in navigation.MONITOR_ROUTES + navigation.ROTATING_TELEPORTS + navigation.DEPOT_WATERFALL + navigation.JADE_PILLAR),
+                  *(r+"TakePhoto" for r in navigation.JADE_PILLAR)}
     if tail:
         prefix = "ClaimDeliveryJobs"
         frames = {"ClaimDeliveryJobsClaimButton", "SceneNoticeRewardsConfirm", "SceneNoticeRewardsConfirmClick"}
@@ -1126,7 +1161,7 @@ def currency_prior(root, day, prior):
 
 def run_task(root, src, step, review, transaction=None, *, recover_valley=False, finish_form=False, resume_price=False,
              currency_batch=None, resume_monitoring=False, finish_monitor_maps=False, resume_tracked=False,
-             resume_credit=None):
+             resume_credit=None, resume_stock=False):
     from endfield_mxu_basic import digest, match_review
     index = catalog("endfield")
     entry, overrides = request(step, index, transaction)
@@ -1136,6 +1171,8 @@ def run_task(root, src, step, review, transaction=None, *, recover_valley=False,
             raise ValueError("Use the current pre-submission review and matching screen")
     today = game_day()
     prior = prior_attempts(root, today, step)
+    if step == outposts.STEP:
+        approval = outposts.authorize(root, today, transaction)
     if currency_batch is not None:
         if step != "currency-highest":
             raise ValueError("Currency batch can only run the tier-five currency stage")
@@ -1178,6 +1215,15 @@ def run_task(root, src, step, review, transaction=None, *, recover_valley=False,
         if transaction.get("screen") != "shelf" or not transaction.get("card_roi"):
             raise ValueError("The final safe retry needs a reviewed card and native shelf click")
         recovery = {"known_no_purchase": digest(reconciled_credit_label(root, today))}
+    if resume_stock:
+        original = attempt_file(root, today, "elastic-buy")
+        if (step != "elastic-buy" or prior != [original] or navigation.retry_file(original).exists()
+                or any((resume_tracked, finish_monitor_maps, resume_monitoring, resume_price,
+                        finish_form, recover_valley, resume_credit, transaction))):
+            raise ValueError("Only a proven first quantity failure can resume stockpile once")
+        recovery = stockpile.recovery_proof(root, today)
+        receipt = navigation.retry_file(original)
+        blockers = []
     if resume_tracked:
         original = attempt_file(root, today, navigation.MONITORING)
         if (step != navigation.MONITORING or prior != [original] or resume_monitoring or finish_monitor_maps
@@ -1249,17 +1295,25 @@ def run_task(root, src, step, review, transaction=None, *, recover_valley=False,
             unknown = {name for name in unknown if not name.startswith("Dot")}
         if unknown:
             raise ValueError("Pipeline nodes absent in this source: " + ", ".join(sorted(unknown)))
-        if step in {"elastic-sell", "elastic-buy", "environment-monitoring", "safe-maintenance", "dijiang-cabins", "recycle-valleyiv", "recycle-wuling"} or step.startswith(("tail-", "gift-")):
+        if step in {outposts.STEP, rebuilding.STEP, "elastic-sell", "elastic-buy", "environment-monitoring", "safe-maintenance", "dijiang-cabins", "recycle-valleyiv", "recycle-wuling"} or step.startswith(("tail-", "gift-")):
             attach_task_evidence(tasker, ctl, run, stack, step)
         before = capture(ctl, run / "before.png")
         match_review(before, review)
         if shared_root() != root or game_day() != today or prior_attempts(root, today, step) != prior:
             raise RuntimeError("Daily ledger or game day changed before submit")
+        if resume_stock and recovery != stockpile.recovery_proof(root, today):
+            raise ValueError("Stockpile recovery evidence changed")
         if resume_price and recovery != price_failure_proof(root, today):
             raise RuntimeError("Changed price failure review before submit")
         report = {"game_day": today, "step": step, "entry": entry, "controller": "CloudWeb",
                   "commit": PINS["endfield"][2], "run": str(run), "before_sha256": digest(before),
                   "status": "submitting"}
+        if step == outposts.STEP:
+            if approval != outposts.authorize(root, today, transaction):
+                raise ValueError("Depot or trade scope changed")
+            report["outpost_approval"] = approval
+        if step == "elastic-buy":
+            report["quota_review_required"] = True
         if step == "inventory-currency-fallback":
             report["currency_fallback_review"] = transaction
         if currency_batch is not None:
@@ -1314,14 +1368,14 @@ def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__)
     exploration = ("explore-plan", "explore-status", "explore-audit", "explore-probe",
                    "explore-run", "explore-pause", "explore-resume")
-    p.add_argument("action", choices=(*exploration, "plan", "describe", "launch", "close", "capture", "inspect", "run", "status", "audit", "verify", "observe", "reconcile-navigation", "reconcile-credit-label", "reconcile-tier-five", "regional-audit", "regional-plan", "regional-tickets", "regional-recycle-verify", "regional-recycle", "regional-depot-submit", "inspect-cargo", "cargo-check", "credit-plan", "credit-auto", "currency-check", "currency-auto"))
+    p.add_argument("action", choices=(*exploration, "plan", "describe", "launch", "close", "capture", "inspect", "run", "status", "audit", "verify", "observe", "reconcile-navigation", "reconcile-credit-label", "reconcile-tier-five", "regional-audit", "regional-plan", "regional-tickets", "cultural-buy", "cultural-verify", "regional-recycle-verify", "regional-recycle", "regional-depot-submit", "inspect-cargo", "cargo-check", "credit-plan", "credit-auto", "currency-check", "currency-auto"))
     p.add_argument("--region", help="Exploration only: area ID, area name, WL or VL")
     p.add_argument("--point", help="Explore one area/marker ID, including its prerequisite if present")
     p.add_argument("--limit", type=int, help="Exploration point sample size")
     p.add_argument("--locked", action="store_true", help="Require WTS locked throughout the run")
     p.add_argument("--revisit", action="store_true", help="Resurvey misses without repeating submissions")
     p.add_argument("--hazards-only", action="store_true", help="Limit exploration to temporary alluvia with one linked chest")
-    p.add_argument("--step", default="recover-activity-rewards")
+    p.add_argument("--step")
     p.add_argument("--home-evidence", type=Path)
     p.add_argument("--review", type=Path)
     p.add_argument("--observation")
@@ -1336,9 +1390,13 @@ def main(argv=None):
     p.add_argument("--resume-price", action="store_true", help="One reviewed continuation before any sale")
     p.add_argument("--resume-monitoring", action="store_true")
     p.add_argument("--resume-tracked", action="store_true")
+    p.add_argument("--resume-stock", action="store_true",
+                   help="Resume one proven pre-purchase quantity failure from a newly reviewed screen")
     p.add_argument("--finish-monitor-maps", action="store_true")
     p.add_argument("--execute", action="store_true")
     a = p.parse_args(argv)
+    if a.step is None and a.action != "cultural-buy":
+        a.step = "recover-activity-rewards"
     def output(value):
         if a.workflow_output:
             print("MAA_WORKFLOW_RESULT=" + json.dumps(value, ensure_ascii=False), flush=True)
@@ -1400,8 +1458,14 @@ def main(argv=None):
                 raise ValueError("Reconciliation requires explicit navigation recovery execution scope")
             with game_lock(root, "endfield"):
                 day = game_day()
-                report = navigation.persist(root, attempt_file(root, day, a.step), day, PINS["endfield"][2], atomic_json, step=a.step,
-                                            reviewed_after=a.home_evidence)
+                original = attempt_file(root, day, a.step)
+                if a.resume_tracked:
+                    if a.step != navigation.MONITORING:
+                        raise ValueError("Tracked recovery is for monitoring only")
+                    report = navigation.persist_tracked(root, original, day, PINS["endfield"][2], a.home_evidence)
+                else:
+                    report = navigation.persist(root, original, day, PINS["endfield"][2], atomic_json, step=a.step,
+                                                reviewed_after=a.home_evidence)
         elif a.action == "verify":
             report = verify_visual(shared_root(), a.step, a.home_evidence, a.observation, transaction)
         elif a.action in ("describe", "plan"):
@@ -1511,6 +1575,12 @@ def main(argv=None):
                         raise ValueError("Supply the exact reserved order frame and transfer-<node> step")
                     from endfield_cloud_regions import submit_depot
                     report = submit_depot(root,src,a.step.removeprefix("transfer-"),a.home_evidence)
+                elif a.action in ("cultural-buy", "cultural-verify"):
+                    from endfield_cultural import buy_one, settle
+                    if a.action == "cultural-buy":
+                        report = buy_one(root, src, a.home_evidence, expected=a.step)
+                    else:
+                        report = settle(root, src, a.step, a.home_evidence)
                 elif a.action == "regional-recycle":
                     if not a.home_evidence:
                         raise ValueError("Supply a current reviewed CloudWeb frame")
@@ -1555,7 +1625,7 @@ def main(argv=None):
                     elif a.home_evidence is None:
                         raise ValueError("Review a current cloud screenshot and supply --home-evidence")
                     else:
-                        report = run_task(root, src, a.step, a.home_evidence, transaction, resume_tracked=a.resume_tracked, resume_price=a.resume_price, recover_valley=a.recover_valley_scan, finish_form=a.finish_reviewed_sell, resume_monitoring=a.resume_monitoring, finish_monitor_maps=a.finish_monitor_maps)
+                        report = run_task(root, src, a.step, a.home_evidence, transaction, resume_stock=a.resume_stock, resume_tracked=a.resume_tracked, resume_price=a.resume_price, recover_valley=a.recover_valley_scan, finish_form=a.finish_reviewed_sell, resume_monitoring=a.resume_monitoring, finish_monitor_maps=a.finish_monitor_maps)
         output(report)
         if a.action in exploration and report.get("status") in ("blocked","unknown","failed"):
             return 2

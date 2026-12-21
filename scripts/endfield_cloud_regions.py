@@ -14,6 +14,7 @@ REGIONAL_PAGES = {
     "tail-list": "DailyTaskClaimDeliveryJobsMain",
     "recycle-valley": "ResourceRecycleStationValleyIVStart",
     "recycle-wuling": "ResourceRecycleStationWulingStart",
+    "rebuilding": "SceneEnterMenuRegionalDevelopmentWulingExclusionZoneRebuilding",
     "monitor-overview": "SceneEnterMenuRegionalDevelopmentWulingEnvironmentMonitoring",
 }
 
@@ -43,7 +44,14 @@ def match_regional_navigation(actual, reference):
 def groups():
     from endfield_extras import policy
     spec = json.loads((PROJECT / "config.example/endfield-regional.json").read_text("utf8"))
+    spec["wuling"].append("exclusion-zone-rewards")
+    from endfield_daily_scope import enabled
     spec["gifts"] = ["gift-" + key for key in policy()["gifts"]]
+    if enabled("outpost_trading"):
+        for region in ("valleyiv", "wuling"):
+            spec[region].append("outpost-trading")
+    if enabled("all_cultural"):
+        spec["gifts"].extend("gift-regular-" + key for key in policy()["gifts"])
     return spec
 
 
@@ -51,7 +59,13 @@ def plan():
     """Fixed entry points; every mutation is still separately gated."""
     commands = {"ticket-balance":{"native":"regional-tickets","verification":"Maa OCR: identity, balance and cap"}}
     for step in dict.fromkeys(step for steps in groups().values() for step in steps):
-        if step.startswith("transfer-"):
+        if step == "outpost-trading":
+            commands[step] = {"native":"run", "verify":"verify", "requires_review":True,
+                              "requires":"five verified CloudWeb transfers, exact wallets and six site quotas"}
+        elif step.startswith("gift-regular-"):
+            commands[step] = {"native":"cultural-buy", "verify":"cultural-verify", "no_action":"observe",
+                              "requires_review":True}
+        elif step.startswith("transfer-"):
             commands[step] = {"native":"regional-depot-submit","supervised":"order journal: reserve, pack, quote, reserve transfer, verify",
                               "verification":"published order and deposit; never pending tail payment"}
         elif step.startswith(("tail-", "gift-")):
@@ -284,8 +298,8 @@ def reconcile_recycle(root, src, step, result_image):
 
 def checklist_rows(checks, tickets):
     from endfield_extras import policy
-    names = {"valleyiv":"四号谷地","wuling":"武陵","monitoring":"环境监测","gifts":"谷地打折礼物"}
-    labels = {"elastic-sell":"卖出","elastic-buy":"购入","tail":"尾款","transfer":"仓储节点",
+    names = {"valleyiv":"四号谷地","wuling":"武陵","monitoring":"环境监测","gifts":"谷地人文物产"}
+    labels = {"outpost-trading":"据点高单价交易", "exclusion-zone-rewards":"重建禁区维护奖励","elastic-sell":"卖出","elastic-buy":"购入","tail":"尾款","transfer":"仓储节点",
               "recycle":"远程回收","environment-monitoring":"城郊与首墩","ticket-balance":"调度券"}
     good = {"verified","verified_on_previous_route","verified_supervised"}
     depots = {"OriginiumSciencePark": "源石研究园", "OriginLodespring": "矿脉源区",
@@ -297,7 +311,7 @@ def checklist_rows(checks, tickets):
             family, _, key = step.partition("-")
             name = depots.get(key, key) if family == "transfer" else labels.get(step, labels.get(family, step))
             if family == "gift":
-                name = policy()["gifts"][key][0]
+                name = ("原价" if key.startswith("regular-") else "折扣") + policy()["gifts"][key.removeprefix("regular-")][0]
             if status in good:
                 done.append(f"{name} {tickets[region]}" if step == "ticket-balance" and region in tickets else name)
             else:
@@ -493,6 +507,21 @@ def reserved_pack_button(entry, config, review):
             "DeliveryJobsCheckCargoFilledToMax"]}}
 
 
+def quick_quote(review):
+    """For daily quick transfer only. No yellow self-delivery and no second bid."""
+    from endfield_valley_transfer import ready
+    ready(review)
+    quote = review.get("quick_quote", {})
+    if (review.get("order_state") != "quoted_unpublished"
+            or quote.get("order_reference") != review["order_reference"]
+            or quote.get("node") != review["node"]
+            or quote.get("screen_sha256") != review["evidence"]["sha256"]
+            or any(type(quote.get(k)) is not int or quote[k] < 0 for k in ("deposit", "tail"))
+            or not quote["deposit"] or quote.get("paid_cost") != 0 or type(quote["paid_cost"]) is not int):
+        raise ValueError("Check the white quick-transfer quote, deposit, pending tail and no paid cost")
+    return quote
+
+
 def submit_depot(root, src, node, frame):
     """Submit only the reviewed pack or transfer control for one reserved order."""
     import uuid
@@ -525,6 +554,9 @@ def submit_depot(root, src, node, frame):
     if checked_step(root,day(moment),"tail-"+review["region"]) != "verified":
         raise ValueError("Missing verified regional tail review")
     stage = record["status"]
+    from endfield_daily_scope import enabled
+    if stage == "manual_transfer_reserved" and enabled("quick_transfer"):
+        quick_quote(review)
     entry, override = DEPOT_SUBMIT[stage]
     if stage == "manual_pack_reserved":
         override = reserved_pack_button(entry, override, review)

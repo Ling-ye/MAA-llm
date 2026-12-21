@@ -88,6 +88,34 @@ class MuMuDailyTests(unittest.TestCase):
                 self.assertEqual(result["blocked_items"], ["daily-rewards"])
                 self.assertIsNone(result["daily_rewards"])
 
+    def test_autonomous_completion_needs_mail_and_does_not_retry_capacity(self):
+        from unittest.mock import patch
+        from gf2_cycle import AUTONOMOUS
+        self.install_completion_receipts()
+        with patch("gf2_cycle.selected_profile",return_value={"profile":AUTONOMOUS}):
+            self.assertIn("mail", self.completion()["blocked_items"])
+            with patch("gf2_native.verified_scope", return_value={"status":"mail_unavailable_response_not_claimed"}):
+                result = self.completion()
+                self.assertIn("mail", result["blocked_items"])
+                self.assertTrue(next(i for i in result["items"] if i["id"]=="mail")["no_repeat"])
+            with patch("gf2_native.verified_scope", return_value={"status":"mail_reward_received_returned"}):
+                self.assertNotIn("mail", self.completion()["blocked_items"])
+
+    def test_duty_v_requires_matching_stage_and_all_three_post_frames(self):
+        stamp = self.now.isoformat()
+        data = {"facts": {"stage":"每日要务V", "deployed":5, "objective":"全部歼灭"},
+                "guest_proof":{"path":"fixture"}, "screens":{"stage":{"sha256":"stage"}, "primary":{"sha256":"primary"}}}
+        m.specific_review("squad-duty","reserve",data,None)
+        for key, value in (("stage","其他要务"),("deployed",4),("objective","其他")):
+            with self.assertRaises(m.Blocked):
+                m.specific_review("squad-duty","reserve",dict(data,facts=dict(data["facts"],**{key:value})),None)
+        result = dict(data, screens={k:dict(sha256=k,captured_at=(self.now+dt.timedelta(seconds=i)).isoformat())
+                                     for i,k in enumerate(("result","reward","primary"))})
+        m.specific_review("squad-duty","verify",result,{"before":data})
+        result["screens"]["reward"]["captured_at"] = stamp
+        with self.assertRaises(m.Blocked):
+            m.specific_review("squad-duty","verify",result,{"before":data})
+
     def test_completion_full_success_and_current_receipts_only(self):
         self.install_completion_receipts()
         result = self.completion()
@@ -905,10 +933,13 @@ class MuMuDailyTests(unittest.TestCase):
         item = "weekly-free-box"
         fields = dict(location=["商城","品质甄选","臻品礼包","主题精选"], product="周周乐补给箱",
                       price_text="免费", price=0, paid_balance=7, limit="周限购1/1",
-                      control="购买", progress=3, goal=3)
+                      control="购买", progress=1, goal=3)
         d = self.review(item, **fields)
         for bad in (dict(d, actual_weekly_cycle_reviewed=False),
                     dict(d, facts=dict(d["facts"], product="每日补给箱")),
+                    dict(d, facts=dict(d["facts"], progress=4)),
+                    dict(d, facts=dict(d["facts"], progress=True)),
+                    dict(d, facts=dict(d["facts"], limit="周限购0/1")),
                     dict(d, facts=dict(d["facts"], price=1))):
             with self.assertRaises(m.Blocked):
                 self.call(item, "reserve", bad)

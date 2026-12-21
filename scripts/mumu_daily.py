@@ -425,6 +425,22 @@ def gf2_daily_completion(root, now, *, bind=None):
         if required_item and row["status"] not in ("verified", "observed_already_done", "observed_ineligible"):
             blockers.append(item)
         rows.append(row)
+    if priority:
+        from gf2_native import verified_scope
+        mail = {"id":"mail", "period":day, "required":True, "status":"unreviewed"}
+        try:
+            scope = verified_scope(root, "mail", now, bound)
+            if scope:
+                mail.update(scope)
+            if mail["status"] not in ("native_effect_verified", "mail_reward_received_returned"):
+                blockers.append("mail")
+                if mail["status"] == "mail_unavailable_response_not_claimed":
+                    mail.update(no_repeat=True, reason="empty_or_inventory_limit")
+        except (Blocked, OSError, ValueError, TypeError, KeyError, AttributeError) as exc:
+            mail.update(status="blocked_invalid_receipt", no_repeat=True, reason=str(exc))
+            pending.append("mail")
+        required = (*required, "mail")
+        rows.append(mail)
     # List missing work in the safe order used by the supervised daily route.
     blocked = [item for item in required if item in blockers or item in pending]
     blocked += [item for item in pending if item not in required]
@@ -685,6 +701,19 @@ def specific_review(item, stage, data, record):
         if stage == "reserve":
             need(stamp(data["at"]) < HEATDEATH_END,
                  "reviewed event battle deadline passed; no alternative event")
+    if item == "squad-duty" and stage == "reserve":
+        need(data.get("guest_proof") and "stage" in data["screens"]
+             and f.get("stage") in ("每日要务III", "每日要务V") and f.get("deployed") == 5
+             and f.get("objective") == "全部歼灭"
+             and data["screens"]["stage"]["sha256"] != data["screens"]["primary"]["sha256"],
+             "Review the exact daily duty and unchanged five-person deployment")
+    if item == "squad-duty" and before and before.get("stage") == "每日要务V":
+        shots = data["screens"]
+        need(f.get("stage") == before["stage"] and data.get("guest_proof")
+             and {"result", "reward", "primary"} <= shots.keys()
+             and len({shots[k]["sha256"] for k in ("result", "reward", "primary")}) == 3
+             and stamp(shots["result"]["captured_at"]) < stamp(shots["reward"]["captured_at"])
+             < stamp(shots["primary"]["captured_at"]), "Require duty V victory, loot, then completed banner")
     if item == "squad-duty-supply":
         need(f.get("location") == ["班组", "补给", "分配中"] and f.get("product") == "要务补给·一"
              and f.get("source") == "委托触发" and isinstance(f.get("item_reference"), str)
@@ -725,7 +754,8 @@ def specific_review(item, stage, data, record):
              "wrong weekly box, price or balance")
         if stage == "reserve":
             need(f.get("limit") == "周限购1/1" and f.get("control") == "购买" and
-                 f.get("progress") == f.get("goal") and integer(f.get("goal"), 1), "incorrect weekly-box eligibility")
+                 integer(f.get("progress")) and integer(f.get("goal"), 1)
+                 and f["progress"] <= f["goal"], "incorrect weekly-box eligibility")
         else:
             need(f.get("remaining") == 0 and type(f.get("remaining")) is int, "same weekly box not exhausted")
             if before:

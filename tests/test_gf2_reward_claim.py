@@ -25,6 +25,26 @@ class ClaimTests(unittest.TestCase):
                             BOX, lambda roi, expr: [] if expr == anchor[1] else scan(roi, expr)
                         ))
 
+    def test_weekly_uses_recognition_not_coordinates(self):
+        import workflow
+        import argparse
+        step = dict(id="weekly-free-box",adapter="gf2-ledger")
+        args = argparse.Namespace(probe_proof="reviewed.json")
+        self.assertEqual(workflow.step_command("gf2",step,args,"execute")[1], "source-free-claim")
+        args.xy = [10,10]
+        with self.assertRaises(ValueError):
+            workflow.step_command("gf2",step,args,"execute")
+
+    def test_weekly_uses_only_its_own_free_offer(self):
+        import gf2_reward_claim as claim
+        terms = {a[1]:["hit"] for a in (claim.WEEK_TITLE, FREE, claim.WEEK_LIMIT, BUY)}
+        terms[r"^[0-9]+\s*[+＋]?$"] = ["77+"]
+        scan = lambda _, key: terms.get(key, [])
+        self.assertFalse(claim_controls(BOX, scan))
+        self.assertEqual(claim_controls(claim.WEEK_BOX, scan)[-1], BUY)
+        for key in terms:
+            self.assertFalse(claim_controls(claim.WEEK_BOX, lambda _, k: [] if k == key else scan(_,k)))
+
     def test_completed_water_row_cannot_claim_another_rows_button(self):
         controls = {(tuple(a[0]),a[1]) for a in (ORDERS,ACTIVITY)}
         controls |= {((482,236,362,40),WATER), ((397,222,88,51),r"^1\s*/\s*1$"),

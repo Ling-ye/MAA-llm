@@ -148,9 +148,21 @@ def checked_step(root, day, step, *, include_post_fight=True, receipt=None):
             return "partial_activity"
     if step == "currency-highest":
         validate_currency(report.get("result_review"), proof["sha256"], batch=report.get("currency_batch"))
+    if step == "outpost-trading":
+        import endfield_outposts
+        endfield_outposts.verify(root, day, run, report["outpost_approval"], report["result_review"])
+    if step == "exclusion-zone-rewards":
+        from endfield_rebuilding import ENTRY, outcome
+        if report["entry"] != ENTRY or report.get("result_review") != outcome(run):
+            raise ValueError("Maintenance reward evidence changed")
+        if report["result_review"]["outcome"] == "not_unlocked":
+            return "not_unlocked"
     if step in NATIVE_REVIEW:
         from endfield_mxu_basic import check_native_review
         check_native_review(root, step, report.get("result_review", {}), day, fresh=False)
+        if step == "elastic-buy" and (report.get("quota_review_required") or report.get("recovery")):
+            from endfield_stockpile import check_quota_review
+            check_quota_review(report["result_review"])
     if step == "elastic-sell":
         from endfield_extras import cloud_sell_recovery_proofs, verify_cloud_sell
         if cloud_sell_recovery_proofs(run, root) != report.get("recovery_evidence", []):
@@ -209,6 +221,8 @@ def audit(root, day):
         steps.append({"id": extra.name[len(prefix):-len(".attempt.json")]})
     from endfield_cloud_regions import review as review_regions
     regional = review_regions(root, day)
+    required = {s for items in regional["checks"].values() for s in items if s != "ticket-balance"}
+    steps.extend({"id": name} for name in sorted(required - {s["id"] for s in steps}))
     checks = {}
     for row in steps:
         step = row["id"]

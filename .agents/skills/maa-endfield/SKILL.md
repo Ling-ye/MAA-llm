@@ -49,7 +49,7 @@ description: 监督和审计明日方舟终末地 CloudWeb 源码日常与历史
 - scripts/endfield_safe.py --phase daily：先预览，再显式 --transport pc --execute；目标库存保留受审数值，单倍领取，无体力药/双倍许可，不升级或合成来凑活跃。
 - scripts/endfield_regional.py --phase environment-monitoring：独立 attempt，查看实际路线结果，部分路线完成不能算全成功。
 - scripts/endfield_stock.py --phase sell 和 --phase buy：分别预览/执行/验收，使用 AutoSell / AutoStockpile 的两地区弹性物资策略。
-- 物资调度仍只用 AutoSell/AutoStockpile，阈值不变。仓储阶段经当前操作者授权后独立处理：谷地三仓用 endfield_valley_transfer.py 监督账本，武陵沿用 endfield_extras.py；禁止把它充作物资调度。仅谷地精确 -80% 礼物允许独立购物，其他稳定购买、据点交易、UID/数据上传及基质销毁保持禁止。
+- 两区弹性物资沿用 AutoSell 和 AutoStockpile。按[六项日常](../../../docs/ENDFIELD-DAILY-SIX.md)核对额度、防溢出、谷地人文物产、五仓转交、据点交易、环境监测和禁区维护。默认仅精确 -80% 礼物。云端扩展按当前授权启用。禁其他稳定购买、上传 UID 和基质销毁。
 - 动态购买没有独立验证的硬支出上限；检查实际数量和调度券。额度耗尽时记录 no-op，不反复执行购买。
 - 核心奖励、环境监测、卖、买各自有真实证据；100 活跃和 coordinator closed 不能替代它们。
 

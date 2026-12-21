@@ -611,6 +611,11 @@ def gesture(root, guest, action, receipt, xy, *, reviewed, navigation, item, aut
                      "guest identity changed since item reservation")
             from gf2_calendar import FREE_EVENTS, OBSERVE_ONLY, check_event_reward, check_open, RELIC_SUPPLY, relic_open, CN
             need(item not in OBSERVE_ONLY, "No guest action for observation-only rewards")
+            if item == "weekly-free-box":
+                from mumu_daily import period
+                need(action == "source-free-claim" and before["facts"].get("price") == 0
+                     and period(item, stamp(before["at"])) == period(item, utcnow()),
+                     "Use exact live weekly free offer recognition within this week")
             if item == "echo-plan-signin":
                 check_open(item, utcnow())
             if item == RELIC_SUPPLY:
@@ -662,10 +667,10 @@ def gesture(root, guest, action, receipt, xy, *, reviewed, navigation, item, aut
                 facts = before["facts"]
                 need(action == "tap" and list(xy) == [959,957] and not expected.get("navigation_anchor")
                      and before["day"] == game_day(utcnow()) and "stage" in before["screens"]
-                     and facts.get("stage") == "每日要务III" and facts.get("deployed") == 5
+                     and facts.get("stage") in ("每日要务III", "每日要务V") and facts.get("deployed") == 5
                      and facts.get("objective") == "全部歼灭" and facts.get("no_extra_spend") is True
                      and facts.get("current_duty_and_existing_team") is True,
-                     "Review the existing five-person squad on the free duty III deployment")
+                     "Review the existing five-person squad on the free duty III or V deployment")
                 deployment = proof(root, before["guest_proof"]["path"], "gf2", guest.cfg, stamp(before["at"]))
                 need(deployment["identity"] == expected["identity"] and "navigation_anchor" not in deployment
                      and deployment["frame"]["sha256"] == before["screens"]["primary"]["sha256"]

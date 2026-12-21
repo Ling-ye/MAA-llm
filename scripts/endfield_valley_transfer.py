@@ -361,6 +361,10 @@ def record(root,node,action,review=None,base=None,game_exe=None,reason=None,mome
                             "stock_quantity","production_review","supporting_evidence")),
                             "replenishment proof changed after the quote")
                 if transport == "cloud":
+                    from endfield_daily_scope import enabled
+                    if frame["order_state"] == "quoted_unpublished" and enabled("quick_transfer"):
+                        from endfield_cloud_regions import quick_quote
+                        quick_quote(frame)
                     if action == "reserve-fill" or (action == "reserve" and frame["order_state"] == "ready_to_pack"):
                         from endfield_cargo_review import check_reservation
                         check_reservation(root,frame)

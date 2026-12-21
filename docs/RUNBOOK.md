@@ -104,7 +104,7 @@ bootstrap 只为已经运行的程序建立隔离 runtime；connected/resource_l
 
 daily 包含好友访问、限定快速收菜、ProtocolSpace 目标库存和奖励。目标库存使用受审预设，见 policies/endfield-target-inventory-request.json 的 options.SupplyPlanLimits；该数值并非适合所有账号的建议，启用前应核对自己的库存与需求，修改策略时重新审阅完整性基线。单倍领取、无体力药/双倍许可；不为凑活跃升级武器/干员或合成。受审策略不继承用户 GUI 的任意其他任务。
 
-环境监测与物资调度各自验收。AutoSell/AutoStockpile 只使用原先两地区弹性物资策略；禁上传数据/UID、非礼物稳定购买和据点交易。新增 DeliveryJobs 装箱转交另用 endfield_extras.py，不能满足“物资调度”。动态购买没有独立硬预算保证，执行前后必须检查数量和调度券。
+云端按[六项日常](ENDFIELD-DAILY-SIX.md)逐项验收。默认不启用扩展购买和据点交易。两区 AutoSell 和 AutoStockpile 保持原阈值，逐区核对额度。五仓转交独立验收，发布后保留待收尾款。禁止非礼物稳定购买和上传 UID。
 
 验证核心 100 活跃奖励可调用：
 

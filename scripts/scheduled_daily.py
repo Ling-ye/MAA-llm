@@ -41,11 +41,13 @@ MANUAL_CHECKLIST = {
             "战前补给按 docs/MUMU-EVIDENCE.md 绑定 slot 和 confirm_xy，点击前拒绝按 recover-prewar 复核，提交不明不重试。邮件到账但未清空按 reconcile-mail 复核。",
             "确认循环结束并核对奖励后复读体力。够一场时用已授权的最高可自律突破关消耗余量，不补体，不重放已提交的批次。",
             "收尾记录每日目标完成数和总数。体力非零时记录下一场最低消耗和报价证据。活跃领满不能代替逐项核对。",
-            "核对班组要务、要务订单和单条补给。调度室产出下箭头会直接收取。检查免费箱、浇水单项、宿舍逸趣。按计划 supervised_review 逐页核对签到、当期任务、首通、专用券、活动兑换及日周月限购。旧活动 KF-1-5 已归档。",
+            "班组每日要务 III 或 V 原队 5/5 仅免费开战一次，依次保存通关、掉落和已完成页，返回每日订单领对应单项，再核对班组补给。",
+            "已授权一键领邮件时，从首页智能导航光屏点信封，核实邮件页后执行 native-mail。无可领或库存满保留提示，禁止再次点领取。周周乐仅核对当周免费及限购，核对售罄、奖励和余额。",
+            "调度室产出下箭头会直接收取。检查免费箱、浇水单项、宿舍逸趣。按计划 supervised_review 逐页核对签到、当期任务、首通、专用券、活动兑换及日周月限购。旧活动 KF-1-5 已归档。",
             "开循环前预留活动及订单缺额。先核对短效缓存密钥期限、体力空间和可用关卡。仅经授权使用临期密钥，不动永久密钥、晶条或付费资源。",),
     "endfield": ("登录后用 workflow.py step --game endfield --step regional-tickets --mode execute --home-evidence <当前帧> 核对四号谷地与武陵余额、上限和溢出。",
                  "先按地区留存尾款凭证。五仓在空箱页用 inspect-cargo 复核长按详情与释放后的空箱状态，再逐单走原监督账本，按预约、报价和白色快速转交分别验收，不重装已有报价。",
-                 "分别核对两区弹性卖出 AutoSell 和弹性买入 AutoStockpile 的价格、数量、余额差。谷地礼物按本机已授权的折扣规则逐种核库存、余额与到账，记录未购数量。独立 -80% 入口仍只允许精确 -80%。",
+                 "分别核对两区弹性卖出 AutoSell 和弹性买入 AutoStockpile 的价格、数量、余额差。两区分别记录恢复量和剩余额度，预计溢出要列明。谷地人文物产按本机授权范围逐项核库存、余额与到账，记录未购数量。默认独立入口仅精确 -80%。",
                  "两区回收和两处环境监测单独验收。监测每处核三张卡。单项终止后继续检查独立项目，最后执行 regional-audit。"),
     "azur": ("开场调用 azur_workflow.py daily --stage weapon-dungeon。蓝原无窗口且预检通过时加 --start，锁屏或断开时仍须核验原会话和实时画面。严格 >200，只打当天武备获取目标，确认选中第五级后自动战斗，手动三倍仅领一次。单列奇波因子突变。",
              "每天执行 home-shop，从栗栗花小铺首行扫到末页，按现有家园币买尽所有可购种子；逐项报告包数、到账粒数、总价及未购原因。",
@@ -458,11 +460,19 @@ def route_plan(game, hits, policy, day=None, now=None):
         else:
             result["manual_checklist"].insert(0, "没有开放的已配置复刻关，跳过战斗，不换关。")
     if game == "endfield":
+        from endfield_daily_scope import enabled
+        for option, instruction in (
+                ("all_cultural", "谷地人文物产先折扣后原价。逐单核对报价、奖励、余额，原价和折扣分账。"),
+                ("quick_transfer", "按 docs/ENDFIELD-DAILY-SIX.md 核对五仓 quick_quote。库存、材料或报价不明则跳过该仓，已发布只等尾款。"),
+                ("outpost_trading", "先保留五仓材料。五仓全部发布后核两区余额和六据点额度，再用 outpost-trading 按高单价优先交易。")):
+            if enabled(option):
+                result["manual_checklist"].append(instruction)
         result["entry_review"] = ("只复用核实的 CloudWeb 窗口，查看 launch-status.json。排队仍有证据就等，"
                                   "进服另计时。认证失效或会话结束保留现场。用两区券页确认菜单响应。")
         result["manual_checklist"].extend([
             "核对五级金币之祝每次 80 理智，单倍自然理智。结算后页面变化先看原回执，已出击只用 currency-check 补验。",
             "信用先领后购。按原货位防重，同架同类分卡验收。重排须有唯一证据，不能只凭新格子购买。",
+            "重建禁区用 exclusion-zone-rewards 检查维护奖励。区分实际到账、暂无奖励和未解锁，禁止提交建设物资。",
             "货仓逐仓审阅。数字和材料详情一致才预约，使用单材料数量调节，不点自动混装。只转交白色按钮，分开记录定金和尾款。",
             "帝江号各舱和快收分别核验。进舱前先确认已退出其它菜单。满仓、生产中与未开启分列，禁止擅自赠送或销毁。",
             "核对行动手册 100 活跃与五档领取。最后运行 daily-audit 和 regional-audit，未通过的单独报告。",

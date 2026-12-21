@@ -85,6 +85,12 @@ class GF2NativeRecognition(unittest.TestCase):
             with self.assertRaises(Blocked):
                 gf.mail_resolution(root,path,original,read_toast=lambda _:{"state":"ready"})
             self.assertFalse(gf.mail_resolution(root,path,original))
+            unchanged = gf.reviewed_mail_result(root, path, original, lambda _: {"state":"ready"})
+            self.assertEqual(unchanged["status"], "effect_unverified")
+            reviewed = gf.reviewed_mail_result(root, path, original, lambda _: {"state":"unavailable_or_capacity"})
+            self.assertFalse(reviewed["reward_verified"])
+            self.assertTrue(reviewed["do_not_retry"])
+            self.assertFalse(reviewed["mailbox_empty_verified"])
             self.assertTrue(gf.mail_resolution(root,path,original,
                                                 read_toast=lambda _:{"state":"unavailable_or_capacity"}))
             self.assertTrue(gf.mail_resolution(root,path,original))

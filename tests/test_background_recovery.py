@@ -246,6 +246,17 @@ class BackgroundRecoveryTests(TestCase):
             self.assertEqual(nav.tracked_patch()[route+"Execute"]["next"], ["GoTo"+route+"Mission"])
         event("EnvironmentMonitoringLoop","Node.PipelineNode.Failed","action_failed",0)
         nav.check_tracked(scope, 44, 1)
+        import copy
+        other = copy.deepcopy(scope)
+        for *_, event_data in other:
+            for src, dst in zip(nav.ROTATING_TELEPORTS, nav.JADE_PILLAR):
+                event_data["name"] = event_data["name"].replace(src, dst)
+        self.assertEqual(nav.check_tracked(other,44,1), nav.JADE_PILLAR)
+        for name in nav.JADE_PILLAR:
+            self.assertFalse(nav.tracked_patch(nav.JADE_PILLAR)["Accept"+name]["enabled"])
+            self.assertIn("DotMonitor"+name, nav.monitoring_patch())
+        with self.assertRaises(ValueError):
+            nav.check_tracked(other + [["",44,"Node.Action.Starting",{"name":"CleansingJadeTakePhoto"}]],44,1)
         with self.assertRaises(ValueError):
             nav.check_tracked(scope[:-1], 44, 1)
         with self.assertRaises(ValueError):

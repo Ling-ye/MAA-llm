@@ -700,6 +700,20 @@ def run_native(root, phase, guest, src):
         return record
 
 
+def reviewed_mail_result(root, path, report, inspect_mail):
+    from supervised_evidence import Blocked
+    try:
+        original = json.loads(path.read_text("utf8"))
+        state = mail_resolution(root, path, original, read_toast=inspect_mail)
+    except (Blocked, ValueError, KeyError, OSError, RuntimeError, TypeError) as error:
+        return {**report, "reconciliation_error": str(error)}
+    if state not in ("mail_reward_received_returned", "mail_unavailable_response_not_claimed"):
+        return report
+    return dict(status=state, phase="mail", original_status=original["status"], do_not_retry=True,
+                game_action_performed=True, reward_verified=state=="mail_reward_received_returned",
+                mailbox_empty_verified=False, daily_gate_updated=False)
+
+
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument("action",choices=("plan","inspect","run","reconcile-mail"))
@@ -753,6 +767,16 @@ def main():
             # Delay framework import until the exact pinned library identity has been checked.
             validate_binding(src)
             report=run_native(root,args.phase,Guest(root,"gf2",config("gf2")),src)
+            if args.phase == "mail" and report.get("status") == "effect_unverified":
+                # Re-read original images only. Never issue a second claim to test for emptiness.
+                from runner import game_lock
+                from mumu_guest import stop
+                with game_lock(root, "gf2"):
+                    stop(root)
+                    path = journal_root(root) / report["game_day"] / "mail.json"
+                    def inspect_mail(frame):
+                        return native_session(root, src, frame=frame)[-1]("mail")
+                    report = reviewed_mail_result(root, path, report, inspect_mail)
             if report.get("status")=="effect_unverified":
                 code=3
     except (Blocked,OSError,ValueError,TypeError,KeyError,RuntimeError,AttributeError,ImportError,subprocess.SubprocessError) as exc:

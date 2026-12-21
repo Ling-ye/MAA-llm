@@ -62,7 +62,7 @@ WRITE_ANCHORS = {"cycle":(CYCLE_SETTING,START),
 
 
 def profile(name):
-    supplements = ["免费补给", "班组补给领取", "邮件", "调度收益领取", "五队调度和周档", "喝茶、烹调、浇水",
+    supplements = ["免费补给", "班组每日要务与单项订单", "班组补给领取", "邮件", "调度收益领取", "五队调度和周档", "喝茶、烹调、浇水",
                    "宿舍逸趣事件", "活动物资", "限时签到与任务", "临期体力检查", "日周月限购检查", "独立验收活跃和奖励"]
     if name == LEGACY:
         return {"profile": name, "name": "非自主循环自动化", "core": "现有逐项日常", "supplements": supplements}

@@ -49,6 +49,15 @@ def load_workflows(path, game_filter=None):
                 if step.get("id") == "launch":
                     steps.insert(index + 1, {"id": "regional-tickets", "adapter": "cloud"})
                     break
+        if game == "endfield":
+            from endfield_cloud_regions import groups
+            regional = groups()
+            required = ["exclusion-zone-rewards", *regional["gifts"]]
+            if "outpost-trading" in regional["wuling"]:
+                required.append("outpost-trading")
+            seen = {s.get("id") for s in steps}
+            insert = next((i for i, s in enumerate(steps) if s.get("id") in {"daily-audit", "close"}), len(steps))
+            steps[insert:insert] = [{"id": s, "adapter": "cloud"} for s in required if s not in seen]
         ids = set()
         for step in steps:
             if (not set(step) <= {"id","adapter","phase","region","unit","cycle"}
@@ -105,7 +114,10 @@ def step_command(game, step, args, mode):
             return ["endfield_cloud.py","describe","--step",sid]
         if mode == "observe" and cloud_extra(sid):
             return ["endfield_cloud.py","observe","--step",sid,"--review",get("review")]
-        extra = ["--review", get("review")] if (mode in {"verify","execute"} and cloud_extra(sid)) or (mode == "verify" and sid in NATIVE_REVIEW | {"elastic-sell","claim-daily-rewards"}) else []
+        if sid.startswith("gift-regular-") and mode in ("execute", "verify"):
+            action = "cultural-buy" if execute else "cultural-verify"
+            return ["endfield_cloud.py", action, "--step", sid, "--execute", "--home-evidence", get("home_evidence")]
+        extra = ["--review", get("review")] if (mode in {"verify","execute"} and (cloud_extra(sid) or sid == "outpost-trading")) or (mode == "verify" and sid in NATIVE_REVIEW | {"elastic-sell","claim-daily-rewards"}) else []
         if mode == "verify" and runnable(sid):
             return ["endfield_cloud.py","verify","--step",sid,"--home-evidence",get("home_evidence"),
                     "--observation",get("observation")] + extra
@@ -153,7 +165,9 @@ def step_command(game, step, args, mode):
             xy = getattr(args,"xy",None)
             if sid == "relic-daily-supply" and xy is not None:
                 raise ValueError("Suomi supply accepts native recognition only")
-            if sid in {"daily-free-box", "commission-rest-rewards", "relic-daily-supply"} and xy is None:
+            if sid == "weekly-free-box" and xy is not None:
+                raise ValueError("Weekly free box accepts exact native recognition only")
+            if sid in {"daily-free-box", "weekly-free-box", "commission-rest-rewards", "relic-daily-supply"} and xy is None:
                 return ["mumu_guest.py","source-free-claim","--game","gf2","--item",sid,
                         "--probe-proof",get("probe_proof"),"--reviewed-frame"]
             if sid == "daily-rewards" and xy is None:
