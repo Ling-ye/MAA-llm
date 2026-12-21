@@ -186,7 +186,7 @@ def request(step, index, review=None):
             override["ClaimDeliveryJobsInMyTransferredTab"] = {"next": ["[JumpBack]ClaimDeliveryJobsClaimButton",
                                                                         "ClaimDeliveryJobsFinished"]}
             override["ClaimDeliveryJobsClaimButton"] = {"next": ["SceneNoticeRewardsConfirm"], "max_hit": 1}
-    if step in ("elastic-sell","elastic-buy","environment-monitoring",rebuilding.STEP) or step.startswith(("gift-","tail-")):
+    if step in ("elastic-sell","elastic-buy","environment-monitoring",rebuilding.STEP,outposts.STEP) or step.startswith(("gift-","tail-")):
         from endfield_cloud_regions import region_switch_patch
         override.update(region_switch_patch())
     return entry, override
@@ -336,6 +336,12 @@ def active_attempt_file(root, day, step):
     original = attempt_file(root, day, step)
     if step == "credit-review":
         return current_credit_review(root, day)
+    if step == outposts.STEP and navigation.retry_file(original).exists():
+        child = navigation.retry_file(original)
+        row = definition(child)
+        if row.get("recovery") != outposts.continuation(root,day,row["outpost_approval"]["review"]):
+            raise ValueError("Unlinked outpost continuation")
+        return child
     if step == "elastic-buy" and navigation.retry_file(original).exists():
         child = navigation.retry_file(original)
         if definition(child).get("recovery") != stockpile.recovery_proof(root, day):
@@ -483,6 +489,12 @@ def prior_attempts(root, day, step):
     own = active_attempt_file(root, day, step)
     resolved = {attempt_file(root, day, x) for x in navigation.STEPS
                 if navigation_reconciled(root, day, x) and (x != step or x in navigation.RETRYABLE)}
+    if step != outposts.STEP:
+        parent_trade = attempt_file(root,day,outposts.STEP)
+        if navigation.retry_file(parent_trade).exists():
+            from endfield_cloud_audit import checked_step
+            if checked_step(root, day, outposts.STEP) == "verified":
+                resolved.add(parent_trade)
     if step in ("currency-highest", "claim-daily-rewards", "claim-daily-rewards-post-fight"):
         from endfield_cloud_audit import checked_step
         for phase in ("elastic-sell", navigation.MONITORING):
@@ -1215,6 +1227,16 @@ def run_task(root, src, step, review, transaction=None, *, recover_valley=False,
         if transaction.get("screen") != "shelf" or not transaction.get("card_roi"):
             raise ValueError("The final safe retry needs a reviewed card and native shelf click")
         recovery = {"known_no_purchase": digest(reconciled_credit_label(root, today))}
+    if step == outposts.STEP and "completed_first" in transaction:
+        original = attempt_file(root,today,step)
+        if (prior != [original] or navigation.retry_file(original).exists()
+                or any((resume_stock,resume_credit,resume_monitoring,resume_tracked,resume_price,
+                        currency_batch,finish_form,recover_valley,finish_monitor_maps))):
+            raise ValueError("Require exactly the original interrupted trade")
+        recovery = outposts.continuation(root,today,transaction)
+        overrides.update(outposts.overrides(remaining=True))
+        receipt = navigation.retry_file(original)
+        blockers = []
     if resume_stock:
         original = attempt_file(root, today, "elastic-buy")
         if (step != "elastic-buy" or prior != [original] or navigation.retry_file(original).exists()
@@ -1311,6 +1333,8 @@ def run_task(root, src, step, review, transaction=None, *, recover_valley=False,
         if step == outposts.STEP:
             if approval != outposts.authorize(root, today, transaction):
                 raise ValueError("Depot or trade scope changed")
+            if recovery and recovery != outposts.continuation(root,today,transaction):
+                raise ValueError("First sale evidence changed")
             report["outpost_approval"] = approval
         if step == "elastic-buy":
             report["quota_review_required"] = True

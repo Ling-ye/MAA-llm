@@ -88,6 +88,32 @@ class DailyTests(unittest.TestCase):
         self.assertEqual(policy["OutpostTradingScanOperatorList"]["next"], [])
         self.assertEqual(sum("RegisterLocation" in k for k in policy), 6)
 
+    def test_completed_outpost_is_excluded_from_every_recovery_path(self):
+        import endfield_outposts as o
+        graph = o.overrides(remaining=True)
+        first = o.SITES["wuling"][0]
+        self.assertFalse(graph[o.PREFIX+first]["enabled"])
+        self.assertFalse(graph[o.PREFIX+"RegisterLocation"+first]["custom_action_param"]["active"])
+        path = graph[o.PREFIX+"WulingPrepareOperatorCache"]["next"]
+        self.assertNotIn("[JumpBack]"+o.PREFIX+first,path)
+        self.assertEqual(path[:2],["[JumpBack]"+o.PREFIX+s for s in o.SITES["wuling"][1:]])
+        proof = dict(unit_price=54,quantity=30,base_payout=1620,quota=1630,highest_available_price_reviewed=True)
+        o.check_sale(proof)
+        for bad in (dict(quota=1674),dict(base_payout=1619),dict(highest_available_price_reviewed=False)):
+            with self.assertRaises(ValueError):
+                o.check_sale(dict(proof,**bad))
+
+    def test_stock_limited_sale_requires_another_product(self):
+        import endfield_outposts as o
+        first = dict(unit_price=70,stock=20,quantity=20,quota=3000,base_payout=1400,
+                     highest_available_price_reviewed=True)
+        second = dict(first,stock=500,quantity=23,quota=1650,base_payout=1610)
+        o.verify_trades([first,second],2)
+        for rows,n in (([first],1),([first],2),([dict(first,stock=21),second],2),
+                       ([first,dict(second,quota=1500)],2)):
+            with self.assertRaises(ValueError):
+                o.verify_trades(rows,n)
+
     def test_quick_transfer_needs_matched_bid(self):
         from endfield_cloud_regions import quick_quote
         from supervised_evidence import Blocked
