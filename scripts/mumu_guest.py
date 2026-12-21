@@ -71,7 +71,7 @@ def check_rest_order(original, live, xy, *, duty=False):
     import io
     from PIL import Image
     with Image.open(io.BytesIO(original)) as a, Image.open(io.BytesIO(live)) as b:
-        offset = 248 if duty else 0
+        offset = (-52 if list(xy) == [1710,416] else 248) if duty else 0
         need(a.size == b.size == (1920, 1080) and list(xy) == [1710, 468+offset],
              "Unexpected daily order layout")
         for box in ((595,408+offset,1060,525+offset), (1600,434+offset,1822,498+offset),
@@ -640,7 +640,7 @@ def gesture(root, guest, action, receipt, xy, *, reviewed, navigation, item, aut
                 need(action == "tap" and not expected.get("navigation_anchor") and not duty_order.get("navigation_anchor")
                      and duty_order["identity"] == expected["identity"] and before["day"] == game_day(utcnow())
                      and stamp(expected["captured_at"]) >= stamp(duty_order["captured_at"])
-                     and before["facts"]["confirm_xy"] == list(xy) == [1710,716],
+                     and before["facts"]["confirm_xy"] == list(xy) and list(xy) in ([1710,716], [1710,416]),
                      "Review the same completed squad duty order")
             if item in ("echo-plan-signin", "rest-room-order"):
                 from mumu_daily import game_day

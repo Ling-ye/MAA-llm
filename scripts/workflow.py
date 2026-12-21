@@ -19,6 +19,7 @@ GF_NATIVE = {f"native-{phase}":{"id":f"native-{phase}","adapter":"gf2-native","p
 GF_PROFILE_STEPS = {step["id"]:step for step in (
     {"id":"targeted-study","adapter":"gf2-ledger"},
     {"id":"rest-room-order","adapter":"gf2-ledger"},
+    {"id":"squad-duty-order","adapter":"gf2-ledger"},
     {"id":"echo-plan-signin","adapter":"gf2-ledger"},
     {"id":"relic-daily-supply","adapter":"gf2-ledger"},
     {"id":"autonomous-cycle","adapter":"gf2-cycle","phase":"cycle"},
@@ -71,6 +72,8 @@ def load_workflows(path, game_filter=None):
 def step_command(game, step, args, mode):
     adapter, sid = step["adapter"], step["id"]
     execute = mode == "execute"
+    if mode in ("reserve-fill","submit-reserved") and (game != "endfield" or not sid.startswith("transfer-")):
+        raise ValueError("Only for one reviewed CloudWeb depot")
     def get(name):
         value = getattr(args, name, None)
         if value is None:
@@ -96,7 +99,13 @@ def step_command(game, step, args, mode):
             cmd = ["endfield_valley_transfer.py","--transport","cloud","--node",node]
             if mode == "preview":
                 return cmd + ["--status"]
-            if mode not in {"reserve","record-quote","reserve-transfer","verify","observe","observe-blocked"}:
+            if mode == "submit-reserved":
+                from endfield_daily_scope import enabled
+                if not enabled("quick_transfer"):
+                    raise ValueError("Use the authorized CloudWeb reservation and enable quick_transfer")
+                return ["endfield_cloud.py", "regional-depot-submit", "--step", sid, "--execute",
+                        "--home-evidence", get("home_evidence")]
+            if mode not in {"reserve-fill","reserve","record-quote","reserve-transfer","verify","observe","observe-blocked"}:
                 raise ValueError("Cloud depot transfer is supervised; use the order-specific journal")
             return cmd + ["--"+mode,"--review",get("review")]
         if sid == "daily-audit" and mode in {"preview","verify"}:
@@ -114,7 +123,11 @@ def step_command(game, step, args, mode):
             return ["endfield_cloud.py","describe","--step",sid]
         if mode == "observe" and cloud_extra(sid):
             return ["endfield_cloud.py","observe","--step",sid,"--review",get("review")]
-        if sid.startswith("gift-regular-") and mode in ("execute", "verify"):
+        if sid.startswith("gift-") and mode in ("execute", "verify") and (
+                sid.startswith("gift-regular-") or not getattr(args,"review",None)):
+            from endfield_daily_scope import enabled
+            if not enabled("all_cultural"):
+                raise ValueError("Supply the original --review or enable the authorized all_cultural profile for live quote review")
             action = "cultural-buy" if execute else "cultural-verify"
             return ["endfield_cloud.py", action, "--step", sid, "--execute", "--home-evidence", get("home_evidence")]
         extra = ["--review", get("review")] if (mode in {"verify","execute"} and (cloud_extra(sid) or sid == "outpost-trading")) or (mode == "verify" and sid in NATIVE_REVIEW | {"elastic-sell","claim-daily-rewards"}) else []
@@ -407,7 +420,7 @@ def build_parser():
     p.add_argument("--gf2-profile",choices=("non-autonomous","autonomous"),
                    help="Override the configured GF2 profile for this plan")
     p.add_argument("--reviewed-settings",action="store_true", help="Current GF2 autonomous queue and spending checked")
-    p.add_argument("--mode",choices=("preview","execute","reserve","verify","observe","record-quote","reserve-transfer","observe-blocked"),default="preview")
+    p.add_argument("--mode",choices=("preview","execute","reserve","verify","observe","reserve-fill","submit-reserved","record-quote","reserve-transfer","observe-blocked"),default="preview")
     for key in ("observation","app","launcher","game-exe","home-evidence","review","receipt","outcome","probe-proof","partial-close-reason"):
         p.add_argument("--"+key)
     for key in ("hwnd","game-pid","maa-pid"):
@@ -480,8 +493,18 @@ def main(argv=None):
                         {**entry, "command":step_command("gf2",entry,a,"preview")} for entry in priority],
                         *remainder]
                     result["cycle_core_requires_verified_settings"] = True
+                    for anchor, entry in (("squad-duty", GF_PROFILE_STEPS["squad-duty-order"]),
+                                          ("daily-rewards", GF_NATIVE["native-mail"])):
+                        if any(s["id"] == entry["id"] for s in steps):
+                            continue
+                        idx = next((i for i,s in enumerate(steps) if s["id"] == anchor), None)
+                        if idx is None:
+                            raise ValueError("Incomplete autonomous checklist, missing "+anchor)
+                        steps.insert(idx + int(anchor == "squad-duty"),
+                                     {**entry, "command":step_command("gf2",entry,a,"preview")})
                 result["native_alternatives"] = [{**s,"command":step_command("gf2",s,a,"preview")}
-                                                  for s in GF_NATIVE.values()]
+                                                  for s in GF_NATIVE.values()
+                                                  if all(item["id"] != s["id"] for item in result["steps"])]
             code = 0
         else:
             data = load_workflows(a.config or config_path("daily-workflows.json"), a.game)
@@ -500,12 +523,13 @@ def main(argv=None):
                     raise ValueError("STOP is present; no new actions")
                 from contextlib import nullcontext
                 from runner import exclusive_lock
-                live = a.mode == "execute"
+                # Cultural verification uses the CloudWeb native OCR runtime even in verify mode.
+                live = a.mode == "execute" or (a.game == "endfield" and "--execute" in cmd)
                 if live and not os.environ.get("MAA_RUNTIME_ROOT"):
                     raise ValueError("Use the existing MAA_RUNTIME_ROOT explicitly")
                 with (exclusive_lock(runtime_root()/"state"/"gf2-workflow.lock") if live and a.game != "endfield" else nullcontext()):
                     python = sys.executable
-                    if a.game == "endfield" and (live or a.mode in {"reserve","reserve-transfer"}):
+                    if a.game == "endfield" and (live or a.mode in {"reserve-fill","reserve","reserve-transfer"}):
                         from maa_source import checkout
                         python = str(checkout("endfield") / ".venv-runtime/Scripts/python.exe")
                     if (cmd[0] == "mumu_guest.py" and cmd[1] in {"source-daily-reward","source-free-claim"}) or cmd[0] in {"gf2_native.py","gf2_cycle.py"}:

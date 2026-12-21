@@ -364,7 +364,7 @@ def record(root,node,action,review=None,base=None,game_exe=None,reason=None,mome
                     from endfield_daily_scope import enabled
                     if frame["order_state"] == "quoted_unpublished" and enabled("quick_transfer"):
                         from endfield_cloud_regions import quick_quote
-                        quick_quote(frame)
+                        quick_quote(frame, r["latest"] if action == "reserve-transfer" else None)
                     if action == "reserve-fill" or (action == "reserve" and frame["order_state"] == "ready_to_pack"):
                         from endfield_cargo_review import check_reservation
                         check_reservation(root,frame)
@@ -399,6 +399,11 @@ def record(root,node,action,review=None,base=None,game_exe=None,reason=None,mome
             elif action=="record-quote":
                 e.need(r["status"]=="manual_pack_reserved" and frame.get("order_state")=="quoted_unpublished","quote step out of order; do not pack an existing quote")
                 ready(frame);same_order(r["latest"],frame,True)
+                if transport == "cloud":
+                    from endfield_daily_scope import enabled
+                    if enabled("quick_transfer"):
+                        from endfield_cloud_regions import quick_quote
+                        quick_quote(frame)
                 prior = r["latest"]
                 if prior["stock_quantity"] - prior["quantity"] != frame["stock_quantity"]:
                     capped = (transport == "cloud" and confirmed_capped_quote(root,target,prior,frame))
@@ -419,6 +424,9 @@ def record(root,node,action,review=None,base=None,game_exe=None,reason=None,mome
                 if action=="verify":
                     e.need(r["status"]=="manual_transfer_reserved","transfer was not reserved")
                     same_order(r["latest"],frame)
+                    quote = r["latest"].get("quick_quote")
+                    if quote and frame.get("deposit_observed") is True:
+                        e.need(frame.get("deposit_amount") == quote["deposit"], "Posted deposit differs from the reviewed quote")
                 r["status"]="manual_transferred_pending" if action=="verify" else "already_transferred_observed"
             elif action=="observe-blocked":
                 e.need(frame.get("order_state") in ("low_stock","partially_packed","unknown"),"explicit blocked order state required")

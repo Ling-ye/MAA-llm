@@ -31,6 +31,47 @@ class WorkflowTest(unittest.TestCase):
         self.assertEqual(w.step_command("endfield", step, args, "execute"),
                          ["endfield_cloud.py", "regional-tickets", "--execute", "--home-evidence", "current.png"])
 
+    def test_quick_transfer_only_submits_reserved_frame(self):
+        args = argparse.Namespace(home_evidence="reserved.png",review="offer.json")
+        step = dict(adapter="cloud",id="transfer-TestArea")
+        with patch("endfield_daily_scope.enabled",return_value=False),self.assertRaises(ValueError):
+            w.step_command("endfield",step,args,"submit-reserved")
+        with patch("endfield_daily_scope.enabled",return_value=True):
+            cmd = w.step_command("endfield",step,args,"submit-reserved")
+            self.assertEqual(cmd,["endfield_cloud.py","regional-depot-submit","--step","transfer-TestArea",
+                                  "--execute","--home-evidence","reserved.png"])
+            self.assertIn("--reserve-fill",w.step_command("endfield",step,args,"reserve-fill"))
+            for mode in ("execute","submit-reserved"):
+                with self.assertRaises(ValueError):
+                    w.step_command("endfield",step,argparse.Namespace(),mode)
+            with self.assertRaises(ValueError):
+                w.step_command("endfield",dict(step,id="elastic-buy"),args,"submit-reserved")
+
+    def test_cultural_verify_uses_cloud_runtime(self):
+        import contextlib, io
+        sid = "gift-regular-breeze_of_kjersch"
+        with (tempfile.TemporaryDirectory() as directory, patch.dict(os.environ,{"MAA_RUNTIME_ROOT":directory}),
+              patch("endfield_daily_scope.enabled",return_value=True), patch("maa_source.checkout",return_value=Path(directory)),
+              patch.object(w,"invoke",return_value=(0,{})) as invoke, contextlib.redirect_stdout(io.StringIO())):
+            self.assertEqual(w.main(["step","--game","endfield","--step",sid,"--mode","verify","--config",str(self.path),
+                                     "--home-evidence","balance.png"]),0)
+            argv=invoke.call_args[0][0]
+            self.assertEqual(argv[0],str(Path(directory)/".venv-runtime/Scripts/python.exe"))
+            self.assertIn("cultural-verify",argv)
+            self.assertIn(sid,argv)
+
+    def test_autonomous_plan_has_mail_and_squad_order_once(self):
+        import contextlib, io
+        out=io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.assertEqual(w.main(["plan","--game","gf2","--config",str(self.path),"--gf2-profile","autonomous"]),0)
+        result=json.loads(out.getvalue())
+        ids=[s["id"] for s in result["steps"]]
+        self.assertEqual(ids[ids.index("squad-duty")+1],"squad-duty-order")
+        self.assertLess(ids.index("native-mail"),ids.index("daily-rewards"))
+        self.assertEqual(ids.count("native-mail"),1)
+        self.assertNotIn("native-mail",[s["id"] for s in result["native_alternatives"]])
+
     def test_every_configured_step_has_a_fixed_preview(self):
         cfg = w.load_workflows(self.path)
         for game, metadata in cfg["games"].items():

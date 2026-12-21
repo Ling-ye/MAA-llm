@@ -569,6 +569,43 @@ def reviewed_production(root, obs):
             "reward":shots[1], "empty":shots[2], "stock_before":receipt["before"]["stock"]}
 
 
+def duty_order_session(root, duty, obs):
+    """After a reboot require the same completed stage on the same guest before claiming an order."""
+    old = duty["after"]
+    if old.get("guest_identity") == obs["guest_identity"]:
+        return True
+    from mumu_guest import proof
+    from PIL import Image, ImageStat
+    facts = obs["facts"]
+    renewed = obs["screens"].get("completed_duty")
+    if (not renewed or facts.get("same_squad_and_account_reviewed") is not True
+            or old["day"] != obs["day"] or old["binding"] != obs["binding"]
+            or old["facts"].get("duty_completed_banner") is not True
+            or old["facts"].get("stage") != "每日要务V"):
+        return False
+    at = stamp(renewed["captured_at"])
+    if not stamp(old["at"]) < at < stamp(obs["screens"]["primary"]["captured_at"]):
+        return False
+    latest = proof(root, facts["completed_duty_probe"], "gf2", obs["binding"], at)
+    if (latest.get("navigation_anchor") or latest["identity"] != obs["guest_identity"]
+            or stamp(latest["captured_at"]) != at or latest["frame"]["sha256"] != renewed["sha256"]
+            or latest["frame"]["path"] != renewed["path"]):
+        return False
+    if any(old["guest_identity"].get(k) != v for k,v in latest["identity"].items() if k not in ("pid","boot")):
+        return False
+    first = old["screens"]["primary"]
+    origin = contained(root, first["path"])
+    need(sha(origin.read_bytes()) == first["sha256"], "Duty completion changed")
+    with Image.open(origin) as before, Image.open(contained(root, renewed["path"])) as after:
+        if before.size != (1920,1080) or after.size != before.size:
+            return False
+        for box in ((1300,155,1740,714), (1303,887,1783,958)):
+            region = before.crop(box).convert("RGB")
+            if max(ImageStat.Stat(region).stddev) < 10 or region.tobytes() != after.crop(box).convert("RGB").tobytes():
+                return False
+    return True
+
+
 def specific_review(item, stage, data, record):
     f = data["facts"]
     before = record["before"]["facts"] if record and stage == "verify" else None
@@ -903,11 +940,11 @@ def mutate(root, game, item, action, review, reason, now, *, authorize=require_e
             if recovery or refresh:
                 data["history"] = [previous]
             if item == "squad-duty-order":
-                duty = load_record(root, game, "squad-duty", now)
+                duty = review_record(root, game, "squad-duty", now)
                 need(duty and duty.get("status") == "verified" and obs.get("guest_proof")
-                     and duty["after"].get("guest_identity") == obs["guest_identity"]
+                     and duty_order_session(root, duty, obs)
                      and facts.get("label") == "每日指标：每日要务" and facts.get("progress") == "1/1"
-                     and facts.get("confirm_xy") == [1710,716] and integer(facts.get("orders_before")),
+                     and facts.get("confirm_xy") in ([1710,716], [1710,416]) and integer(facts.get("orders_before")),
                      "Need completed daily duty and its exact individual order")
             if item == "rest-room-order":
                 need(obs.get("guest_proof") and facts.get("confirm_xy") == [1710, 468]

@@ -197,6 +197,11 @@ def check_tracked(scope, pid, parent):
         expected = [route+"Job", route+"Execute", "Accept"+route, "GoTo"+route+"Mission",
                     route+"TrackOrGoTo", "Track"+route, route+"InQuickTeleportMap",
                     route+"QuickTeleportSelect"]
+        # An already accepted job starts at GoToMission. Require both action phases
+        # to agree on the original path and retain the same final teleport timeout.
+        if routes == JADE_PILLAR and not any(d.get("name") == "Accept"+route for _,_,e,d in scope
+                                            if e.startswith("Node.Action.")):
+            expected.remove("Accept"+route)
         for event in ("Node.Action.Starting","Node.Action.Succeeded"):
             names = [d["name"] for _,_,e,d in scope if e == event and route in d.get("name","")]
             # The outer Job finishes after all its child navigation actions.
@@ -205,6 +210,32 @@ def check_tracked(scope, pid, parent):
                 raise ValueError("Unconfirmed route or additional action")
     if routes == JADE_PILLAR:
         return routes
+
+
+def tracked_log(directory, before, after):
+    """Read a single bounded log. Never splice partial events from different processes."""
+    import gzip
+    active = directory/"maafw.log"
+    events = events_from_log(active, before, after) if active.exists() else []
+    if events:
+        return events
+    candidates = sorted((p for p in directory.glob("maafw.bak.*.log.gz")
+                         if p.stat().st_mtime >= after - 1), key=lambda p:p.stat().st_mtime)
+    if not candidates:
+        raise ValueError("No matching framework archive")
+    log = candidates[0]
+    if log.resolve(strict=True).parent != directory.resolve() or log.stat().st_size > 32_000_000:
+        raise ValueError("Unexpected monitoring archive")
+    def lines(stream):
+        remaining = 256 * 1024 * 1024
+        for raw in stream:
+            remaining -= len(raw)
+            if remaining < 0:
+                raise ValueError("Oversized monitoring archive")
+            if b"[msg=" in raw:
+                yield raw.decode("utf8",errors="replace").rstrip()
+    with gzip.open(log, "rb") as stream:
+        return parse_events(lines(stream), before, after)
 
 
 def persist_tracked(root, original, day, commit, reviewed_after):
@@ -216,7 +247,7 @@ def persist_tracked(root, original, day, commit, reviewed_after):
         raise ValueError("Do not change the chosen recovery route")
     if not proof.exists():
         before, after = [(run/file).stat().st_mtime for file in ("before.png","after.png")]
-        trace = events_from_log(root / "cache/endfield-cloud/debug/maafw.log", before, after)
+        trace = tracked_log(root / "cache/endfield-cloud/debug", before, after)
         validate_trace(trace, before, after, MONITORING, tracked=True)
         with proof.open("x", encoding="utf8") as stream:
             json.dump({"original_sha256": digest(original), "scope": STEPS[MONITORING][1],
@@ -372,6 +403,10 @@ def events_from_log(path, before, after):
         stream.seek(0, 2)
         stream.seek(max(0, stream.tell() - 32_000_000))
         lines = stream.read().decode("utf8", errors="replace").splitlines()
+    return parse_events(lines, before, after)
+
+
+def parse_events(lines, before, after):
     events = []
     for line in lines:
         hit = EVENT.fullmatch(line)

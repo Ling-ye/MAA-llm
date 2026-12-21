@@ -99,6 +99,11 @@ class DailyTests(unittest.TestCase):
             paid_resources=False, control_enabled=True, quote_bound_to_cargo=True, control_text="快速转交",
             control_color="white", yellow_start_transport_selected=False, evidence={"sha256":"test"}, quick_quote=offer)
         self.assertEqual(quick_quote(frame), offer)
+        other = dict(frame, evidence={"sha256":"new"},quick_quote=dict(offer,screen_sha256="new"))
+        self.assertEqual(quick_quote(other,frame),other["quick_quote"])
+        for change in (dict(deposit=5),dict(tail=5)):
+            with self.assertRaises(ValueError):
+                quick_quote(dict(other,quick_quote=dict(other["quick_quote"],**change)),frame)
         for bad in (dict(paid_cost=1),dict(deposit=None),dict(tail=-1),dict(node="WulingCity"),
                     dict(screen_sha256="wrong"),dict(order_reference="other")):
             with self.assertRaises(ValueError):

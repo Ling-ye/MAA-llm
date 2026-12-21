@@ -226,6 +226,21 @@ class BackgroundRecoveryTests(TestCase):
             self.assertEqual(rules[route+"Execute"]["next"],["GoTo"+route+"Mission"])
         self.assertIn("DotMonitorDepot",nav.monitoring_patch()[nav.DEPOT_ANCHOR]["next"])
 
+    def test_monitor_archive_does_not_merge_partial_active_trace(self):
+        import gzip, tempfile
+        from datetime import datetime
+        import endfield_cloud_navigation as nav
+        at = datetime.now().replace(microsecond=0)
+        stamp = at.timestamp()
+        def line(event):
+            return f"[{at}] [Px42] [msg={event}] [details={{}}]\n"
+        with tempfile.TemporaryDirectory() as folder:
+            base=Path(folder)
+            (base/"maafw.bak.fixture.log.gz").write_bytes(gzip.compress(line("Tasker.Task.Starting").encode()))
+            self.assertEqual(nav.tracked_log(base,stamp,stamp)[0][2],"Tasker.Task.Starting")
+            (base/"maafw.log").write_text(line("Tasker.Task.Failed"),"utf8")
+            self.assertEqual([e[2] for e in nav.tracked_log(base,stamp,stamp)],["Tasker.Task.Failed"])
+
     def test_tracking_continuation_never_accepts_or_replays_photo(self):
         import endfield_cloud_navigation as nav
         scope = []
@@ -252,6 +267,11 @@ class BackgroundRecoveryTests(TestCase):
             for src, dst in zip(nav.ROTATING_TELEPORTS, nav.JADE_PILLAR):
                 event_data["name"] = event_data["name"].replace(src, dst)
         self.assertEqual(nav.check_tracked(other,44,1), nav.JADE_PILLAR)
+        reused = [row for row in other if not row[-1]["name"].startswith("Accept")]
+        self.assertEqual(nav.check_tracked(reused,44,1), nav.JADE_PILLAR)
+        with self.assertRaises(ValueError):
+            nav.check_tracked([row for row in other if not (row[2].endswith("Starting")
+                              and row[-1]["name"].startswith("Accept"))],44,1)
         for name in nav.JADE_PILLAR:
             self.assertFalse(nav.tracked_patch(nav.JADE_PILLAR)["Accept"+name]["enabled"])
             self.assertIn("DotMonitor"+name, nav.monitoring_patch())

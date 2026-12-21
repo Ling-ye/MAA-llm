@@ -101,6 +101,36 @@ class MuMuDailyTests(unittest.TestCase):
             with patch("gf2_native.verified_scope", return_value={"status":"mail_reward_received_returned"}):
                 self.assertNotIn("mail", self.completion()["blocked_items"])
 
+    def test_duty_order_reboot_requires_same_instance_and_completed_frame(self):
+        from PIL import Image
+        path = self.root/"evidence/first.png"
+        image = Image.new("RGB",(1920,1080),"white")
+        image.paste("green",(1400,155,1550,1000))
+        image.save(path)
+        first = dict(path="evidence/first.png",sha256=m.sha(path.read_bytes()))
+        old = dict(guest_identity=dict(self.binding,pid=42,boot="a"),screens={"primary":first},
+                   day=m.game_day(self.now),at=self.now.isoformat(),binding=self.binding,
+                   facts={"stage":"每日要务V","duty_completed_banner":True})
+        current = dict(self.binding,pid=43,boot="b")
+        time1 = (self.now+dt.timedelta(seconds=1)).isoformat()
+        time2 = (self.now+dt.timedelta(seconds=2)).isoformat()
+        renewed = dict(first,path="evidence/renewed.png",captured_at=time1)
+        new = self.root/renewed["path"]
+        image.save(new)
+        obs = dict(guest_identity=current,binding=self.binding,day=old["day"],
+                   facts=dict(same_squad_and_account_reviewed=True,completed_duty_probe="current.json"),
+                   screens=dict(primary=dict(captured_at=time2),completed_duty=renewed))
+        probe = dict(identity=current,frame=renewed,captured_at=time1)
+        with patch("mumu_guest.proof",return_value=probe):
+            self.assertTrue(m.duty_order_session(self.root,dict(after=old),obs))
+            current["vm_index"]=2
+            self.assertFalse(m.duty_order_session(self.root,dict(after=old),obs))
+            current["vm_index"]=1
+            image.paste("red",(1400,900,1540,944))
+            image.save(new)
+            renewed["sha256"]=m.sha(new.read_bytes())
+            self.assertFalse(m.duty_order_session(self.root,dict(after=old),obs))
+
     def test_duty_v_requires_matching_stage_and_all_three_post_frames(self):
         stamp = self.now.isoformat()
         data = {"facts": {"stage":"每日要务V", "deployed":5, "objective":"全部歼灭"},

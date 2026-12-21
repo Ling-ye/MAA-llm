@@ -57,12 +57,13 @@ def groups():
 
 def plan():
     """Fixed entry points; every mutation is still separately gated."""
+    from endfield_daily_scope import enabled
     commands = {"ticket-balance":{"native":"regional-tickets","verification":"Maa OCR: identity, balance and cap"}}
     for step in dict.fromkeys(step for steps in groups().values() for step in steps):
         if step == "outpost-trading":
             commands[step] = {"native":"run", "verify":"verify", "requires_review":True,
                               "requires":"five verified CloudWeb transfers, exact wallets and six site quotas"}
-        elif step.startswith("gift-regular-"):
+        elif step.startswith("gift-regular-") or (step.startswith("gift-") and enabled("all_cultural")):
             commands[step] = {"native":"cultural-buy", "verify":"cultural-verify", "no_action":"observe",
                               "requires_review":True}
         elif step.startswith("transfer-"):
@@ -507,7 +508,7 @@ def reserved_pack_button(entry, config, review):
             "DeliveryJobsCheckCargoFilledToMax"]}}
 
 
-def quick_quote(review):
+def quick_quote(review, previous=None):
     """For daily quick transfer only. No yellow self-delivery and no second bid."""
     from endfield_valley_transfer import ready
     ready(review)
@@ -519,6 +520,10 @@ def quick_quote(review):
             or any(type(quote.get(k)) is not int or quote[k] < 0 for k in ("deposit", "tail"))
             or not quote["deposit"] or quote.get("paid_cost") != 0 or type(quote["paid_cost"]) is not int):
         raise ValueError("Check the white quick-transfer quote, deposit, pending tail and no paid cost")
+    if previous is not None:
+        original = quick_quote(previous)
+        if any(quote[k] != original[k] for k in ("node", "order_reference", "deposit", "tail", "paid_cost")):
+            raise ValueError("White quick-transfer quote changed after packing")
     return quote
 
 
