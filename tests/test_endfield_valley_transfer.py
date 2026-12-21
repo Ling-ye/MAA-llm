@@ -148,6 +148,29 @@ class ValleyTransferTests(unittest.TestCase):
         stem.with_name(stem.name.replace("manual_pack", "manual_transfer")).touch()
         self.assertFalse(check())
 
+    def test_canister_backpack_samples_require_consistent_production(self):
+        from unittest.mock import patch, Mock
+        from PIL import Image
+        import os
+        images = {}
+        for name,t in (("first_detail",1100),("item_identity",1120)):
+            p = self.root/(name+".png")
+            Image.new("RGB",(1280,720)).save(p)
+            os.utime(p,(t,t))
+            images[name] = {"path":p.name}
+        before = dict(node="WulingCity",item_name="赤铜耐压罐",stock_quantity=90000,
+                      capacity=9000,item_volume=50,quantity=180)
+        q = dict(supporting_evidence=images,stock_quantity=89875)
+        def run(first,second):
+            reader = Mock()
+            reader.return_value.text_rec.side_effect = [
+                ([("赤铜耐压罐",.99)]*3+[(str(n),.99)]*3,None) for n in (first,second)]
+            with patch.dict(sys.modules,{"rapidocr_onnxruntime":Mock(RapidOCR=reader)}):
+                return v.producing_canisters(self.root,before,q,1000)
+        self.assertTrue(run(89870,89875))
+        for first,second in ((89860,89875),(89875,89875),(89870,89876),(89870,90000)):
+            self.assertFalse(run(first,second))
+
     def test_cloud_transfer_rejects_a_pc_frame(self):
         with self.assertRaises(v.e.Blocked):
             v.record(self.root,self.node,"observe",self.frame("posted_waiting"),moment=self.time,transport="cloud")

@@ -445,6 +445,12 @@ class BackgroundRecoveryTests(TestCase):
         values = [(v, .99) for v in ("蓝铁装备原件","6400","仓储6","20") for _ in range(3)]
         self.assertEqual(read_detail(frame,[2,3],lambda imgs:(values,None)),
                          ["蓝铁装备原件","6400","6","20"])
+        high = [(v, .99) for v in ("高晶装备原件","2800","仓储2800","50") for _ in range(3)]
+        self.assertEqual(read_detail(frame,[2,3],lambda imgs:(high,None)),["高晶装备原件","2800","2800","50"])
+        for cell in ([2,4],[4,4]):
+            self.assertEqual(read_detail(frame,cell,lambda imgs:(values,None)),["蓝铁装备原件","6400","6","20"])
+        with self.assertRaises(ValueError):
+            read_detail(frame,[2,3],lambda imgs:(high[:-3]+values[-3:],None))
         for changed in [("200", .99),("20",.5)]:
             with self.assertRaises(ValueError):
                 read_detail(frame,[2,3],lambda imgs:(values[:-1]+[changed],None))

@@ -119,6 +119,14 @@ def region_switch_patch():
 
 
 def inspection_overrides(page):
+    if page in ("stock-wuling", "stock-valley", "valley-hub"):
+        from endfield_cloud_navigation import teleport_patch, FAILED_NODE, CLOUD_CONFIRM
+        patch = teleport_patch()
+        if page == "valley-hub":
+            entry = "__ScenePrivateMapValleyIVTheHubEnterWorldValleyIVTheHubHubBase"
+            patch[entry] = patch.pop(FAILED_NODE)
+            patch[CLOUD_CONFIRM]["all_of"][1].update(roi=[20,7,245,41],expected=["四号谷地.*枢纽区"])
+        return patch
     if page == "tail-list":
         return {"DailyTaskClaimDeliveryJobsMain": {"next": ["ClaimDeliveryJobsInMyTransferredTab",
                                                            "ClaimDeliveryJobsClickMyTransferredTab"]},
@@ -513,16 +521,27 @@ def quick_quote(review, previous=None):
     from endfield_valley_transfer import ready
     ready(review)
     quote = review.get("quick_quote", {})
+    # The payout shown after publication can include modifiers. Do not infer
+    # the actual tail by subtracting a deposit from the nominal bid.
+    pending = quote.get("tail") is None and quote.get("tail_shown_after_publication") is True
+    if pending:
+        total, paid = quote.get("nominal_bid"), quote.get("deposit")
+        if (type(total) is not int or type(paid) is not int or total <= 0 or paid * 10 != total * 3
+                or quote.get("bid_display") != (f"{total//1000/10:g}万" if total >= 100000
+                                                else f"{total//100/100:g}万")):
+            raise ValueError("Verify the displayed bid and the explicit 30 percent deposit")
     if (review.get("order_state") != "quoted_unpublished"
             or quote.get("order_reference") != review["order_reference"]
             or quote.get("node") != review["node"]
             or quote.get("screen_sha256") != review["evidence"]["sha256"]
-            or any(type(quote.get(k)) is not int or quote[k] < 0 for k in ("deposit", "tail"))
+            or type(quote.get("deposit")) is not int or quote["deposit"] <= 0
+            or (not pending and (type(quote.get("tail")) is not int or quote["tail"] < 0))
             or not quote["deposit"] or quote.get("paid_cost") != 0 or type(quote["paid_cost"]) is not int):
         raise ValueError("Check the white quick-transfer quote, deposit, pending tail and no paid cost")
     if previous is not None:
         original = quick_quote(previous)
-        if any(quote[k] != original[k] for k in ("node", "order_reference", "deposit", "tail", "paid_cost")):
+        if any(quote.get(k) != original.get(k) for k in ("node", "order_reference", "deposit", "tail",
+                "paid_cost", "tail_shown_after_publication", "nominal_bid", "bid_display")):
             raise ValueError("White quick-transfer quote changed after packing")
     return quote
 

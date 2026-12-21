@@ -124,18 +124,79 @@ def match_fill(recorded, full):
            "different materials or stock after fill")
 
 
-def confirmed_capped_quote(root, target, before, quote):
+def growing_parts(root, before, quote):
+    """Two independent post-pack tooltip readings must establish ongoing production."""
+    from PIL import Image
+    from rapidocr_onnxruntime import RapidOCR
+    from endfield_cargo_review import read_detail
+    images = quote["supporting_evidence"]
+    if "first_detail" not in images or quote["production_review"].get("cell") != [3,3]:
+        return False
+    read = RapidOCR(use_cls=False, intra_op_num_threads=2, inter_op_num_threads=1).text_rec
+    pairs = []
+    for key in ("first_detail","item_identity"):
+        with Image.open(e.contained(root,images[key]["path"])) as frame:
+            name, listed, detail, volume = read_detail(frame,[3,3],read)
+        if name != before["item_name"] or int(volume) != before["item_volume"]:
+            return False
+        pairs.append((int(listed),int(detail)))
+    start, end = before["stock_quantity"], quote["stock_quantity"]
+    first = pairs[0][1]
+    return (pairs == [(first,first),(first,end)] and start - before["quantity"] < first < end
+            and 2*(start-end) >= before["quantity"] and start <= 90000)
+
+
+def producing_canisters(root, before, quote, initial):
+    """An independent receipt route for a reopened native pack from a full warehouse."""
+    from PIL import Image, ImageOps
+    import numpy as np
+    from rapidocr_onnxruntime import RapidOCR
+    if (before.get("node") != "WulingCity" or before.get("item_name") != "赤铜耐压罐"
+            or before["stock_quantity"] != 90000 or before["capacity"] != 9000
+            or before["item_volume"] != 50 or before["quantity"] != 180):
+        return False
+    read = RapidOCR(use_cls=False, intra_op_num_threads=2, inter_op_num_threads=1).text_rec
+    samples = []
+    for key in ("first_detail", "item_identity"):
+        ev = quote["supporting_evidence"][key]
+        path = e.contained(root,ev["path"])
+        crops = []
+        with Image.open(path) as image:
+            for box in ((444,229,566,267),(543,608,604,643)):
+                crop = ImageOps.autocontrast(image.crop(box).convert("L"))
+                if np.asarray(crop).mean() < 128:
+                    crop = ImageOps.invert(crop)
+                for scale in (3,4,5):
+                    crops.append(np.asarray(crop.resize((crop.width*scale,crop.height*scale)).convert("RGB")))
+        readings,_ = read(crops)
+        if len(readings) != 6 or any(not score >= .95 for _,score in readings):
+            return False
+        if any(text != before["item_name"] for text,_ in readings[:3]):
+            return False
+        stock = {text for text,_ in readings[3:]}
+        if len(stock) != 1 or not next(iter(stock)).isdigit():
+            return False
+        samples.append((path.stat().st_mtime,int(stock.pop())))
+    (t1,one),(t2,two) = samples
+    return (0 < t1-initial < t2-initial <= 300 and 12 <= t2-t1 <= 90
+            and 89820 < one < two == quote["stock_quantity"] < 90000
+            and 2*(one-89820) <= t1-initial+2 and 2*(two-one) <= t2-t1+2
+            and 2*(two-89820) <= t2-initial+2)
+
+
+def confirmed_capped_quote(root, target, before, quote, *, growing=False, canisters=False):
     """A reopened, identical native quote can prove packing, never the gross inventory debit."""
     from maa_source import PINS
     from PIL import Image, ImageChops, ImageStat
     from endfield_cloud_regions import DEPOT_SUBMIT, reserved_pack_button
     review = quote.get("production_review") or {}
-    if (not isinstance(review, dict) or before["node"] != "TestArea" or before["region"] != "wuling"
-            or before["item_name"] != "灼铜装备原件" or before["item_volume"] != 500
-            or before["quantity"] != 24 or before["capacity"] != 12000
-            or before["stock_quantity"] != 90000 or quote["stock_quantity"] != 90000
+    if (not isinstance(review, dict) or before["region"] != "wuling"
+            or (not canisters and (before["node"] != "TestArea"
+                or before["item_name"] != "灼铜装备原件" or before["item_volume"] != 500
+                or before["quantity"] != 24 or before["capacity"] != 12000))
+            or (not growing and not canisters and (before["stock_quantity"] != 90000 or quote["stock_quantity"] != 90000
+                                 or review.get("capped_inventory_reviewed") is not True))
             or review.get("same_quote_reopened") is not True
-            or review.get("capped_inventory_reviewed") is not True
             or review.get("packed_quantity_seen") != before["quantity"]):
         return False
     node = before["node"]
@@ -162,8 +223,13 @@ def confirmed_capped_quote(root, target, before, quote):
         if e.sha((run/name).read_bytes()) != info[role+"_sha256"]:
             return False
     images = quote["supporting_evidence"]
+    if growing and not growing_parts(root, before, quote):
+        return False
+    if canisters and not producing_canisters(root,before,quote,(run/"after.png").stat().st_mtime):
+        return False
+    roles = ("first_detail","item_identity","quoted_node") if growing or canisters else ("item_identity","quoted_node")
     stamps = [(run/"after.png").stat().st_mtime] + [e.stamp(images[k]["captured_at"]).timestamp()
-             for k in ("item_identity","quoted_node")] + [e.stamp(quote["evidence"]["captured_at"]).timestamp()]
+             for k in roles] + [e.stamp(quote["evidence"]["captured_at"]).timestamp()]
     if not all(a<b for a,b in zip(stamps,stamps[1:])):
         return False
     # Match the original selected cargo and all original bid rows, including the deposit.
@@ -407,7 +473,12 @@ def record(root,node,action,review=None,base=None,game_exe=None,reason=None,mome
                 prior = r["latest"]
                 if prior["stock_quantity"] - prior["quantity"] != frame["stock_quantity"]:
                     capped = (transport == "cloud" and confirmed_capped_quote(root,target,prior,frame))
-                    e.need(transport == "cloud" and (capped or replenishing_stock(prior, frame)),
+                    growing = (transport == "cloud" and not capped and frame.get("production_review",{}).get("cell") == [3,3]
+                               and confirmed_capped_quote(root,target,prior,frame,growing=True))
+                    cans = (transport == "cloud" and node == "WulingCity"
+                            and frame.get("production_review",{}).get("exact_backpack_probes") is True
+                            and confirmed_capped_quote(root,target,prior,frame,canisters=True))
+                    e.need(transport == "cloud" and (capped or growing or cans or replenishing_stock(prior, frame)),
                            "stock delta does not match the reserved cargo")
                     from endfield_cargo_review import check_reservation
                     check_reservation(root, prior)
@@ -415,7 +486,7 @@ def record(root,node,action,review=None,base=None,game_exe=None,reason=None,mome
                         created = e.contained(root, image["path"]).stat().st_mtime
                         e.need(abs(e.stamp(image["captured_at"]).timestamp() - created) < 1,
                                "stock review timestamps must match original images")
-                    r["stock_review"] = {"method":"native_quote_capped_stock" if capped else "supervised_replenishment",
+                    r["stock_review"] = {"method":"native_quote_capped_stock" if capped else ("native_quote_growing_parts" if growing else "native_quote_canisters" if cans else "supervised_replenishment"),
                         "net_decrease":prior["stock_quantity"] - frame["stock_quantity"],
                         "selected":prior["quantity"], "exact_debit_observed":False}
                 r["status"]="quote_recorded"

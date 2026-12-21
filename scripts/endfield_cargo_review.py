@@ -37,14 +37,16 @@ def read_detail(frame, cell, recognize):
         boxes = [(195,10,330,41), (128,449,176,467), (264,414,343,437), (134,415,157,434)]
         if cell == [3, 3]:
             # Verified third-column tooltip after the previous warehouse depleted stock.
-            boxes = [(269,10,404,41), (202,449,250,467), (338,414,417,437), (208,415,231,434)]
+            boxes = [(269,10,404,41), (202,449,250,467), (338,414,417,437), (202,414,238,435)]
         elif cell == [4, 3]:
             boxes = [(343,10,478,41), (276,449,324,467), (412,414,491,437), (282,415,305,434)]
         elif cell == [5, 3]:
             boxes = [(417,10,552,41), (350,449,398,467), (486,414,565,437), (356,415,379,434)]
         name = "蓝铁装备原件"
-    elif cell == [1,4]:
-        boxes = [(121,44,256,75), (56,562,101,579), (190,448,269,471), (60,527,83,546)]
+    elif cell in ([1,4], [2,4], [4,4]):
+        dx = 74*(cell[0]-1)
+        boxes = [(a+dx,b,c+dx,d) for a,b,c,d in
+                 ((121,44,256,75), (56,562,101,579), (190,448,269,471), (60,527,83,546))]
         name = "蓝铁装备原件"
     elif cell == [1, 1]:
         boxes = [(121,220,308,252), (49,224,109,242), (216,623,284,653), (54,192,91,211)]
@@ -74,9 +76,15 @@ def read_detail(frame, cell, recognize):
         if len(values) != 1:
             raise ValueError("Material readings disagree across scales")
         labels.append(values.pop())
+    # Stock order changes. The two equipment parts have the same tooltip
+    # layout but different volume and independent material eligibility.
+    if name == "蓝铁装备原件" and labels[0] == "高晶装备原件" and labels[3] == "50":
+        name = labels[0]
+    if cell == [3,3] and labels[0] == "灼铜装备原件" and labels[3] == "500":
+        name = labels[0]
     if labels[0] != name:
         raise ValueError("Unrecognized material name")
-    if name == "蓝铁装备原件":
+    if name in ("蓝铁装备原件", "高晶装备原件") or (cell == [3,3] and name == "灼铜装备原件"):
         if not labels[2].startswith("仓储"):
             raise ValueError("Missing warehouse label")
         labels[2] = labels[2].removeprefix("仓储")
