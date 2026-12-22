@@ -6,11 +6,29 @@ from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
-from gf2_study_review import refresh_confirmation, same_confirmation
+from gf2_study_review import refresh_confirmation, same_confirmation, same_breakthrough
 from supervised_evidence import Blocked, stamp
 
 
 class StudyTests(unittest.TestCase):
+    def test_breakthrough_excludes_only_animation_and_keeps_stage_balance_and_quote(self):
+        from PIL import Image, ImageDraw
+        def picture(point):
+            pic=Image.new("RGB",(1920,1080),"black")
+            ImageDraw.Draw(pic).rectangle((1230,844,1250,870),fill="white")
+            pic.putpixel(point,(40,50,60))
+            buf=BytesIO()
+            pic.save(buf,format="PNG")
+            return buf.getvalue()
+        xy=[1241,859]
+        original=picture((10,12))
+        same_breakthrough(original,picture((1870,26)),xy)
+        for pt in ((1750,56),(185,773),(960,427),(968,660),(1240,850)):
+            with self.assertRaises(Blocked):
+                same_breakthrough(original,picture(pt),xy)
+        with self.assertRaises(Blocked):
+            same_breakthrough(original,original,[730,859])
+
     def test_modal_must_match_and_balance_digits_must_not_change(self):
         from PIL import Image, ImageDraw
         def frame(sky=0, hud=0, cost=100):

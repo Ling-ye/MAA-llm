@@ -847,6 +847,28 @@ def gesture(root, guest, action, receipt, xy, *, reviewed, navigation, item, aut
                  "Meal evidence changed")
             check_meal_invite(raw,reviewed_frame)
             check_meal_invite(raw,image)
+        elif item == "breakthrough-sweep" and before["facts"].get("stage")=="异维构象VII" and "higher" in before["screens"]:
+            from mumu_daily import game_day
+            from gf2_study_review import same_breakthrough
+            sweep=proof(root,before["guest_proof"]["path"],"gf2",guest.cfg,stamp(before["at"]))
+            facts=before["facts"]
+            need(action=="tap" and list(xy)==facts.get("confirm_xy") and len(xy)==2
+                 and not sweep.get("navigation_anchor") and not expected.get("navigation_anchor")
+                 and sweep["identity"]==ident and before["day"]==game_day(utcnow())
+                 and stamp(expected["captured_at"])>=stamp(sweep["captured_at"])
+                 and 0<=(utcnow()-stamp(before["at"])).total_seconds()<=300
+                 and sweep["frame"]["sha256"]==before["screens"]["primary"]["sha256"]
+                 and {"stage","higher"} <= before["screens"].keys()
+                 and facts.get("stage")=="异维构象VII" and facts.get("cost_per_run")==20
+                 and type(facts.get("runs")) is int and 1<=facts["runs"]<=12
+                 and facts["cost"]==20*facts["runs"]<=facts["stamina"],
+                 "Review highest available tier, exact cost and original sweep reservation")
+            raw=contained(root,sweep["frame"]["path"]).read_bytes()
+            approved=contained(root,expected["frame"]["path"]).read_bytes()
+            need(sha(raw)==sweep["frame"]["sha256"] and sha(approved)==expected["frame"]["sha256"],
+                 "Breakthrough proof changed")
+            same_breakthrough(raw,approved,xy)
+            same_breakthrough(raw,image,xy)
         elif item == "targeted-study" and sha(image) != expected["frame"]["sha256"]:
             from gf2_study_review import same_confirmation
             original = contained(root, expected["frame"]["path"]).read_bytes()
@@ -916,6 +938,9 @@ def gesture(root, guest, action, receipt, xy, *, reviewed, navigation, item, aut
         elif item == "cooking":
             need(game_day(utcnow()) == before["day"], "Cooking day changed before submission")
             key_probe = meal_probe
+        elif item == "breakthrough-sweep" and before["facts"].get("stage")=="异维构象VII" and "higher" in before["screens"]:
+            need(game_day(utcnow()) == before["day"], "Breakthrough day changed before submission")
+            key_probe = sweep
         if item == "squad-duty":
             key_probe = deployment
         elif item == "squad-daily-supply":

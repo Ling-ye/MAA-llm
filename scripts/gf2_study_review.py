@@ -4,6 +4,19 @@ import io
 from supervised_evidence import contained, need, stamp
 
 
+def same_breakthrough(old, fresh, xy):
+    """Keep the entire confirmation, stage name and natural balance fixed."""
+    from PIL import Image
+    with Image.open(io.BytesIO(old)) as a, Image.open(io.BytesIO(fresh)) as b:
+        need(a.size == b.size == (1920,1080) and 1190 <= xy[0] <= 1290 and 832 <= xy[1] <= 884,
+             "Unsupported breakthrough confirmation")
+        a,b=a.convert("RGB"),b.convert("RGB")
+        for box in ((365,144,1552,942),(76,727,356,844),(1632,38,1825,75)):
+            need(a.crop(box).tobytes()==b.crop(box).tobytes(),"Breakthrough quote, stage or stamina changed")
+        low,high=b.crop((1190,832,1290,884)).convert("L").getextrema()
+        need(low<90 and high>190,"No active confirmation")
+
+
 def same_confirmation(old, fresh, xy, *, reviewing_balance=False):
     from PIL import Image, ImageChops
     with Image.open(io.BytesIO(old)) as a, Image.open(io.BytesIO(fresh)) as b:
