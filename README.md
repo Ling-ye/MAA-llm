@@ -99,7 +99,9 @@ scripts/ 是唯一需要维护的源码。旧命令保持兼容；可设置 MAA_
 
 ## 许可证
 
-本仓库以 **GNU AGPL v3** 发布，见 [LICENSE](LICENSE)。第三方派生配置和运行依赖的来源、版本与许可单独列于 [NOTICE.md](NOTICE.md)；其中 MaaGF2Exilium 使用 MIT，MaaFramework 使用 LGPL v3。游戏资源、名称与商标的权利不因本项目开源而转移。
+本项目可独立授权的原创代码与文档采用 [MITNC-1.0](LICENSE)。该协议第 2 条排除对 Anthropic 等主体的授权。
+
+上游派生配置、第三方组件和游戏资源保留各自条款。适用范围及对应许可见 [来源与许可](NOTICE.md)。
 
 ## 监督入口
 

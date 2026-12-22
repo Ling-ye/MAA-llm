@@ -114,7 +114,7 @@ class PortableSafetyTests(unittest.TestCase):
     self.assertNotEqual(module.main(),0)
     self.assertIn('mumu_daily.py',out.getvalue())
  def test_scanner_accepts_text_license(self):
-  p=self.root/'LICENSE';p.write_text('GNU AFFERO GENERAL PUBLIC LICENSE\nVersion 3, 19 November 2007\n')
+  p=self.root/'LICENSE';p.write_text('MIT + NO CLAUDE License (MITNC-1.0)\nSPDX-License-Identifier: LicenseRef-MITNC-1.0\n')
   result=check_repository.inspect([p],self.root)
   self.assertTrue(result['ok']);self.assertEqual(result['files'],1)
  def test_license_file_still_scanned_for_secrets(self):
