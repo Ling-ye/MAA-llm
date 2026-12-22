@@ -213,6 +213,23 @@ def home_hub_empty(frame, kind):
     }[kind])
 
 
+def stable_ranch_target(client, frame):
+    # The reward pin can disappear a frame after the receipt closes.
+    previous = home_yield_targets(frame).get("ranch")
+    missing = not previous and "奇波牧场" in home_actions(frame)
+    for _ in range(4):
+        time.sleep(.35)
+        frame = client.wait(home_hub_ready,description="stable house hub")
+        current = home_yield_targets(frame).get("ranch")
+        absent = not current and "奇波牧场" in home_actions(frame)
+        if missing and absent:
+            return frame, None, True
+        if previous and current and sum(abs(a-b) for a,b in zip(previous,current)) <= 18:
+            return frame, current, True
+        previous,missing = current,absent
+    return frame, None, False
+
+
 def harvest(client, journal):
     from pathlib import Path
     from .home_production import building_management, open_buildings
@@ -255,18 +272,15 @@ def harvest(client, journal):
                     break
             else:
                 frame=open_home_hub(client)
-                one=home_yield_targets(frame).get(kind)
-                time.sleep(.35)
-                frame=client.wait(home_hub_ready,description="stable house hub")
-                two=home_yield_targets(frame).get(kind)
-                if not one and not two:
+                frame,two,stable=stable_ranch_target(client,frame)
+                if not stable:
+                    scopes[kind]={"status":"unverified","claims":len(seen),"reason":"Aggregate collection marker did not settle"}
+                    break
+                if not two:
                     if home_hub_empty(frame,kind) or seen:
                         scopes[kind]={"status":"collected" if seen else "nothing_available","claims":len(seen)}
                     else:
                         scopes[kind]={"status":"unverified","claims":0,"reason":"No positively verified aggregate bag or empty state"}
-                    break
-                if not one or not two or sum(abs(a-b) for a,b in zip(one,two))>18:
-                    scopes[kind]={"status":"unverified","claims":len(seen),"reason":"Aggregate collection marker did not settle"}
                     break
 
             def collect():

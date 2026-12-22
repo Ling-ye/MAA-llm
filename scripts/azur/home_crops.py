@@ -1,5 +1,5 @@
 """Exact one-touch crop seed replenishment, using existing inventory only."""
-from azur_cloud import words
+from azur_cloud import ScreenTimeout, words
 from .daily_tasks import daily_field, exit_to_field, home_actions, home_hub_ready, open_home_hub
 
 TITLES = {"耕作小屋","作物种植","种植管理","耕作管理"}
@@ -139,7 +139,11 @@ def crop_return_scene(client):
 def crop_collect_target(frame):
     if not panel(frame):
         return None
-    target=one_button(text(frame,(1260,820,1500,940)),{"一键收取","一键收获"})
+    choices={"一键收取","一键收获"}
+    labels=text(frame,(1260,820,1500,940))
+    if not choices.intersection(labels):
+        labels=text(frame,(1200,790,1540,966))
+    target=one_button(labels,choices)
     return (target[0],target[1]+91) if target else None
 
 
@@ -156,18 +160,25 @@ def crop_harvest(client,journal):
         return {**journal.rows[key],"already_recorded":True}
     frame=open_crop_panel(client)
     target=crop_collect_target(frame)
-    if target is None:
+    def settled(im):
+        nonlocal target,frame
+        frame=im
+        current=crop_collect_target(im)
+        stable=same_crop_bag(target,current)
+        target=current
+        return stable
+    try:
+        frame=client.wait(settled,timeout=15,description="stable crop collection bag")
+    except ScreenTimeout:
+        if not panel(frame):
+            raise
         labels=text(frame,(20,105,1900,1000))
-        empty={"暂无可收取作物","暂无可收获作物","所有作物已收取"} & labels.keys()
-        result=journal.save(key,status="nothing_available" if empty else "partial",
-                            reason=None if empty else "No recognized crop collect button; not assumed empty")
+        empty=not target and bool({"暂无可收取作物","暂无可收获作物","所有作物已收取"} & labels.keys())
+        result=journal.observe(key,frame,status="nothing_available" if empty else "partial",
+                               reason=None if empty else "No stable crop collect button; not assumed empty",
+                               input_sent=False)
         end_panel(client)
         return result
-    # The animated bag caption shifts slightly even when its hit area is stationary.
-    current=crop_collect_target(client.frame())
-    if not same_crop_bag(target, current):
-        raise RuntimeError("Crop bag changed before collection")
-    target=current
     def collect():
         client.click(target)
         observed=client.wait(lambda im:crop_reward_close(im),timeout=15,

@@ -73,7 +73,7 @@ def cloud_review(root, game, day):
 
     from azur.activity_status import activity_checks
     from azur.home_production import home_verified
-    from azur.state import read, stops, exploration_pause_id
+    from azur.state import read, stops, exploration_pause_id, refill_review
     from azur.weapons import checklist, STAGE, LEGACY, legacy_spent
     rows = read(root / "state" / "azur" / f"daily-{day}.json", {})
     pause = stops(root)[1]
@@ -87,6 +87,7 @@ def cloud_review(root, game, day):
                        and not any(r.get("status") in {"pending", "unknown"} or r.get("mutation_open")
                                    for r in rows.values()))
     return {"exploration_paused": pause.exists(),
+            "refill_review": refill_review(day, rows),
             "weapon_record_exists": STAGE in rows or legacy_spent(rows.get(LEGACY, {})),
             "daily_only_pause": bool(exploration_pause_id(pause)),
             "weapon": checklist(rows.get(STAGE, {}), day),

@@ -8,6 +8,27 @@ from azur import home_food as food
 
 
 class FoodPolicyTests(unittest.TestCase):
+    def test_dining_gauge_requires_two_confident_matching_reads(self):
+        from azur.bobo_table import corroborate_gauge
+        readings=[("21/100",.91),("21/100",.96)]
+        self.assertEqual(corroborate_gauge("21/100",readings),"21/100")
+        for wrong in (readings[:1],readings+[("22/100",.1)],[("21100",.99)]*2):
+            with self.assertRaises(RuntimeError):
+                corroborate_gauge("21/100",wrong)
+
+    def test_dining_timeout_keeps_inventory_failure_reason_without_transfer(self):
+        from azur_cloud import ScreenTimeout
+        client,journal=Mock(),Mock(rows={})
+        client.wait.side_effect=ScreenTimeout("stable dining inventory")
+        with patch.object(food,"open_food_panel",return_value="table"), \
+             patch.object(food,"food_view",side_effect=RuntimeError("Dining header unclear")), \
+             patch.object(food,"rows",return_value=[("奇波餐桌",(40,40))]), \
+             patch.object(food,"close_food_panel"),self.assertRaisesRegex(ScreenTimeout,"header unclear"):
+            food.run_food(client,journal,"feed")
+        self.assertFalse(journal.observe.call_args.kwargs["input_sent"])
+        journal.submit.assert_not_called()
+        client.click.assert_not_called()
+
     def view(self, *, owned=24, amount=1, max_units=500, output=2, trough=(30,100),
              button=(100,200), maximum=None, plus=None, minus=None):
         return food.FoodView(owned,amount,max_units,output,trough,button,maximum,plus,minus)

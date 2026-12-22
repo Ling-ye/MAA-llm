@@ -6,7 +6,7 @@ import sys
 
 from azur import DAILY, WORLD, plan
 from azur.daily_stages import catalog, recover_field
-from azur.state import Journal, status
+from azur.state import Journal, status, refill_review, unresolved_keys
 from azur_map import SCENES
 from project_paths import runtime_root
 from runner import game_day
@@ -19,8 +19,7 @@ SEPARATE_ACTIVITY_PENDING = frozenset({"home-refill-seeds"})
 
 
 def unresolved_daily(journal):
-    return {key for key, row in journal.rows.items()
-            if row.get("status") in {"pending", "unknown"}}
+    return unresolved_keys(journal.rows)
 
 
 def run_daily(client, stages, *, startup=None, definitions=None, activity_only=False):
@@ -324,6 +323,9 @@ def main(argv=None):
         else:
             result["close_on_finish"] = args.close_on_finish
             result["activity_only_recovery"] = args.activity_only_recovery
+            if "home-refill-seeds" in stages:
+                day = game_day()
+                result["refill_review"] = refill_review(day, Journal("daily-" + day).rows)
             result["stage_plans"] = {name:definitions[name].describe() for name in stages if definitions[name].describe}
         return result, 0
     from azur.session import connect, Sighting

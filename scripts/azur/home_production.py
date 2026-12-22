@@ -5,6 +5,7 @@ import re
 import time
 
 from project_paths import config_path
+from azur_cloud import ScreenTimeout
 from .daily_tasks import daily_field, exit_to_field, home_hub_ready, open_home_hub
 from .home_food import COOK_KEY, COOK_LIMIT, rows, unique
 from .state import frame_file
@@ -107,21 +108,24 @@ def occupied_workshop_tile(frame, plan):
     labels = rows(frame, BUILDINGS)
     anchors = {}
     for text, xy in labels:
-        match = re.fullmatch(r"NO[.]?(27|28)", text, re.I)
+        match = re.fullmatch(r"NO[.]?(25|26|27|28)", text, re.I)
         if match:
-            anchors.setdefault(int(match[1]), []).append(xy)
-    if len(anchors.get(27, [])) != 1:
-        return None
-    x, y = anchors[27][0]
-    if 28 in anchors:
-        if len(anchors[28]) != 1:
+            number = int(match[1])
+            if number in anchors:
+                return None
+            anchors[number] = xy
+    if len(anchors) >= 2:
+        # Any two visible numbers in this row locate the obscured first card.
+        left,right = min(anchors),max(anchors)
+        x,y = anchors[left]
+        spacing = (anchors[right][0] - x) / (right-left)
+        if not 325 <= spacing <= 375 or any(
+                abs(ay-y)>15 or abs(ax-x-(number-left)*spacing)>15
+                for number,(ax,ay) in anchors.items()):
             return None
-        right, other_y = anchors[28][0]
-        spacing = right - x
-        if abs(y - other_y) > 15 or not 325 <= spacing <= 375:
-            return None
-        point = (round(x - 2 * spacing + 60), round(y + 58))
-    else:
+        point = (round(x - (left-25)*spacing + 60), round(y + 58))
+    elif 27 in anchors:
+        x, y = anchors[27]
         # No.27 is the textile shop in column three. Its caption and the four
         # status badges locate column one even when No.28 is also obscured.
         if not any(text == "纺织铺" and abs(tx - x) < 55 and 0 < ty - y < 50
@@ -134,6 +138,8 @@ def occupied_workshop_tile(frame, plan):
                 or any(not 315 < right[0] - left[0] < 390 for left, right in zip(badges, badges[1:]))):
             return None
         point = (round(badges[0][0]), round(y + 65))
+    else:
+        return None
     return point if 230 <= point[0] <= 435 and 195 <= point[1] <= 915 else None
 
 
@@ -160,7 +166,7 @@ def open_producer(client, plan):
                 anchor = current
                 time.sleep(.3)
             else:
-                raise RuntimeError("Building card moved before opening")
+                raise ScreenTimeout("Building card moved before opening")
             client.click((current[0]+68,current[1]+66))
             return client.wait(lambda im:confirmed_building(im,plan),timeout=12,
                                description=f"exact {plan.building} title")
@@ -170,7 +176,7 @@ def open_producer(client, plan):
             fresh = client.frame()
             current = occupied_workshop_tile(fresh, plan) if building_management(fresh) else None
             if current is None or max(abs(a-b) for a,b in zip(tile, current)) > 8:
-                raise RuntimeError("Workshop card position changed before opening")
+                raise ScreenTimeout("Workshop card position changed before opening")
             client.click(current)
             return client.wait(lambda im:confirmed_building(im,plan),timeout=12,
                                description="exact workshop title after opening its hidden-caption card")
@@ -186,8 +192,11 @@ def open_producer(client, plan):
                 raise RuntimeError("Building list scroll not delivered")
             time.sleep(.12)
         frame=client.wait(lambda im:building_management(im) and signature(im)!=old,
-                          timeout=5,description="building list scroll change")
-    raise RuntimeError(f"Producer not found: {plan.building}")
+                          timeout=15,description="building list scroll change")
+        # The first change may be an intermediate scroll frame.
+        time.sleep(.35)
+        frame=client.wait(building_management,timeout=10,description="production list after scroll")
+    raise ScreenTimeout(f"Producer not found: {plan.building}")
 
 
 def editor_open(frame, plan):
@@ -211,7 +220,11 @@ def goods_selected(frame):
 def open_workshop_goods(client, frame, plan):
     goods=label(frame,GOODS_TAB,"商品")
     if not goods:
-        raise RuntimeError("Exact 商品 category not found")
+        frame=client.wait(lambda im:confirmed_building(im,plan) and label(im,GOODS_TAB,"商品"),
+                          timeout=15,description="exact workshop title and 商品 category")
+        goods=label(frame,GOODS_TAB,"商品")
+        if not goods:
+            raise ScreenTimeout("Exact 商品 category not found")
     if not goods_selected(frame):
         client.click((goods[0],goods[1]-31))
         frame=client.wait(lambda im:confirmed_building(im,plan) and goods_selected(im),
@@ -376,6 +389,14 @@ def top_amount_editor(frame):
     return confirm if confirm and cancel else None
 
 
+def entered_amount(frame, desired):
+    # Read the digits first. A blinking caret can join the last zero ("1od").
+    # Wait for a clean frame, never reinterpret letters as digits.
+    values = rows(frame, (0, 0, 240, 56))
+    return (len(values) == 1 and values[0][0] == str(desired)
+            and top_amount_editor(frame))
+
+
 def scaled_materials(unit, desired):
     # OCR can replace a slash with "7". Bind to an independently observed
     # unit price and unchanged stock, never infer a rate from joined digits.
@@ -414,14 +435,13 @@ def native_quantity(client, frame, plan, recipe, desired):
             frame_file(client.frame(), runtime_root()/"evidence"/"azur"/f"quantity-{uuid4().hex}.png")
             raise
     client.click(quote_now.amount_control)
-    client.wait(top_amount_editor,timeout=7,description="official top numeric entry and cancel")
+    client.wait(top_amount_editor,timeout=15,description="official top numeric entry and cancel")
     client.key("backspace")
     client.check()
     if not client.backend.type_text(str(desired),gw=client.window):
         raise RuntimeError("Quantity text was not delivered")
-    def exact(im):
-        return top_amount_editor(im) and label(im,(0,0,240,56),str(desired))
-    verified=client.wait(exact,timeout=6,description="official numeric entry with exact digits")
+    verified=client.wait(lambda im:entered_amount(im,desired),timeout=25,
+                         description="official numeric entry with exact digits")
     client.click(top_amount_editor(verified))
     if plan.key == MILL and desired == MAX_NATIVE_BATCH:
         # The web client may append the original 1 when the editor loses focus.
@@ -534,7 +554,7 @@ def production_progress(journal, plan, recipe, jobs, reason=None, frame=None, **
     if quantity == plan.quantity:
         status = "verified" if produced == quantity else "queued"
     else:
-        status = "partial" if quantity else "blocked" if reason in {"queue_unreadable","recipe_unreadable"} else "limited"
+        status = "partial" if quantity else "blocked" if (reason or "").endswith("_unreadable") else "limited"
     if frame is not None and reason:
         from uuid import uuid4
         evidence = journal.root/"evidence"/"azur"/f"production-review-{uuid4().hex}.png"
@@ -603,7 +623,12 @@ def native_jobs(client,journal,key,plan,frame,initial):
             reason="material_limit"
             details={"materials":list(unit_quote.material),"available_units":0,"free_slots":idle}
             break
-        frame=native_quantity(client,unit,plan,recipe,batch)
+        try:
+            frame=native_quantity(client,unit,plan,recipe,batch)
+        except ScreenTimeout as exc:
+            production_progress(journal,plan,recipe,records,"quantity_unreadable",
+                                frame=client.frame(),detail=str(exc))
+            raise
         before=client.frame()
         q=native_quote(before,plan,recipe,expected_material=scaled_materials(unit_quote,batch))
         rates=tuple(required for _,required in unit_quote.material)
@@ -780,9 +805,14 @@ def produce_order(client, journal, plan):
         raise RuntimeError("Incomplete production summary has no matching job receipts")
     if recorded==plan.quantity:
         return production_progress(journal,plan,jobs[0]["recipe"],jobs)
-    frame=open_producer(client,plan)
-    if key==WORKSHOP:
-        frame=open_workshop_goods(client,frame,plan)
+    try:
+        frame=open_producer(client,plan)
+        if key==WORKSHOP:
+            frame=open_workshop_goods(client,frame,plan)
+    except ScreenTimeout as exc:
+        production_progress(journal,plan,jobs[0]["recipe"] if jobs else None,jobs,
+                            "station_unreadable",frame=client.frame(),detail=str(exc))
+        raise
     if not jobs:
         busy=stable_busy_slots(client,plan,frame)
         required=1 if key==WORKSHOP else (plan.quantity+MAX_NATIVE_BATCH-1)//MAX_NATIVE_BATCH
@@ -877,6 +907,8 @@ def checklist(row, name):
         return f"{name}：已有 {row['occupied_slots']}/4 槽生产或排队，正常跳过，本轮未新增"
     reasons={"material_limit":"材料不足", "queue_full":"队列已满", "awaiting_collection":"槽位已完成，等待收取",
              "queue_unreadable":"未读全队列",
+             "quantity_unreadable":"数量未核清，本单未提交",
+             "station_unreadable":"未核清生产建筑或商品页",
              "recipe_unreadable":"未核清配方或单件用量"}
     if row.get("reason") in reasons:
         why=reasons[row["reason"]]

@@ -252,25 +252,30 @@ def run_food(client, journal, phase):
         view = food_view(frame, phase)
     except (Sighting, CloudDisconnected, InputPaused):
         raise
-    except RuntimeError:
+    except RuntimeError as initial_error:
         if phase != "feed" or not unique(rows(frame, TITLE), ("奇波餐桌",)):
             raise
         from azur_cloud import ScreenTimeout
+        last_error = str(initial_error)
         def ready(im):
+            nonlocal last_error
             try:
                 return food_view(im, phase)
             except (Sighting, CloudDisconnected, InputPaused):
                 raise
-            except RuntimeError:
+            except RuntimeError as error:
+                last_error = str(error)
                 return False
         try:
-            frame = client.wait(ready, timeout=12, description="stable dining inventory")
+            frame = client.wait(ready, timeout=30, description="stable dining inventory")
             view = food_view(frame, phase)
-        except ScreenTimeout:
+        except ScreenTimeout as exc:
             current = client.frame()
-            if tab_title(current, phase):
+            if unique(rows(current,TITLE), ("奇波餐桌",)):
+                if not remaining:
+                    journal.observe(key,current,status="partial",reason=last_error,input_sent=False)
                 close_food_panel(client, phase)
-            raise
+            raise ScreenTimeout(f"{exc}; last dining read: {last_error}") from exc
     if view is None:
         raise RuntimeError("Unverified 波波饼 panel")
     from .bobo_table import Table, transfer

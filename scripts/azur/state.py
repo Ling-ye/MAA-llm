@@ -74,16 +74,29 @@ def patrol_status(root):
     return result
 
 
+def unresolved_keys(rows):
+    return {key for key, row in rows.items() if row.get("status") in {"pending", "unknown"}}
+
+
+def refill_review(day, rows):
+    return {"game_day": day, "ledger": f"daily-{day}.json",
+            "shop": rows.get("home-shop", {}).get("status", "not_recorded"),
+            "refill": rows.get("home-refill-seeds", {}).get("status", "not_recorded"),
+            "unresolved_today": sorted(unresolved_keys(rows))}
+
+
 def status(root, now=None):
     directory = root / "state/azur"
     day = game_day(now)
+    daily = read(directory / f"daily-{day}.json", {})
     ledger = root / "state/azur-kibo"
     puzzles = [read(p, {}) for p in ledger.glob("[0-9]*-*.json")]
     sites = read(directory / "world.json", {})
     return {
         "transport": "cloud", "game_day": day, "runtime_root": str(root),
         "stopped": any(p.exists() for p in stops(root)),
-        "game_stop": stops(root)[1].exists(), "daily": read(directory / f"daily-{day}.json", {}),
+        "game_stop": stops(root)[1].exists(), "daily": daily,
+        "refill_review": refill_review(day, daily),
         "full_exploration": read(directory / "exploration.json", None),
         "exploration_wait": read(directory / "explore/awaiting-lock.json", None),
         "latest_sighting": read(directory / "latest-sighting.json", None),

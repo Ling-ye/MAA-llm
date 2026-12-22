@@ -47,6 +47,14 @@ def corroborate(original, extra):
     return extra[0]
 
 
+def corroborate_gauge(original, extra):
+    readings = [original, *(text for text, _ in extra)]
+    if (sum(score >= .85 for _,score in extra) < 2 or len(set(readings)) != 1
+            or original.count("/") != 1 or not all(v.isdecimal() for v in original.split("/"))):
+        raise RuntimeError("Conflicting or unreadable dining capacity")
+    return original
+
+
 def read_table(frame):
     from .home_food import rows, safe_panel, tab_title
     import numpy as np
@@ -97,16 +105,17 @@ def read_table(frame):
             x = cards[card // 2]
             source = im.getchannel("B").point(lambda v: max(0, min(255, (v - 150) * 4)))
             boxes = [(x + 6, 895, x + 38, 918), (x + 14, 897, x + 38, 918), (x + 14, 897, x + 34, 918)]
-        elif i and i % 2 == 0:
+        else:
             x1, y1, x2, y2 = regions[i]
             source = gray
             boxes = [(x1 + 1, y1, x2 - 1, y2), (x1, y1 - 2, x2, y2 + 2), (x1+1, y1-2, x2-1, y2+2)]
-        else:
-            raise RuntimeError("Unreadable dining inventory; no quantity inferred")
         crops = [255 - np.asarray(source.crop(box).resize(((box[2]-box[0])*5,
                  (box[3]-box[1])*5)).convert("RGB")) for box in boxes]
         extra, _ = get_ocr().text_rec(crops)
-        values[i] = corroborate(text, extra)
+        if i == 0:
+            corroborate_gauge(text, extra)
+        else:
+            values[i] = corroborate(text, extra)
     texts = iter(text for text,_ in values)
     gauge = next(texts).split("/")
     if len(gauge) != 2 or not all(v.isdigit() for v in gauge):

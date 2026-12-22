@@ -13,6 +13,42 @@ from azur_cloud import ScreenTimeout
 
 
 class CropBagTests(unittest.TestCase):
+    def test_crop_waits_for_two_consecutive_positions(self):
+        from azur import home_crops as crops
+        client, journal = Mock(), Mock(rows={})
+        client.wait.side_effect = lambda check, **kw: next(f for f in ("moving","first","last") if check(f))
+        targets = [None, (1395,980), (1395,975), (1395,974)]
+        with patch.object(crops,"open_crop_panel",return_value="opening"), \
+             patch.object(crops,"crop_collect_target",side_effect=targets), patch.object(crops,"end_panel"):
+            crops.crop_harvest(client,journal)
+        self.assertEqual(journal.submit.call_args.args[:2],("home-crop-harvest","last"))
+        client.click.assert_not_called()
+
+    def test_unreadable_crop_is_neither_empty_nor_claimed(self):
+        from azur import home_crops as crops
+        client, journal = Mock(), Mock(rows={})
+        client.wait.side_effect = ScreenTimeout("no stable bag")
+        with patch.object(crops,"open_crop_panel",return_value="opening"), \
+             patch.object(crops,"panel",return_value=True), patch.object(crops,"text",return_value={}), \
+             patch.object(crops,"end_panel"):
+            crops.crop_harvest(client,journal)
+        self.assertEqual(journal.observe.call_args.kwargs["status"],"partial")
+        journal.submit.assert_not_called()
+        client.click.assert_not_called()
+
+    def test_ranch_pin_fades_or_keeps_flickering(self):
+        from azur import daily_tasks as daily
+        pin = {"ranch":(1664,874)}
+        for samples, expected in (([pin,{},{}],(None,True)),
+                                  ([{},pin,pin],((1664,874),True)),
+                                  ([pin,{},pin,{},pin],(None,False))):
+            client = Mock()
+            with patch.object(daily,"home_yield_targets",side_effect=samples), \
+                 patch.object(daily,"home_actions",return_value={"奇波牧场":(1666,1008)}), \
+                 patch.object(daily.time,"sleep"):
+                self.assertEqual(daily.stable_ranch_target(client,"hub")[1:],expected)
+            client.click.assert_not_called()
+
     def test_crop_bag_tolerates_only_ocr_jitter(self):
         from azur.home_crops import same_crop_bag
         at = (1395,975)
@@ -26,6 +62,44 @@ class HomeProductionTests(unittest.TestCase):
     def setUp(self):
         self.mill=hp.policies()[hp.MILL]
         self.workshop=hp.policies()[hp.WORKSHOP]
+
+    def test_editor_ignores_caret_artifacts_and_ambiguous_numbers(self):
+        for labels in (["1od"], ["10d"], ["101"], ["100","1"], ["100"]):
+            with patch.object(hp,"rows",return_value=[(s,(37,30)) for s in labels]), \
+                 patch.object(hp,"top_amount_editor",return_value=(1758,30)):
+                self.assertEqual(bool(hp.entered_amount("frame",100)),labels==["100"])
+        with patch.object(hp,"rows",return_value=[("100",(37,30))]), \
+             patch.object(hp,"top_amount_editor",return_value=None):
+            self.assertFalse(hp.entered_amount("other page",100))
+
+    def test_third_batch_timeout_preserves_jobs_without_third_submission(self):
+        client=Mock()
+        quote=hp.Quote("玉米粉",1,1000,1,(80,90),None,(1,1),None,None,((3000,3),),True)
+        with tempfile.TemporaryDirectory() as tmp, patch.object(hp,"frame_file"), \
+             patch.object(hp,"queue_counts",return_value={0:(100,100),1:(100,100)}), \
+             patch.object(hp,"free_slots",return_value=2),patch.object(hp,"native_quote",return_value=quote), \
+             patch.object(hp,"stock_one",return_value="unit"), \
+             patch.object(hp,"native_quantity",side_effect=ScreenTimeout("digits")):
+            journal=Journal("daily",Path(tmp))
+            for i in range(2):
+                journal.save(f"home-mill/job-{i}",status="queued",quantity=100,recipe="玉米粉",slot=i)
+            with self.assertRaises(ScreenTimeout):
+                hp.native_jobs(client,journal,hp.MILL,self.mill,"frame",quote)
+            rows=Journal("daily",Path(tmp)).rows
+            self.assertNotIn("home-mill/job-2",rows)
+            self.assertEqual((rows[hp.MILL]["quantity"],rows[hp.MILL]["remaining"]),(200,200))
+            self.assertEqual(rows[hp.MILL]["reason"],"quantity_unreadable")
+            self.assertEqual(len(hp.station_jobs(journal,self.mill)),2)
+            client.click.assert_not_called()
+
+    def test_workshop_handles_obscured_number_27_only_on_aligned_row(self):
+        pair=[("NO.26",(606,435)),("NO.28",(1302,434))]
+        with patch.object(hp,"rows",return_value=pair):
+            self.assertEqual(hp.occupied_workshop_tile("frame",self.workshop),(318,493))
+        for invalid in (pair+[pair[0]], pair+[("NO.27",(950,492))], pair[:1],
+                        [pair[0],("NO.28",(1302,470))]):
+            with patch.object(hp,"rows",return_value=invalid):
+                self.assertIsNone(hp.occupied_workshop_tile("frame",self.workshop))
 
     def test_busy_needs_recognized_slot_positions(self):
         with patch.object(hp,"rows",return_value=[("7/100",(350,595)),("0/100",(350,694)),
@@ -48,6 +122,20 @@ class HomeProductionTests(unittest.TestCase):
         client.click.assert_not_called()
         self.assertEqual(result["status"],"skipped_busy")
         self.assertEqual(result["quantity"],0)
+
+    def test_workshop_waits_for_goods_on_correct_station(self):
+        client=Mock()
+        def wait(check, **kwargs):
+            self.assertFalse(check("wrong"))
+            self.assertTrue(check("loaded"))
+            return "loaded"
+        client.wait.side_effect=wait
+        with patch.object(hp,"label",side_effect=lambda f,*args:None if f=="opening" else (934,201)), \
+             patch.object(hp,"confirmed_building",side_effect=lambda f,p:f=="loaded"), \
+             patch.object(hp,"goods_selected",return_value=True), \
+             patch.object(hp,"editor_open",side_effect=lambda f,p:f=="loaded"):
+            self.assertEqual(hp.open_workshop_goods(client,"opening",self.workshop),"loaded")
+        client.click.assert_not_called()
 
     def test_hidden_workshop_from_two_numbered_neighbours(self):
         anchors=[("NO.27",(954,835)),("NO.28",(1301,836))]
@@ -261,6 +349,7 @@ class HomeProductionTests(unittest.TestCase):
                 patch("azur.daily_tasks.open_home_hub",return_value="hub"), \
                 patch("azur.home_production.open_buildings",return_value="building"), \
                 patch("azur.daily_tasks.home_yield_targets",return_value={}), \
+                patch("azur.daily_tasks.home_actions",return_value={"奇波牧场":(1666,1008)}), \
                 patch("azur.daily_tasks.building_collect_target",return_value=None), \
                 patch("azur.daily_tasks.home_hub_empty",return_value=False), \
                 patch("azur.daily_tasks.time.sleep"), \

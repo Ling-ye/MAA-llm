@@ -16,6 +16,26 @@ from azur.daily_tasks import free_gift
 
 
 class AzurWorkflowTest(unittest.TestCase):
+    def test_refill_preview_distinguishes_game_days_and_purchase_from_refill(self):
+        from scheduled_review import cloud_review
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, MAA_RUNTIME_ROOT=tmp), \
+             patch.object(azur_workflow,"game_day",return_value="2026-12-22"):
+            old=Journal("daily-2026-12-14")
+            old.save("home-refill-seeds",status="pending")
+            original=old.path.read_bytes()
+            today=Journal("daily-2026-12-22")
+            today.save("home-shop",status="verified")
+            for state in ("not_recorded","pending","unknown","verified"):
+                if state!="not_recorded":
+                    today.save("home-refill-seeds",status=state)
+                report,_=azur_workflow.main(["daily","--stage","home-refill-seeds"])
+                review=report["refill_review"]
+                self.assertEqual(review,cloud_review(Path(tmp),"azur","2026-12-22")["refill_review"])
+                self.assertEqual((review["shop"],review["refill"]),("verified",state))
+                self.assertEqual(review["unresolved_today"],["home-refill-seeds"] if state in ("pending","unknown") else [])
+                self.assertFalse(report["input_sent"])
+            self.assertEqual(old.path.read_bytes(),original)
+
     def test_default_daily_work_orders_final_reward_checks_after_every_job(self):
         order = []
         def step(name):
