@@ -105,6 +105,25 @@ class ScheduledDailyTests(unittest.TestCase):
             self.assertEqual(plan["ledger_review"]["check_before_input"], ["targeted-study"])
             self.assertNotIn("reviewed_material_batch", plan)
 
+    def test_ark_excess_sanity_in_report_keeps_partial_and_real_balance(self):
+        data = self.review("arknights", status="partial",
+                           stamina=dict(remaining=475, max=210, unit="理智", evidence="proof.json"))
+        evidence = batch.facts(self.root, data, "arknights", DAY, NOW, 3)
+        self.assertEqual(evidence["status"], "partial")
+        self.assertEqual(evidence["stamina"]["remaining"], 475)
+        output = batch.report("方舟", evidence)
+        self.assertIn("超过自然恢复上限 265 点", output)
+        self.assertIn("按生效的作战计划", output)
+
+    def test_ark_partial_old_stage_still_exposes_current_gaps(self):
+        data = self.review("arknights", status="partial", progress="DS-7 已关闭")
+        with patch("mumu_daily.rerun_plan", return_value={"status": "review_required", "stage": "UR-6"}), \
+             patch("ark_events.agenda", return_value=[{"tasks": "任务页", "shop": "商店页", "battle_until": None}]):
+            result = batch.facts(self.root, data, "arknights", DAY, NOW, 3)
+        self.assertEqual(result["status"], "partial")
+        for name in ["UR-6", "DS-7", "任务页", "商店页"]:
+            self.assertIn(name, result["progress"])
+
     def test_ark_complete_needs_friend_and_current_rerun_not_old_stage(self):
         data = self.review("arknights")
         plan = {"status": "review_required", "stage": "UR-6"}
@@ -124,6 +143,14 @@ class ScheduledDailyTests(unittest.TestCase):
                 self.assertEqual(ark["verified_today"]["sanity-event-stage"],
                                  {"stage": "UR-6", "completed_runs": 2})
                 self.assertEqual(batch.facts(self.root, data, "arknights", DAY, NOW, 3)["status"], "complete")
+
+                plan["repeat_until_low"] = True
+                self.assertEqual(batch.facts(self.root, data, "arknights", DAY, NOW, 3)["status"], "partial")
+                rows["sanity-event-stage"]["continuous"] = True
+                for exhausted, expected in ((False, "partial"), (True, "complete")):
+                    with patch("ark_rerun.batch_summary", return_value={"exhausted": exhausted}) as summary, \
+                         patch("mumu_daily.batch_summary", summary):
+                        self.assertEqual(batch.facts(self.root, data, "arknights", DAY, NOW, 3)["status"], expected)
 
     def test_gf2_record_checks_full_coverage_even_when_orders_are_full(self):
         self.step("next")

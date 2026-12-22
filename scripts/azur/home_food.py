@@ -224,6 +224,8 @@ def run_food(client, journal, phase):
     key = COOK_KEY if phase=="cook" else FEED_KEY
     journal.require_resolved(key)
     prior = journal.rows.get(key, {})
+    if phase=="feed" and prior.get("do_not_repeat"):
+        return prior
     remaining = None
     if prior.get("status") == "verified":
         if phase == "feed":

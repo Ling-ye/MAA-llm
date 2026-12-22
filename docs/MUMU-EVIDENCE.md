@@ -166,6 +166,10 @@
 - 结束后提供不同的新 result 截图，保留相同 stage/event/mode/时间窗，填 completed_runs 和 observed_sanity_spent。数量/费用不符或提交状态不明，留 unknown 和实测证据，不重开关卡。战斗窗口截止后不预约新动作；符合证据的同日已完成结果仍可核验。
 - 不让临时活动、历史观察或战斗 cutoff 成为其他关卡的默认授权。
 
+**UR-6 逐批预约**仅在本地已明确授权、启用 repeat_until_low 和 scheduled_rerun 时使用。第一批省略 prior_batch。每批 verify 用 primary 保存战后余额，用 result 保存结算，填写 sanity_after。若有可核实的自然恢复另填 natural_recovery，无法解释的差额停止复核。status 的对应项目 batches 汇总本日已验收场数、扣费和末次余额。exhausted 为真即停止。
+
+仍够一场时先看本次实机，再以新的关卡与活动窗口证据预约下一批，facts.prior_batch 必须是已核验上批的 batches.last_batch。上批完整封存在同一账本 history 中，禁止删除或重置。历史 verified 仅表示该批已经结算。遇到过期、换日、身份改变、失败、unknown、reserved 或差额不明时不继续。
+
 所有新账本存 `state/mumu/`、与旧执行入口共用本地 pipeline.lock；直接游戏操作仍由监督者确保同一时间只有唯一操作者。不要将状态、配置、证据、账号或实际收据提交至 Git。收据追踪过程，并不会将监督操作变成无人值守能力。
 
 ## 明日方舟逐槽公招补位
@@ -182,4 +186,4 @@
 1. 在官服专用实例复核完整画面、战前补给标题、当天档号和免费领取按钮。用装有 Pillow 的 Python 和普通全帧探针预约 `prewar-signin`，在原 facts 增加整数 `slot` 和原图按钮中心 `confirm_xy: [X,Y]`。仅支持已核对的 1920×1080 右侧领取列。使用该探针单次 `tap --game gf2 --item prewar-signin --reviewed-frame --probe-proof <探针> --xy X Y`。不使用导航锚点代领。
 2. 点击前检查同一进程、完整活动菜单文字区、同一奖励行和红色按钮。若脚本明确产生点击前拒绝凭据，先保留原因并 `mark-unknown`。只有原证据和拒绝凭据完整且当日无签到提交时，独立原生阶段才可继续。拒绝不算完成。
 3. 恢复时，人工核查原预检确实在输入前失败、同一账号当天同一档仍可领。用新探针及新的预约审核文件，增加 `facts.reviewed_preinput_rejection=true`，执行 `python scripts/mumu_daily.py recover-prewar --game gf2 --item prewar-signin --review <审核文件>`。它只重新预约一次，保留原单在 history。历史旧单也必须有原探针和完整输入记录。任何签到输入、未核实的点击或账号不明均不重试。
-4. 按第一步绑定新预约点击。验收提供同档已领取主图、`reward` 弹窗、同一 `slot` 和 `current_signin_claimed=true`。只有看见两张证据才能核销。
+4. 按第一步绑定新预约点击。人工看清「获得道具」和「点击空白处关闭」后，保留弹窗证据。仅当该签到是唯一预约、当天同一实例和原提交坐标均匹配时，才可凭新探针 `--anchor 810 908 1110 982` 在 `--xy 960 945` 用 `--navigation` 关闭一次。验收提供同档已领取主图、`reward` 弹窗、同一 `slot` 和 `current_signin_claimed=true`。只有看见两张证据才能核销。

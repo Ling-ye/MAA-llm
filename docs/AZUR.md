@@ -236,6 +236,8 @@ CloudShell 可见的 1020 退出提示是云游戏会话断开，不是锁屏证
 
 ### 家园补给
 
+**投喂超时后复核**。仅在当天唯一未决项为波波饼投喂且原餐桌仍打开时使用。先用 `python scripts/azur_workflow.py reconcile-dining` 预览。获准复核后加 `--execute`，只连接已有窗口取两帧，不点击。仅探索暂停时沿用日常的 `--while-exploration-paused`。要求原意图、档次、容量和库存扣减完全吻合，原卡仍有正库存，其他卡数量不变。缺证据保留原单。通过后仅记 `partial`（退出码 2），原回执保留，当天禁止重投。餐盘和饱腹值未验收，不能报全部成功。
+
 只处理三项时先预览 `python scripts/azur_workflow.py daily --stage home-shop --stage home-refill-seeds --stage home-feed-bobo`。实机需本次授权、原配置及共享账本。仅探索暂停时加 `--while-exploration-paused`，启动和执行参数见下方。默认日常不制作波波饼。单独的 `home-cook-bobo` 仍需另行授权。
 
 - 购物后先查全货架回执，同游戏日已核实清单的补跑不重新进入店铺。旧补种未决时不重按；仅在核实两帧安全场景后才允许独立补饼。其他未决、接管和 STOP 仍阻止操作。

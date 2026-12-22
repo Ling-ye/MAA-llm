@@ -164,6 +164,66 @@ def receipt(before, after):
                 fullness_before=before.fullness, fullness_after=after.fullness, capacity=after.capacity)
 
 
+def delayed_transfer(before, after, intent):
+    """An exact inventory debit prevents replay even if the animals have eaten since."""
+    order=before.order()
+    if not order:
+        raise ValueError("No original order")
+    value,qty,_=order
+    if intent!={"item":"波波饼","quantity":qty,"per_cookie":value}:
+        raise ValueError("Dining order mismatch")
+    counts={v:n for v,(n,_) in before.bags.items()}
+    counts[value]-=qty
+    if (not counts[value] or before.capacity!=after.capacity
+            or counts!={v:n for v,(n,_) in after.bags.items()}):
+        raise ValueError("No exact positive remaining dining inventory")
+    return {"status":"partial","item":"波波饼","quantity":qty,"per_cookie":value,
+            "owned_before":before.bags[value][0],"owned_after":counts[value],
+            "fullness_before":before.fullness,"fullness_observed":after.fullness,
+            "capacity":after.capacity,"inventory_debit_verified":True,"plate_verified":False,
+            "do_not_repeat":True,"reason":"延时复核库存扣减吻合，未核实即时餐盘和饱腹值变化"}
+
+
+def review_dining(journal, first, second, *, execute=False):
+    import json
+    from pathlib import Path
+    from PIL import Image
+    from uuid import uuid4
+    from .state import timestamp,frame_file
+    from .home_food import FEED_KEY
+    from runner import atomic_json,game_day
+    row=journal.rows.get(FEED_KEY,{})
+    if row.get("status")!="pending" or journal.path.stem!="daily-"+game_day():
+        raise ValueError("No current pending dining order")
+    folder=Path(row["evidence"]).resolve(strict=True)
+    if folder.parent != (journal.root/"evidence/azur").resolve():
+        raise ValueError("Unexpected dining proof directory")
+    for name in ("receipt.json", "before.png"):
+        if (folder/name).resolve(strict=True) != folder/name:
+            raise ValueError("Unexpected dining proof link")
+    if json.loads((folder/"receipt.json").read_bytes())!={"task":FEED_KEY,**row}:
+        raise ValueError("Original pending receipt changed")
+    with Image.open(folder/"before.png") as im:
+        before=read_table(im)
+    after=read_table(first)
+    if after!=read_table(second):
+        raise ValueError("Dining views disagree")
+    fields=delayed_transfer(before,after,row["intent"])
+    if not execute:
+        return fields
+    if (journal.path.stem!="daily-"+game_day()
+            or json.loads(journal.path.read_bytes())!=journal.rows):
+        raise ValueError("Daily state changed during review")
+    dest=folder.parent/uuid4().hex
+    frame_file(first,dest/"observed.png")
+    frame_file(second,dest/"after.png")
+    if journal.path.stem != "daily-" + game_day() or json.loads(journal.path.read_bytes()) != journal.rows:
+        raise ValueError("Daily state changed while saving evidence")
+    data=dict(fields,original=row,evidence=str(dest),time=timestamp())
+    atomic_json(dest/"receipt.json",{"task":FEED_KEY,**data})
+    return journal.save(FEED_KEY,**data)
+
+
 def second_stack(journal):
     """Only consider a different grade already visible in the original result."""
     from pathlib import Path
@@ -192,7 +252,7 @@ def transfer(client, journal, frame, *, remaining=None):
     from runner import game_day
     key = FEED_KEY if not remaining else FEED_KEY + "/remaining-" + str(remaining[0])
     journal.require_resolved(key)
-    if journal.rows.get(key, {}).get("status") == "verified":
+    if journal.rows.get(key, {}).get("status") == "verified" or journal.rows.get(key,{}).get("do_not_repeat") is True:
         return journal.rows[key]
     view = read_table(frame)
     if remaining and (remaining != second_stack(journal) or len(view.bags) != 1

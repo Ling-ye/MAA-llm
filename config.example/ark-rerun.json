@@ -1,5 +1,7 @@
 {
   "enabled": false,
+  "repeat_until_low": false,
+  "review_events": false,
   "event": "未许之地复刻",
   "stage": "UR-6"
 }

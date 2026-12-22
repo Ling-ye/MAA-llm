@@ -742,9 +742,17 @@ def gesture(root, guest, action, receipt, xy, *, reviewed, navigation, item, aut
             from mumu_daily import current_items, load_record
             reserved = [name for name in current_items(root, "gf2", utcnow())
                         if (load_record(root, "gf2", name, utcnow()) or {}).get("status") == "reserved"]
-            if reserved in (["echo-plan-signin"], ["rest-room-order"]):
+            if reserved in (["echo-plan-signin"], ["rest-room-order"], ["prewar-signin"]):
                 last = load(unresolved(root))
                 origin = load_record(root, "gf2", reserved[0], utcnow())["before"]
+                if reserved == ["prewar-signin"]:
+                    from mumu_daily import game_day
+                    need(origin.get("day") == game_day(utcnow()) and
+                         isinstance(last.get("xy"), list) and len(last["xy"]) == 2 and
+                         last.get("slot") == origin.get("facts", {}).get("slot") and
+                         origin.get("facts", {}).get("confirm_xy") == last["xy"] and
+                         type(origin.get("facts", {}).get("slot")) is int and
+                         last.get("action") == "tap", "Need the exact submitted prewar claim")
                 need(last.get("item") == reserved[0] and last.get("status") == "captured_unverified"
                      and origin.get("guest_identity") == expected["identity"]
                      and last["probe_sha256"] == load(contained(root, origin["guest_proof"]["path"]))["integrity_sha256"]
@@ -956,6 +964,9 @@ def gesture(root, guest, action, receipt, xy, *, reviewed, navigation, item, aut
         submission = {"status":"reserved_no_replay", "action":action, "game":guest.game,
                       "item":item, "probe_sha256":key_probe["integrity_sha256"],
                       "submitted_at":utcnow().isoformat()}
+        if item == "prewar-signin":
+            submission["xy"] = list(xy)
+            submission["slot"] = before["facts"].get("slot")
         if source_latch is not None and (source_claim or item != "daily-rewards"):
             need(not used.exists(), "this reviewed probe already has a guest submission")
             need(game_day(utcnow()) == source_day, "game day changed before source claim")

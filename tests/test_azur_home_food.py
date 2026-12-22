@@ -8,6 +8,55 @@ from azur import home_food as food
 
 
 class FoodPolicyTests(unittest.TestCase):
+    def test_delayed_feed_keeps_original_and_rejects_changed_page(self):
+        import json
+        import tempfile
+        from PIL import Image
+        from azur.bobo_table import Table, review_dining
+        from azur.state import Journal
+        from runner import game_day
+        with tempfile.TemporaryDirectory() as tmp:
+            journal = Journal("daily-" + game_day(), Path(tmp))
+            folder = Path(tmp) / "evidence/azur/original"
+            folder.mkdir(parents=True)
+            image = Image.new("RGB", (64, 64))
+            image.save(folder / "before.png")
+            row = journal.save(food.FEED_KEY, status="pending", evidence=str(folder),
+                               intent={"item": "波波饼", "quantity": 2, "per_cookie": 55})
+            receipt = json.dumps({"task": food.FEED_KEY, **row})
+            (folder / "receipt.json").write_text(receipt, encoding="utf8")
+            before = Table(890, 1000, {}, {55: (20, 404)})
+            after = Table(700, 1000, {}, {55: (18, 404)})
+            with patch("azur.bobo_table.read_table", side_effect=[before, after, before]):
+                with self.assertRaisesRegex(ValueError, "disagree"):
+                    review_dining(journal, image, image, execute=True)
+            self.assertEqual(journal.rows[food.FEED_KEY], row)
+            with patch("azur.bobo_table.read_table", side_effect=[before, after, after]), patch(
+                    "azur.state.frame_file", side_effect=lambda im, path: path.parent.mkdir(exist_ok=True)):
+                result = review_dining(journal, image, image, execute=True)
+            self.assertEqual(result["status"], "partial")
+            self.assertTrue(result["do_not_repeat"])
+            self.assertEqual(result["original"], row)
+            self.assertEqual((folder / "receipt.json").read_text(encoding="utf8"), receipt)
+            with self.assertRaisesRegex(ValueError, "No current pending"):
+                review_dining(journal, image, image, execute=True)
+
+    def test_delayed_feed_exact_debit_does_not_claim_full_verification(self):
+        from azur.bobo_table import Table,delayed_transfer,transfer
+        before=Table(890,1000,{78:10},{55:(20,404)})
+        intent={"item":"波波饼","quantity":2,"per_cookie":55}
+        result=delayed_transfer(before,Table(700,1000,{78:8},{55:(18,404)}),intent)
+        self.assertEqual(result["status"],"partial")
+        self.assertFalse(result["plate_verified"])
+        for invalid in ({},{55:(19,404)},{55:(18,404),78:(5,500)}):
+            with self.assertRaises(ValueError):
+                delayed_transfer(before,Table(700,1000,{},invalid),intent)
+        client=Mock()
+        journal=Mock(rows={food.FEED_KEY:result})
+        self.assertEqual(food.fill_bobo_trough(client,journal),result)
+        self.assertEqual(transfer(client,journal,None),result)
+        self.assertFalse(client.mock_calls)
+
     def test_no_visible_cookie_is_not_zero_stock_and_does_not_block_return(self):
         from azur.bobo_table import Table
         client,journal=Mock(),Mock(rows={})

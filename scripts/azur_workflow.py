@@ -124,6 +124,9 @@ def main(argv=None):
     recover_harvest = sub.add_parser("reconcile-building-harvest",help="offline: verify original pending harvest plus return frame")
     recover_harvest.add_argument("--after",type=Path,required=True)
     recover_harvest.add_argument("--execute",action="store_true",help="Record audit only; no game input")
+    dining = sub.add_parser("reconcile-dining", help="Review a pending transfer on the already open dining page")
+    dining.add_argument("--execute", action="store_true", help="Capture two frames and save partial evidence only")
+    dining.add_argument("--while-exploration-paused", action="store_true")
     recover_shop = sub.add_parser("reconcile-seed-shelf",help="offline: recheck the original full shelf scan")
     recover_shop.add_argument("--execute",action="store_true",help="Store audited coverage only; no game input")
     assets = sub.add_parser("prepare", help="verify external assets")
@@ -186,6 +189,20 @@ def main(argv=None):
     if args.action == "record-home-queue":
         from azur.home_production import record_home_queue
         return record_home_queue(runtime_root(),args.stage,args.before,args.after,args.execute),0
+    if args.action == "reconcile-dining":
+        from azur.home_food import FEED_KEY
+        if not args.execute:
+            prior = Journal("daily-" + game_day()).rows.get(FEED_KEY, {})
+            return {"mode": "preview", "status": prior.get("status", "not_recorded"),
+                    "input_sent": False, "requires_open_dining_page": True}, 0
+        from azur.bobo_table import review_dining
+        from azur.session import connect
+        with connect(False, start=False, allow_daily_under_exploration_pause=args.while_exploration_paused) as client:
+            journal = Journal("daily-" + game_day())
+            if unresolved_daily(journal) != {FEED_KEY} or journal.rows[FEED_KEY]["status"] != "pending":
+                raise ValueError("Only a single pending dining order may be reviewed")
+            result = review_dining(journal, client.frame(), client.frame(), execute=True)
+            return {**result, "input_sent": False}, 2
     if args.action == "reconcile-seed-shelf":
         import os
         from runner import exclusive_lock

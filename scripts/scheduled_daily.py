@@ -15,6 +15,7 @@ import launch_memory
 from ark_rerun import rerun_plan
 from scheduled_review import AZUR_SUPPLIES, inspect_game, overview
 from game_report import HEADER, report, review_rows
+import ark_events
 from project_paths import PROJECT, config_path, runtime_root
 from runner import TZ, atomic_json, exclusive_lock, game_day
 
@@ -339,10 +340,22 @@ def facts(root, record, game, day, timestamp, max_attempts):
         gaps = []
         if review.get("input_blocked") or review.get("check_before_input"):
             gaps.append("存在未决或无法核验的原始回执")
+        if game == "arknights":
+            notice = ark_events.sanity_note(stamina_value, capacity)
+            if notice:
+                stable_stamina["notice"] = notice
         if game == "arknights" and not review.get("input_blocked"):
             from mumu_daily import load_record
             required = {"friend-visit": "好友访问"}
             plan = review["rerun"]
+            events = review.get("event_review", [])
+            if events:
+                checked, missing = ark_events.review_pages(
+                    events, record.get("event_pages"),
+                    lambda value: ark_events.archived_page(root, value, timestamp))
+                stable["event_pages"] = checked
+                if missing:
+                    gaps.append("活动页缺独立证据 " + "、".join(missing))
             if plan["status"] == "review_required":
                 required["sanity-event-stage"] = plan["stage"]
             for key, label in required.items():
@@ -354,10 +367,15 @@ def facts(root, record, game, day, timestamp, max_attempts):
                     if (row.get("status") != "verified" or before.get("stage") != plan["stage"]
                             or before.get("scheduled_rerun") is not True):
                         gaps.append(label + " 本轮代理未核实")
+                    elif plan.get("repeat_until_low"):
+                        from ark_rerun import batch_summary
+                        if not row.get("continuous") or not batch_summary(row)["exhausted"]:
+                            gaps.append(label + " 仍需核实逐批结算和不足 21 的余额")
                 elif row.get("status") not in {"verified", "observed_already_done"}:
                     gaps.append(label + "未核实")
-        if gaps and stable["status"] == "complete":
-            stable["status"] = "partial"
+        if gaps and (game == "arknights" or stable["status"] == "complete"):
+            if stable["status"] == "complete":
+                stable["status"] = "partial"
             stable["progress"] = "、".join(gaps) + "。" + progress
     if game == "gf2":
         orders = record.get("daily_orders")
@@ -457,11 +475,21 @@ def route_plan(game, hits, policy, day=None, now=None):
     if game in MANUAL_CHECKLIST:
         result["manual_checklist"] = list(MANUAL_CHECKLIST[game])
     if game == "arknights":
-        result["rerun"] = rerun_plan(now)
-        if result["rerun"]["status"] == "review_required":
-            result["manual_checklist"].insert(0, "未许之地复刻仅普通 UR-6 交叉航线，聚酸酯组。先看作战截止和代理资格，核对 21 理智/次及当前上限。按 docs/MUMU-EVIDENCE.md 预约 sanity-event-stage，scheduled_rerun=true，原生代理至不足一次。遇异常或到期停刷，不换关、不补体。")
+        result["weekly_review"] = ark_events.weekly_checks(now)
+        events = result["event_review"] = ark_events.agenda(now)
+        plan = result["rerun"] = rerun_plan(now)
+        battle = "没有开放的已配置复刻关，跳过战斗，不换关。"
+        if plan["status"] == "review_required":
+            mode = ("逐批单独预约至不足 21 理智，下一批 prior_batch 使用上批已验收的 last_batch"
+                    if plan.get("repeat_until_low") else "按实测上限原生代理一批")
+            battle = ("未许之地复刻仅普通 UR-6 交叉航线，聚酸酯组。先看作战截止和代理资格，核对 21 理智/次及当前上限。"
+                      f"按 docs/MUMU-EVIDENCE.md 预约 sanity-event-stage，scheduled_rerun=true，{mode}。"
+                      "核实扣费和余额，遇异常或到期停刷，不换关、不补体。")
+        lines = result["manual_checklist"]
+        if events:
+            lines[-1:-1] = [*ark_events.checklist(events), battle, "结算后复查新解锁活动奖励，任务和商店分别留图，再收日周奖励。"]
         else:
-            result["manual_checklist"].insert(0, "没有开放的已配置复刻关，跳过战斗，不换关。")
+            lines.insert(0, battle)
     if game == "endfield":
         from endfield_daily_scope import enabled
         for option, instruction in (

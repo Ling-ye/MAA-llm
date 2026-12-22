@@ -15,7 +15,7 @@ from gf2_zero_stamina import (
     DESTINY_SCOPE, DESTINY_START, destiny_scope,
     HERO_BRANCH_SCOPE, HERO_SCOPE, MATERIAL_SCOPE, daily_material_scope, MODES, QUOTAS, RESULT, SCOPE, activity_review, key_format, scope_key,
 )
-from ark_rerun import rerun_plan, check_scheduled_batch
+from ark_rerun import rerun_plan, check_scheduled_batch, begin_batch, batch_summary, check_balance
 from ark_recruit_refill import review_skip as recruit_refill_skip, review_slot as recruit_refill_review, slot_number
 from project_paths import config_path, require_execution, runtime_root
 from runner import game_lock, read_json
@@ -316,6 +316,8 @@ def reported_state(root, game, now):
                    "status": record["status"] if record else "unreviewed"}
             if game == "gf2" and material_reviewed(root, item, now, record):
                 row["resolution"] = "reviewed_no_submission"
+            if item == "sanity-event-stage" and record and record.get("continuous") and record["status"] == "verified":
+                row["batches"] = batch_summary(record)
             if record and "reason" in record:
                 row["reason"] = record["reason"]
         except (Blocked, OSError, ValueError, TypeError, KeyError):
@@ -733,6 +735,9 @@ def specific_review(item, stage, data, record):
                      and f["completed_runs"] == before["planned_runs"]
                      and f["observed_sanity_spent"] == f["completed_runs"] * before["sanity_per_run"],
                      "wrong stage/window/count/cost; inspect partial result without retry")
+                if record.get("continuous"):
+                    elapsed = stamp(data["screens"]["primary"]["captured_at"]) - stamp(record["before"]["at"])
+                    check_balance(before, f, elapsed.total_seconds())
     if item == "daily-free-box":
         need(f.get("location") == ["商城", "品质甄选", "周期礼包", "每日礼包"] and
              f.get("product") == "每日补给箱" and f.get("price_text") == "免费" and
@@ -965,7 +970,9 @@ def mutate(root, game, item, action, review, reason, now, *, authorize=require_e
                 need(obs.get("guest_proof") and obs["guest_identity"] == previous["history"][0]["before"]["guest_identity"]
                      and all(stamp(s["captured_at"]) > stamp(previous["reviewed_at"]) for s in obs["screens"].values()),
                      "Review the free tea again on the original guest after cancellation")
-            need(lf_recovery or recovery or refresh or cancelled_tea or not previous or previous["status"] == "observed_ineligible",
+            continuous = item == "sanity-event-stage" and begin_batch(previous, obs, now)
+            need(continuous or lf_recovery or recovery or refresh or cancelled_tea or not previous
+                 or previous["status"] == "observed_ineligible",
                  "existing attempt or prior completion; inspect and do not replay")
             if slot_number(item) is not None and previous:
                 need(previous.get("reason") == "no_permit",
@@ -1009,6 +1016,9 @@ def mutate(root, game, item, action, review, reason, now, *, authorize=require_e
                     "status": "reserved", "before": obs, "history": previous.get("history", []) if previous else []}
             if lf_recovery:
                 data["lf_original"] = previous["integrity_sha256"]
+            if continuous:
+                data["continuous"] = True
+                data["history"] = [previous] if previous else []
             if recovery or refresh or cancelled_tea:
                 data["history"] = [previous]
             if item == "squad-duty-order":

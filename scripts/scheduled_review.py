@@ -22,6 +22,13 @@ def mumu_review(root, game, now):
             step for step in ("recruit", "infrast", "mall", "final-awards")
             if (native / f"arknights-{day}.operations.{step}.attempt.json").exists()]
         from mumu_daily import load_record
+        import json
+        award = native / f"arknights-{day}.operations.final-awards.attempt.json"
+        if award.is_file():
+            result["award_attempt"] = json.loads(award.read_text(encoding="utf-8-sig")).get("status", "unknown")
+        from ark_events import agenda, weekly_checks
+        result["weekly_review"] = weekly_checks(now)
+        result["event_review"] = agenda(now)
         result["rerun"] = state["rerun"]
         # Re-read sealed receipts independently of the first report, which may predate recovery.
         verified = {}
@@ -33,6 +40,10 @@ def mumu_review(root, game, now):
             if key == "sanity-event-stage":
                 if row["before"]["facts"].get("scheduled_rerun") is not True:
                     continue
+                if row.get("continuous"):
+                    from ark_rerun import batch_summary
+                    verified[key] = batch_summary(row)
+                    continue
                 fields = ("stage", "completed_runs", "observed_sanity_spent", "sanity_after")
             elif key == "friend-visit":
                 fields = ("visit_count", "credit_visible")
@@ -42,8 +53,12 @@ def mumu_review(root, game, now):
         result["verified_today"] = verified
         result["review_order"] = ["public-recruit", "base", "reception", "friend-visit",
                                   "credit-claim", "credit", "mail", "expiring-medicine-review"]
+        if any(event["battle_until"] for event in result["event_review"]):
+            result["review_order"].append("检修单与蚀刻章缺项")
         if state["rerun"]["status"] == "review_required":
             result["review_order"].append("sanity-event-stage")
+        for event in result["event_review"]:
+            result["review_order"].extend([event["tasks"], event["shop"]])
         result["review_order"].extend(["event-pages-review", "daily-rewards", "weekly-rewards"])
     else:
         from mumu_daily import GF2_DAILY_REQUIRED, GF2_WEEKLY_CHECKS
@@ -97,7 +112,8 @@ def cloud_review(root, game, day):
             "check_before_input": [k for k, row in rows.items()
                                    if row.get("status") in {"pending", "unknown"} or row.get("mutation_open")],
             "do_not_repeat": [k for k, row in rows.items()
-                              if row.get("status") in {"verified", "collected", "pending", "unknown", "queued"}],
+                              if row.get("do_not_repeat") is True or row.get("status") in
+                              {"verified", "collected", "pending", "unknown", "queued"}],
             "review_free_training": review_training,
             "home": home_verified(rows),
             "production": {key: {k: row[k] for k in ("status", "quantity", "requested", "produced", "reason") if k in row}

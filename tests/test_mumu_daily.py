@@ -59,6 +59,52 @@ class MuMuDailyTests(unittest.TestCase):
                         self.now + dt.timedelta(seconds=seconds),
                         authorize=lambda _: None, bind=lambda _: self.binding)
 
+    def test_ur6_multi_batch(self):
+        import ark_rerun as ar
+        self.now = dt.datetime.fromisoformat(ar.START) + dt.timedelta(hours=1)
+        profile = dict(enabled=True, stage="UR-6", event=ar.EVENT, repeat_until_low=True)
+        plan = ar.rerun_plan(self.now, profile)
+        item, game = plan.pop("item"), "arknights"
+        self.assertFalse(ar.rerun_plan(self.now, dict(profile, repeat_until_low=False))["repeat_until_low"])
+
+        def reserve(t, balance, **fields):
+            r = self.review(item, game=game, seconds=t, **plan, scheduled_rerun=True,
+                            reviewed_batch_limit=10, natural_sanity_before=balance,
+                            planned_runs=min(10, balance//21), **fields)
+            r["screens"]["event_window"] = self.frame(self.now + dt.timedelta(seconds=t))
+            self.call(item, "reserve", r, t, game)
+
+        def verify(t, count, balance):
+            r = self.review(item, game=game, seconds=t, **plan, completed_runs=count,
+                            observed_sanity_spent=21*count, sanity_after=balance)
+            r["screens"]["result"] = self.frame(self.now + dt.timedelta(seconds=t))
+            self.call(item, "verify", r, t, game)
+            return ar.batch_summary(m.load_record(self.root, game, item, self.now))
+
+        with patch("ark_rerun.rerun_plan", return_value=plan):
+            with self.assertRaises(m.Blocked):
+                reserve(0, 685, prior_batch="")
+            reserve(0, 685)
+            with self.assertRaises(m.Blocked):
+                reserve(1, 475)
+            with self.assertRaises(m.Blocked):
+                verify(2, 10, 472)
+            first = verify(3, 10, 475)
+            self.assertFalse(first["exhausted"])
+            for n, digest in ((475, "wrong"), (685, first["last_batch"])):
+                with self.assertRaises(m.Blocked):
+                    reserve(4, n, prior_batch=digest)
+            with patch("ark_rerun.rerun_plan", return_value=dict(plan, repeat_until_low=False)):
+                with self.assertRaises(m.Blocked):
+                    reserve(4, 475, prior_batch=first["last_batch"])
+            for t, n, runs in ((5,475,10), (7,265,10), (9,55,2)):
+                reserve(t, n, prior_batch=first["last_batch"])
+                first = verify(t+1, runs, n-21*runs)
+            self.assertEqual((first["batches"], first["completed_runs"], first["observed_sanity_spent"],
+                              first["sanity_after"], first["exhausted"]), (4, 32, 672, 13, True))
+            with self.assertRaises(m.Blocked):
+                reserve(11, 21, prior_batch=first["last_batch"])
+
     def install_completion_receipts(self, items=None, *, facts=None):
         # Synthetic, sealed receipts only. No application API, host, or ADB.
         for item in items if items is not None else (*m.GF2_DAILY_REQUIRED, *m.GF2_WEEKLY_CHECKS):

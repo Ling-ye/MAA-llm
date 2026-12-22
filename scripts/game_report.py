@@ -106,7 +106,7 @@ def report(label, evidence):
         rows.append(("剩余体力", stamina["unit"], "", "未核实", "无有效读数"))
     else:
         capacity = f'/{stamina["max"]}' if stamina["max"] is not None else ""
-        rows.append(("剩余体力", stamina["unit"], f'{stamina["remaining"]}{capacity} {stamina["unit"]}', "", ""))
+        rows.append(("剩余体力", stamina.get("notice", stamina["unit"]), f'{stamina["remaining"]}{capacity} {stamina["unit"]}', "", ""))
     activity = evidence["activity_rewards"]
     if activity["status"] == "claimed_all":
         rows.append(("每日活跃奖励", activity["detail"], "已领齐", "", ""))

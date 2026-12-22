@@ -21,6 +21,7 @@ def rerun_plan(now=None, profile=None):
     if not dt.datetime.fromisoformat(START) <= now < dt.datetime.fromisoformat(END):
         return {"status": "outside_battle_window"}
     return {"status": "review_required", "event": EVENT, "stage": "UR-6",
+            "repeat_until_low": profile.get("repeat_until_low") is True,
             "material": "聚酸酯组", "battle_starts_at": START, "battle_ends_at": END,
             "sanity_per_run": 21, "item": "sanity-event-stage", "natural_only": True,
             "mode": "native-auto-deploy", "refill_or_retry": False}
@@ -38,3 +39,71 @@ def check_scheduled_batch(facts, now):
         raise ValueError("Review the current in-game batch limit")
     if facts["planned_runs"] != min(limit, facts["natural_sanity_before"] // plan["sanity_per_run"]):
         raise ValueError("Review the natural sanity and batch size")
+
+
+def check_balance(start, finish, elapsed):
+    from supervised_evidence import integer, need
+
+    gained = finish.get("natural_recovery", 0)
+    after = finish.get("sanity_after")
+    need(integer(after) and integer(gained) and 0 <= elapsed and gained <= 1 + int(elapsed // 360)
+         and after == start["natural_sanity_before"] - finish["observed_sanity_spent"] + gained,
+         "Review measured remaining sanity and natural recovery before another batch")
+
+
+def begin_batch(previous, obs, now):
+    """A new review must reference the last sealed settlement, even after a restart."""
+    from supervised_evidence import need, stamp
+
+    facts = obs["facts"]
+    enabled = facts.get("scheduled_rerun") is True and rerun_plan(now).get("repeat_until_low") is True
+    need(enabled or "prior_batch" not in facts, "Continuous UR-6 is not enabled")
+    if not enabled:
+        return False
+    need(all(stamp(s["captured_at"]) >= dt.datetime.fromisoformat(START) for s in obs["screens"].values()),
+         "Battle window evidence predates opening")
+    if not previous:
+        need("prior_batch" not in facts, "Unexpected prior batch")
+        return True
+    need(previous["status"] == "verified" and previous.get("continuous") is True and
+         previous["integrity_sha256"] == facts.get("prior_batch"), "Need last verified UR-6 receipt")
+    batch_summary(previous)
+    old, end = previous["before"], previous["after"]
+    need(old["binding"] == obs["binding"] and old["facts"]["stage"] == "UR-6" and
+         old["facts"].get("scheduled_rerun") is True and old["day"] == obs["day"],
+         "Wrong previous UR-6 reservation")
+    remaining = end["facts"]["sanity_after"]
+    fresh = stamp(obs["screens"]["primary"]["captured_at"])
+    gap = (fresh - stamp(end["screens"]["primary"]["captured_at"])).total_seconds()
+    need(remaining >= 21 and gap >= 0 and
+         all(stamp(end["at"]) < stamp(s["captured_at"]) for s in obs["screens"].values()) and
+         0 <= facts["natural_sanity_before"] - remaining <= 1 + int(gap // 360),
+         "Previous balance exhausted, changed or stale")
+    return True
+
+
+def batch_summary(record):
+    from supervised_evidence import need, seal, stamp
+
+    total = count = spent = 0
+    row = record
+    while row:
+        need(row["status"] == "verified" and row.get("continuous") is True and row == seal(row)
+             and row["period"] == record["period"] and row["item"] == "sanity-event-stage"
+             and row["game"] == "arknights", "Invalid UR-6 batch")
+        start, end = row["before"]["facts"], row["after"]["facts"]
+        need(start["stage"] == end["stage"] == "UR-6" and start.get("scheduled_rerun") is True
+             and end["completed_runs"] == start["planned_runs"] and
+             end["observed_sanity_spent"] == 21 * end["completed_runs"], "Unexpected stage or cost")
+        elapsed = stamp(row["after"]["screens"]["primary"]["captured_at"]) - stamp(row["before"]["at"])
+        check_balance(start, end, elapsed.total_seconds())
+        count += 1
+        total += end["completed_runs"]
+        spent += end["observed_sanity_spent"]
+        history = row["history"]
+        need(len(history) <= 1 and start.get("prior_batch") ==
+             (history[0]["integrity_sha256"] if history else None), "Broken batch chain")
+        row = history[0] if history else None
+    after = record["after"]["facts"]["sanity_after"]
+    return dict(stage="UR-6", batches=count, completed_runs=total, observed_sanity_spent=spent,
+                sanity_after=after, exhausted=after < 21, last_batch=record["integrity_sha256"])

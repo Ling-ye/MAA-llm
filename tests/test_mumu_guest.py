@@ -143,6 +143,48 @@ class CommissionTextTest(unittest.TestCase):
 
 
 class GuestCliTests(unittest.TestCase):
+    def test_prewar_dismiss_needs_exact_original_and_is_single_use(self):
+        from mumu_daily import game_day
+        try:
+            from PIL import Image, ImageDraw
+        except ImportError:
+            self.skipTest("needs Pillow for synthetic PNG")
+        pic = Image.new("RGB", (1920,1080), "#112233")
+        draw = ImageDraw.Draw(pic)
+        draw.rectangle((830,922,1070,962), fill="white")
+        draw.rectangle((1670,799,1810,866), fill="#b83333")
+        draw.rectangle((1725,820,1750,841), fill="white")
+        out = io.BytesIO()
+        pic.save(out, format="PNG")
+        self.image = out.getvalue()
+        _, start = self.cli("probe")
+        first = self.root / start["probe"]
+        meta = g.load(first)
+        name = "prewar-signin"
+        xy = [1740,832]
+        before = dict(day=game_day(g.utcnow()), facts=dict(slot=7,confirm_xy=xy),
+                      binding={k:self.cfg[k] for k in ("vm_index","serial")},
+                      guest_identity=meta["identity"],
+                      guest_proof={"path":start["probe"],"sha256":g.sha(first.read_bytes())})
+        with patch("mumu_daily.load_record", return_value={"status":"reserved","before":before}), patch(
+                "mumu_daily.current_items",return_value=[name]):
+            code, res = self.cli("tap","--probe-proof",start["probe"],"--reviewed-frame",
+                                 "--xy","1740","832","--item",name)
+            self.assertEqual(code,0,res)
+            _, anchor = self.cli("probe","--anchor","810","908","1110","982")
+            def close():
+                return self.cli("tap","--probe-proof",anchor["probe"],"--reviewed-frame",
+                                "--xy","960","945","--navigation")
+            before["facts"]["confirm_xy"] = [1740,610]
+            self.expect_blocked(close(),"exact submitted")
+            before["facts"]["confirm_xy"] = xy
+            before["facts"]["slot"] = 6
+            self.expect_blocked(close(),"exact submitted")
+            before["facts"]["slot"] = 7
+            self.assertEqual(close()[0],0)
+            self.expect_blocked(close(),"exact submitted")
+            self.assertEqual(len(self.inputs),2)
+
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
