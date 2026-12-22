@@ -5,6 +5,15 @@ from types import SimpleNamespace
 sys.path.insert(0,str(Path(__file__).resolve().parents[1] / 'scripts'))
 import ark_operations_v2 as a
 class OpsTests(unittest.TestCase):
+ def test_ready_category_requires_matching_caption_and_count(self):
+  def row(t,x,y):return dict(text=t,center=(x,y),score=.99)
+  rows=[row("待办事项",142,1041),row("订单交付",378,1042),row("2点击全部交付",375,998),
+        row("干员信赖",620,1043),row("10点击全部收取",623,998),row("线索搜集",859,1043)]
+  self.assertEqual(a.ready_category(rows,"orders"),(378,1042,"2点击全部交付"))
+  self.assertEqual(a.ready_category(rows,"trust"),(620,1043,"10点击全部收取"))
+  for bad in (rows[1:],rows[:2]+rows[3:],rows+[rows[1]],rows+[rows[2]]):
+   with self.assertRaises(RuntimeError):a.ready_category(bad,"orders")
+  with self.assertRaises(RuntimeError):a.ready_category(rows,"materials")
  def setUp(self):
   self.c=a.base.read_json(Path(__file__).resolve().parents[1]/'config.example'/'ark-operations-v2.json');self.c['ready']=True;self.tmp=tempfile.TemporaryDirectory();self.root=Path(self.tmp.name);(self.root/'state').mkdir();self.cfg=self.root/'cfg.json';self.cfg.write_text(json.dumps(self.c));self.png=self.root/'home.png';self.png.write_bytes(b'\x89PNG\r\n\x1a\n');self.p=patch.object(a,'ROOT',self.root);self.p.start()
  def tearDown(self):self.p.stop();self.tmp.cleanup()

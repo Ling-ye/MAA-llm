@@ -688,7 +688,29 @@ def record_final_review(summary,stage,paths):
         return validated_final_review(record,folder)
 
 
-def collect_ready(config,probe):
+FOLLOW_UP = {"orders": ("订单交付","点击全部交付"),
+             "trust": ("干员信赖","点击全部收取"),
+             "materials": ("材料产出","点击全部收取")}
+
+
+def ready_category(rows,category):
+    import re
+    caption,action=FOLLOW_UP[category]
+    labels=[(r["text"].strip(),r["center"]) for r in rows if r["score"]>=.90]
+    if not any(t=="待办事项" and x<230 and 1015<=y<=1065 for t,(x,y) in labels):
+        raise RuntimeError("Review the open task panel")
+    hits=[xy for t,xy in labels if t==caption]
+    if len(hits)!=1:
+        raise RuntimeError("No unique task category")
+    x,y=hits[0]
+    badges=[t for t,(bx,by) in labels if abs(bx-x)<=22 and 982<=by<=1011
+            and re.fullmatch(r"[1-9][0-9]{0,2}"+action,t)]
+    if not (290<=x<=1530 and 1020<=y<=1060 and len(badges)==1):
+        raise RuntimeError("No aligned collect-all badge")
+    return round(x),round(y),badges[0]
+
+
+def collect_ready(config,probe,category=None):
     from mumu_guest import Guest
     from PIL import Image
     from io import BytesIO
@@ -705,13 +727,40 @@ def collect_ready(config,probe):
         frame=Image.open(BytesIO(live)).convert('RGB')
         if frame.size!=(1920,1080):
             raise RuntimeError('Unexpected display')
-        band=frame.crop((300,980,455,1014))
+        x,y=354,1042
+        if category:
+            from azp.ocr_engine import ocr_roi
+            from supervised_evidence import contained
+            def identify(picture):
+                return ready_category(ocr_roi(picture,roi=(0,954,1620,1080),min_score=.9)["items"],category)
+            x,y,badge=identify(frame)
+            snapshot=base.read_json(contained(ROOT,probe))
+            raw=contained(ROOT,snapshot["frame"]["path"]).read_bytes()
+            if hashlib.sha256(raw).hexdigest()!=snapshot["frame"]["sha256"]:
+                raise RuntimeError("Reviewed category image changed")
+            if identify(Image.open(BytesIO(raw)).convert("RGB"))!=(x,y,badge):
+                raise RuntimeError("Task moved after review")
+            review.update(category=category,badge=badge)
+        band=frame.crop((x-54,980,x+101,1014))
         if sum(b>160 and g>100 and r<95 for r,g,b in (band.get_flattened_data() if hasattr(band,'get_flattened_data') else band.getdata()))<800:
             raise RuntimeError('Missing blue collect-all hint')
-        path=ROOT/'state'/f'ark-harvest-{base.game_day()}.json'
-        with path.open('x') as out:json.dump(review,out)
+        suffix='-'+category if category else ''
+        day=base.game_day()
+        path=ROOT/'state'/f'ark-harvest-{day}{suffix}.json'
         guest=Guest(ROOT,'arknights',c)
-        guest.adb('shell','input','tap','354','1042')
+        if category:
+            current=guest.capture()
+            target=(x-90,980,x+85,1063)
+            fresh=Image.open(BytesIO(current[1])).convert("RGB")
+            if (current[0]!=snapshot["identity"] or fresh.size!=frame.size or
+                fresh.crop(target).tobytes()!=frame.crop(target).tobytes() or
+                not 0<=time.time()-review["observed_epoch"]<=45):
+                raise RuntimeError("Live task button changed")
+        stop_check()
+        if day!=base.game_day():
+            raise RuntimeError("Day changed before collection")
+        with path.open('x') as out:json.dump(review,out)
+        guest.adb('shell','input','tap',str(x),str(y))
         return {'status':'review_required','receipt':str(path)}
 
 
@@ -728,14 +777,16 @@ def main():
  p.add_argument('--record-final-review',action='store_true',help='Operator attests daily, weekly and mail screens show no claimable rewards')
  for name in FINAL_REWARD_SCREENS:p.add_argument(f'--{name}-evidence')
  p.add_argument('--collect-ready',action='store_true')
+ p.add_argument('--category',choices=tuple(FOLLOW_UP),help='One reviewed post-shift category only, with --collect-ready')
  a=p.parse_args()
 
  try:
 
   if a.execute:require_execution('arknights')
+  if a.category and not a.collect_ready:raise RuntimeError('Category requires --collect-ready')
   if a.collect_ready:
    if not a.execute or not a.page_probe or a.stage!='infrast':raise RuntimeError('Reviewed harvest panel required')
-   print(collect_ready(a.config,a.page_probe));return 0
+   print(collect_ready(a.config,a.page_probe,a.category));return 0
   if a.native_home_worker:
    return native_home_worker(a.config,a.taskfile,a.directory)
   if a.native_report:
