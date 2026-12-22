@@ -13,6 +13,14 @@ from azur_cloud import ScreenTimeout
 
 
 class CropBagTests(unittest.TestCase):
+    def test_crop_empty_caption_needs_both_phrases(self):
+        from azur import home_crops as crops
+        for message,expected in (("收获箱空空如也，暂时还没有产物哦", True),
+                                 ("收获箱空空如也,暂时还没有产物哦", True),
+                                 ("收获箱空空如也", False), ("暂时还没有产物哦", False)):
+            with patch.object(crops,"text",return_value={message:[(890,984)]}):
+                self.assertEqual(crops.empty_crop_box("panel"),expected)
+
     def test_crop_waits_for_two_consecutive_positions(self):
         from azur import home_crops as crops
         client, journal = Mock(), Mock(rows={})
@@ -59,6 +67,14 @@ class CropBagTests(unittest.TestCase):
 
 
 class HomeProductionTests(unittest.TestCase):
+    def test_ingredient_recheck_does_not_guess_separators(self):
+        wide=(1200,300,1680,512)
+        with patch.object(hp,"rows",side_effect=lambda f,r:[("664/500" if r==wide else "6647500",(1298,402))]):
+            self.assertEqual(hp.value_pairs("frame"),((664,500),))
+        with patch.object(hp,"rows",return_value=[("6647500",(1298,402))]):
+            self.assertEqual(hp.value_pairs("frame"),())
+            self.assertEqual(hp.workshop_material("frame"),())
+
     def setUp(self):
         self.mill=hp.policies()[hp.MILL]
         self.workshop=hp.policies()[hp.WORKSHOP]
@@ -144,6 +160,16 @@ class HomeProductionTests(unittest.TestCase):
             self.assertIsNone(hp.occupied_workshop_tile("f",self.mill))
         with patch.object(hp,"rows",return_value=anchors[:1]):
             self.assertIsNone(hp.occupied_workshop_tile("f",self.workshop))
+
+    def test_workshop_in_short_list_requires_all_three_captions_and_busy_first_card(self):
+        row=[("工作中",(332,492))]
+        for n,label in enumerate(("熔炼铺","纺织铺","料理铺")):
+            row.extend([(f"NO.{18+n}",(606+348*n,315)),(label,(591+348*n,341))])
+        with patch.object(hp,"rows",return_value=row):
+            self.assertEqual(hp.occupied_workshop_tile("frame",self.workshop),(318,373))
+        for k in range(len(row)):
+            with patch.object(hp,"rows",return_value=row[:k]+row[k+1:]):
+                self.assertIsNone(hp.occupied_workshop_tile("frame",self.workshop))
 
     def test_hidden_workshop_from_textile_shop_and_four_aligned_badges(self):
         caption = [("NO.27", (954.5, 433.5)), ("纺织铺", (937.5, 460))]

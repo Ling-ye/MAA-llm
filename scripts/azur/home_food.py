@@ -281,6 +281,14 @@ def run_food(client, journal, phase):
     from .bobo_table import Table, transfer
     if isinstance(view, Table):
         from .daily_tasks import daily_field, exit_to_field, home_hub_ready, point
+        if not view.bags and not remaining:
+            if food_view(client.frame(), phase) != view:
+                raise RuntimeError("Dining inventory changed before no-card review")
+            result = journal.observe(key,frame,status="partial",input_sent=False,
+                                     reason="No confirmed 波波饼 card in the visible row; stock unknown",
+                                     servings=view.servings,fullness=view.fullness,capacity=view.capacity)
+            close_food_panel(client,phase)
+            return result
         result = transfer(client, journal, frame, remaining=remaining)
         if not remaining and result.get("status") == "verified":
             from .bobo_table import second_stack

@@ -347,7 +347,7 @@ class BackgroundRecoveryTests(TestCase):
         first = {"status":"verified", "quantity":20, "per_cookie":27}
         second = {"status":"verified", "quantity":28, "per_cookie":41}
         with patch.object(home_food, "open_food_panel", return_value="first"), \
-             patch.object(home_food, "food_view", return_value=bobo_table.Table(0, 3000, {}, {})), \
+             patch.object(home_food, "food_view", return_value=bobo_table.Table(0, 3000, {}, {27:(20,404),41:(28,547)})), \
              patch.object(bobo_table, "second_stack", return_value=(41,28)), \
              patch.object(bobo_table, "transfer", side_effect=[first, second]) as send, \
              patch("azur.daily_tasks.home_hub_ready", return_value=False), \

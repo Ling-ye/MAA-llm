@@ -102,10 +102,28 @@ def visible_cards(frame, names):
 
 
 def occupied_workshop_tile(frame, plan):
-    """Locate No.25 when the production overlay hides its caption."""
+    """Locate a hidden first card using the visible neighbours, then require its title."""
     if plan.key != WORKSHOP:
         return None
     labels = rows(frame, BUILDINGS)
+    # A shorter building list numbers this row 17–20. Require all three
+    # neighbours and their captions, not just the position of a status icon.
+    adjacent = []
+    for number, caption in ((18,"熔炼铺"), (19,"纺织铺"), (20,"料理铺")):
+        hits = [pt for text,pt in labels if text.upper() in (f"NO.{number}",f"NO{number}")]
+        if len(hits) != 1:
+            break
+        x,y = hits[0]
+        if not any(t == caption and abs(cx-x)<55 and 0 < cy-y < 50 for t,(cx,cy) in labels):
+            break
+        adjacent.append((x,y))
+    if len(adjacent)==3:
+        x,y=adjacent[0]
+        if (580 <= x <= 635 and 180 <= y <= 765
+                and all(abs(ay-y)<=12 and abs(ax-x-i*348)<=15 for i,(ax,ay) in enumerate(adjacent))
+                and any(t in ("待收取","工作中") and abs(bx-330)<45 and 150<by-y<205
+                        for t,(bx,by) in labels)):
+            return round(x-348+60),round(y+58)
     anchors = {}
     for text, xy in labels:
         match = re.fullmatch(r"NO[.]?(25|26|27|28)", text, re.I)
@@ -275,7 +293,9 @@ def value_pairs(frame,expected=()):
     pairs={}
     # Narrow OCR sometimes reads the slash as 7 (e.g. 48167500).
     # Retry at native context width and bind only the ingredient box.
-    for region in (MATERIALS,(1230,159,1730,956)):
+    for region in (MATERIALS,(1230,159,1730,956),(1200,300,1680,512)):
+        if region == (1200,300,1680,512) and pairs:
+            break
         for text,point in rows(frame,region):
             x,y=point
             if not (1230<=x<=1670 and 327<=y<=532):
@@ -303,12 +323,48 @@ def value_pairs(frame,expected=()):
 
 
 
+def workshop_material(frame):
+    """Check the actual diagonal separator before independently reading both numbers."""
+    if getattr(frame,"size",None)!=(1280,720):
+        return ()
+    import cv2
+    import numpy as np
+    from azp.ocr_engine import get_ocr
+    raw=frame.convert("RGB").crop((822,258,910,279))
+    mask=(np.asarray(raw.convert("L")) < 173).astype("uint8")
+    boxes=sorted((int(x),int(w)) for x,y,w,h,_ in cv2.connectedComponentsWithStats(mask)[2][1:]
+                 if 3<=y<=7 and 9<=h<=13 and 2<=w<=9)
+    def slash(x,w):
+        strip=mask[5:16,x:x+w]
+        return (4<=w<=6 and all(1<=n<=3 for n in strip.sum(axis=1))
+                and strip[:2,-2:].any() and strip[-2:,:2].any()
+                and not strip[:2,:2].any() and not strip[-2:,-2:].any())
+    indices=[i for i,(x,w) in enumerate(boxes) if slash(x,w)]
+    if len(indices)!=1 or not 0<indices[0]<len(boxes)-1:
+        return ()
+    i=indices[0]
+    x,w=boxes[i]
+    bounds=((boxes[0][0]-4,x),(x+w,boxes[-1][0]+boxes[-1][1]+4))
+    strips=[np.asarray(raw.crop((l,2,r,19)).resize(((r-l)*4,68))) for l,r in bounds]
+    reads,_=get_ocr().text_rec(strips)
+    if len(reads)!=2 or not all(score>=.93 and s.isdecimal() and len(s)==n
+                                for (s,score),n in zip(reads,(i,len(boxes)-1-i))):
+        return ()
+    a,b=(s for s,_ in reads)
+    matches=[s for s,(cx,cy) in rows(frame,MATERIALS) if 1250<cx<1350 and 380<cy<425]
+    if matches!=[a+"7"+b] or int(b)==0:
+        return ()
+    return ((int(a),int(b)),)
+
+
 def native_quote(frame,plan,recipe,*,require_start=True,expected_material=()):
     if (not confirmed_building(frame,plan) or not label(frame,DETAIL_TITLE,*ALIASES.get(recipe,(recipe,)))
             or (plan.key==WORKSHOP and not goods_selected(frame))):
         return None
     quantity,control=qty_value(frame)
     materials=value_pairs(frame,expected_material)
+    if not materials and plan.key==WORKSHOP and recipe==PRODUCT:
+        materials=workshop_material(frame)
     start=label(frame,START,"开始生产")
     if not quantity or not materials or (require_start and not start):
         return None
@@ -633,11 +689,26 @@ def native_jobs(client,journal,key,plan,frame,initial):
         q=native_quote(before,plan,recipe,expected_material=scaled_materials(unit_quote,batch))
         rates=tuple(required for _,required in unit_quote.material)
         original,slots=read_slots(before)
+        if key==WORKSHOP and (q is None or original is None):
+            def readable(im):
+                nonlocal before,q,original,slots
+                before=im
+                q=native_quote(im,plan,recipe,expected_material=scaled_materials(unit_quote,batch))
+                original,slots=read_slots(im)
+                return q is not None and original is not None
+            try:
+                client.wait(readable,timeout=25,description="workshop material and four slots")
+            except ScreenTimeout as exc:
+                production_progress(journal,plan,recipe,records,"recipe_unreadable" if not q else "queue_unreadable",
+                                    frame=before,detail=str(exc))
+                raise
         if (not q or q.batches!=batch or q.start is None or not slots or slots+len(original)!=4
                 or tuple(n for n,_ in q.material) != tuple(n for n,_ in unit_quote.material)
                 or len(q.material)!=len(rates)
                 or any(required not in (rate,rate*batch) or supply<rate*batch
                        for (supply,required),rate in zip(q.material,rates))):
+            production_progress(journal,plan,recipe,records,"recipe_unreadable",frame=before,
+                                detail="Changed batch, queue or ingredient quote before submission")
             raise RuntimeError("Quantity or material cost changed before native production")
         serial=len(records)
         while f"{prefix}{serial}" in journal.rows:

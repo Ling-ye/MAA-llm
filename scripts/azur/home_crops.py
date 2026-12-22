@@ -153,6 +153,12 @@ def same_crop_bag(first, second):
             and abs(first[0]-second[0]) <= 2 and abs(first[1]-second[1]) <= 2)
 
 
+def empty_crop_box(frame):
+    labels=text(frame,(380,928,1260,1030))
+    return any(label.replace("，",",") == "收获箱空空如也,暂时还没有产物哦"
+               for label in labels)
+
+
 def crop_harvest(client,journal):
     key="home-crop-harvest"
     journal.require_resolved(key)
@@ -173,7 +179,8 @@ def crop_harvest(client,journal):
         if not panel(frame):
             raise
         labels=text(frame,(20,105,1900,1000))
-        empty=not target and bool({"暂无可收取作物","暂无可收获作物","所有作物已收取"} & labels.keys())
+        empty=not target and (bool({"暂无可收取作物","暂无可收获作物","所有作物已收取"} & labels.keys())
+                              or empty_crop_box(frame))
         result=journal.observe(key,frame,status="nothing_available" if empty else "partial",
                                reason=None if empty else "No stable crop collect button; not assumed empty",
                                input_sent=False)

@@ -2,6 +2,14 @@
 
 ## 红枣茶确认与撤销复核
 
+芝士烤土豆首份免费时，预约需在确认邀请页填写 `confirm_xy`。核对原配方、受邀人列表和黄色确认按钮后仅允许一次邀请。动态背景可变化，菜品、人物或按钮变化时停手。刷新探针不能获得第二次提交机会。
+
+邀请已提交但转场黑屏时，先只读查看当前实例。仅在监督者已核实进入对应的用餐剧情后，用新的完整探针执行 `mumu_guest.py acknowledge`，理由以 `reviewed-meal-scene:` 开头并写清现场。原异常另存，提交键不变，禁止重新邀请。仍须核验加成和订单。
+
+## 回响计划的自选奖励
+
+进入自选页不代表领取成功。未经选择授权时保留自选，核对取消后同一档仍可领取。用 `mumu_daily.py defer-echo-choice --game gf2 --item echo-plan-signin --review <复核文件>` 记录待选择。文件需包括原始预约完整性值 `reservation`、监督取消回执相对路径 `cancel_path`、人工确认项 `reviewed_unselected_box_and_return`。仅限同一游戏日、同一实例，保留原输入和前后凭据。该项不计已领取，不再次派发。
+
 免费红枣茶只接受已核实的 Lv4 配方、剩余一次、无费用提示的确认页。完整探针必须属于同一实例、进程和饮品周期。确认框、选中卡片、按钮和目标位置必须与预约一致。只允许框外背景变化。刷新画面沿用原预约提交键。领取结果仍须饮品加成与订单 1/1 两项证据。
 
 只有监督者确认在发送前被拒、随后关闭原弹窗并回到制作页，才用 `mumu_daily.py review-cancelled-tea --game gf2 --item tea --review <复核文件>`。复核 JSON 提供原预约的 `reservation` 完整性值、`cancel_path` 关闭回执相对路径，以及已经实际核实的 `reviewed_free_tea_dialog_cancelled` 和 `reviewed_no_other_submission`。须有对应结果、关闭前后的同实例探针，且本期没有制茶提交。仅缺少记录不能解锁。

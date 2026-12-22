@@ -130,7 +130,9 @@ def read_table(frame):
             if not label.isdigit() or not count.isdigit() or not 0 < int(count) <= 999999:
                 raise RuntimeError("Unreadable cookie grade or inventory")
             value = int(label)
-            if value not in (27,41,55,56,78) or value in result:
+            # A +79 stack has been observed on the plate only. It does not
+            # authorize a new type of inventory card for transfer.
+            if (value not in (27,41,55,56,78) and not (result is servings and value == 79)) or value in result:
                 raise RuntimeError("Unknown or ambiguous cookie grade")
             result[value] = int(count) if result is servings else (int(count),x)
     return Table(current,capacity,servings,bags)

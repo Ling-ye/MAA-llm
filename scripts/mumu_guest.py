@@ -82,6 +82,21 @@ def check_rest_order(original, live, xy, *, duty=False):
              and sum(n for n,color in colors if min(color)>210) > 65, "No red claim button")
 
 
+def check_meal_invite(reference, live):
+    """The animated kitchen background is outside the dish, guest list and invite button."""
+    import io
+    from PIL import Image
+    with Image.open(io.BytesIO(reference)) as a, Image.open(io.BytesIO(live)) as b:
+        need(a.size == b.size == (1920,1080), "Unexpected cooking layout")
+        a, b = a.convert("RGB"), b.convert("RGB")
+        for box in ((250,161,799,878),(838,207,1688,810),(1352,985,1740,1036)):
+            need(a.crop(box).tobytes() == b.crop(box).tobytes(), "Dish, guest or invite changed")
+        button = b.crop((1360,988,1734,1035))
+        colors = button.getcolors(button.width*button.height)
+        need(sum(n for n,(r,g,blue) in colors if r>185 and g>154 and blue<135) > 9000
+             and sum(n for n,color in colors if max(color)<115)>100, "No active meal invitation")
+
+
 def rest_back(width, height, lumas):
     need((width, height) == (80, 74) and len(lumas) == 5920, "Wrong return control crop")
     core = {i for i, v in enumerate(lumas) if v >= 194}
@@ -506,6 +521,26 @@ def guard_native_overlap(root, item, now):
             need(not path.exists(), "native GF2 already owns this scope; review the original receipt")
 
 
+def review_meal_transition(root, prior, reservation, new):
+    """The invitation already advanced to a reviewed cutscene. Never re-arm it."""
+    old = reservation["before"]
+    original = proof(root,old["guest_proof"]["path"],"gf2",old["binding"],stamp(old["at"]))
+    key = original["integrity_sha256"]
+    latch = load(contained(root,"state/guest-steps/"+key+".json"))
+    need(latch == seal(latch) and latch["status"] == "reserved_no_replay"
+         and prior == seal({**latch,"status":"unknown_after_submission"})
+         and prior["probe_sha256"] == key and prior["action"] == "tap" and prior["item"] == "cooking"
+         and prior["game"] == "gf2" and not new.get("navigation_anchor")
+         and original["identity"] == old["guest_identity"] == new["identity"]
+         and stamp(old["at"]) <= stamp(prior["submitted_at"]) < stamp(new["captured_at"])
+         and original["frame"]["sha256"] == old["screens"]["primary"]["sha256"]
+         and new["frame"]["sha256"] != original["frame"]["sha256"],
+         "Need the submitted invitation and a different reviewed frame on the same guest")
+    # Keep the original error even after the transient last-input pointer moves on.
+    save(contained(root,"state/guest-steps/"+key+"-meal-transition.json"),
+         {"original":prior,"reviewed":new,"status":"scene_reviewed_no_replay"},exclusive=True)
+
+
 def acknowledge(root, guest, receipt, reason, reviewed, authorize):
     need(guest.game == "gf2" and reviewed and isinstance(reason,str) and reason.strip(),
          "acknowledgment needs GF2, a reviewed new frame and a factual reason")
@@ -522,8 +557,12 @@ def acknowledge(root, guest, receipt, reason, reviewed, authorize):
         if prior.get("item"):
             from mumu_daily import load_record
             current = load_record(root,"gf2",prior["item"],utcnow())
-            need(current and current.get("status") in ("unknown","verified"),
-                 "reconcile the daily item first; keep an unknown attempt unreplayable")
+            if (prior["item"] == "cooking" and current and current["status"] == "reserved"
+                    and reason.startswith("reviewed-meal-scene:") and reason.split(":",1)[1].strip()):
+                review_meal_transition(root,prior,current,new)
+            else:
+                need(current and current.get("status") in ("unknown","verified"),
+                     "reconcile the daily item first; keep an unknown attempt unreplayable")
         stop(root)
         save(unresolved(root), {**prior,"status":"acknowledged_no_replay","reason":reason.strip(),
                                 "acknowledged_probe": new["integrity_sha256"]})
@@ -791,6 +830,23 @@ def gesture(root, guest, action, receipt, xy, *, reviewed, navigation, item, aut
             from gf2_tea import check_confirmation
             need(action == "tap", "Tea only accepts a reviewed tap")
             tea_probe = check_confirmation(root, before, expected, image, xy, utcnow())
+        elif item == "cooking":
+            from mumu_daily import game_day, specific_review
+            specific_review(item, "reserve", before, None)
+            meal_probe = proof(root,before["guest_proof"]["path"],"gf2",guest.cfg,stamp(before["at"]))
+            need(action == "tap" and len(xy)==2 and 1500 <= xy[0] <= 1630 and 990 <= xy[1] <= 1030
+                 and list(xy)==before["facts"].get("confirm_xy")
+                 and before["day"] == game_day(utcnow()) and not expected.get("navigation_anchor")
+                 and not meal_probe.get("navigation_anchor") and meal_probe["identity"] == ident
+                 and meal_probe["frame"]["sha256"] == before["screens"]["primary"]["sha256"]
+                 and stamp(expected["captured_at"]) >= stamp(meal_probe["captured_at"]),
+                 "Need the same reviewed free invitation on the original guest")
+            raw = contained(root,meal_probe["frame"]["path"]).read_bytes()
+            reviewed_frame = contained(root,expected["frame"]["path"]).read_bytes()
+            need(sha(raw)==meal_probe["frame"]["sha256"] and sha(reviewed_frame)==expected["frame"]["sha256"],
+                 "Meal evidence changed")
+            check_meal_invite(raw,reviewed_frame)
+            check_meal_invite(raw,image)
         elif item == "targeted-study" and sha(image) != expected["frame"]["sha256"]:
             from gf2_study_review import same_confirmation
             original = contained(root, expected["frame"]["path"]).read_bytes()
@@ -857,6 +913,9 @@ def gesture(root, guest, action, receipt, xy, *, reviewed, navigation, item, aut
             from mumu_daily import period
             need(period("tea", utcnow()) == row["period"], "Tea period changed before submission")
             key_probe = tea_probe
+        elif item == "cooking":
+            need(game_day(utcnow()) == before["day"], "Cooking day changed before submission")
+            key_probe = meal_probe
         if item == "squad-duty":
             key_probe = deployment
         elif item == "squad-daily-supply":

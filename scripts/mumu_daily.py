@@ -272,7 +272,12 @@ def load_record(root, game, item, now):
     need(seal(record) == record and record.get("schema") == 1 and
          (record.get("game"), record.get("item"), record.get("period")) ==
          (game, item, period(item, now)), "unreadable or mismatched receipt; do not retry")
-    if record.get("status") == "reviewed_no_submission":
+    if record.get("status") == "deferred_choice":
+        need(game=="gf2" and item=="echo-plan-signin" and record["reason"]=="unselected_reward"
+             and record["original"]["status"]=="reserved" and seal(record["original"])==record["original"]
+             and record["original"]["period"]==record["period"] and record["original"]["item"]==item
+             and len(record["choice_evidence"])==5,"Invalid unselected Echo reward")
+    elif record.get("status") == "reviewed_no_submission":
         need(game == "gf2" and item == "tea" and len(record["history"]) == 1
              and record["history"][0]["status"] == "reserved"
              and seal(record["history"][0]) == record["history"][0]
@@ -841,6 +846,46 @@ def mutate(root, game, item, action, review, reason, now, *, authorize=require_e
              "Previous event attempt or claim; do not replay")
         need(item not in OBSERVE_ONLY or action == "observe", "This reward is observation only")
         path = path_for(root, game, item, now)
+        if action == "defer-echo-choice":
+            from gf2_prewar import check_row
+            from mumu_guest import guard_replay, load, proof, unresolved
+            need(game=="gf2" and item=="echo-plan-signin" and previous and previous["status"]=="reserved"
+                 and review.get("reviewed_unselected_box_and_return") is True
+                 and review.get("reservation")==previous["integrity_sha256"],"Review the original unselected Echo box")
+            guard_replay(root)
+            before=previous["before"]
+            initial=proof(root,before["guest_proof"]["path"],game,before["binding"],stamp(before["at"]))
+            last=load(unresolved(root))
+            need(last==seal(last) and last["item"]==item and last["status"]=="captured_unverified"
+                 and last["probe_sha256"]==initial["integrity_sha256"]
+                 and initial["identity"]==before["guest_identity"],"Echo probe or input changed")
+            step=contained(root,review["cancel_path"])
+            need(step.parent==root/"state/guest-steps" and step.suffix==".json","Need original cancellation")
+            cancel=load(step)
+            result=load(step.with_suffix(".result"))
+            need(cancel==seal(cancel) and result==seal(result) and cancel["action"]=="cancel-echo-choice"
+                 and step.stem=="supervised-"+Path(cancel["probe"]).stem
+                 and cancel["status"]=="reserved_no_replay" and result["status"]=="input_sent_effect_unverified"
+                 and len(cancel["xy"])==2 and 490<=cancel["xy"][0]<=910 and 820<=cancel["xy"][1]<=892,
+                 "Only the Cancel control on an unselected reward")
+            evidence=[]
+            at=stamp(last["submitted_at"])
+            for ref in (cancel["probe"],cancel["latest"],result["probe"]):
+                seen=stamp(load(contained(root,ref))["captured_at"])
+                doc=proof(root,ref,game,before["binding"],seen)
+                need(at<seen<=now and game_day(seen)==previous["period"] and not doc.get("navigation_anchor")
+                     and doc["identity"]==initial["identity"],"Choice screenshots out of order or guest changed")
+                evidence.append(doc["frame"])
+                at=seen
+            check_row(contained(root,initial["frame"]["path"]).read_bytes(),
+                      contained(root,evidence[-1]["path"]).read_bytes(),before["facts"]["confirm_xy"])
+            evidence.extend({"path":p.relative_to(root).as_posix(),"sha256":sha(p.read_bytes())}
+                            for p in (step,step.with_suffix(".result")))
+            need(not (root/"STOP").exists(),"STOP exists")
+            save(path,{"schema":1,"game":game,"item":item,"period":previous["period"],
+                       "status":"deferred_choice","original":previous,"choice_evidence":evidence,
+                       "reason":"unselected_reward","input":last})
+            return {"status":"deferred_choice","game_action_performed":False,"claimed":False}
         if action == "review-cancelled-tea":
             from gf2_tea import cancelled_before_input
             need(game == "gf2" and item == "tea" and previous
@@ -1111,7 +1156,7 @@ def mutate(root, game, item, action, review, reason, now, *, authorize=require_e
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=("plan", "status", "verify-complete", "activity-key", "reserve", "verify", "observe", "mark-unknown", "recover-lf", "recover-prewar", "recover-friend", "refresh-study", "reconcile-study", "review-cancelled-tea"))
+    parser.add_argument("action", choices=("plan", "status", "verify-complete", "activity-key", "reserve", "verify", "observe", "mark-unknown", "recover-lf", "recover-prewar", "recover-friend", "refresh-study", "reconcile-study", "review-cancelled-tea", "defer-echo-choice"))
     parser.add_argument("--game", choices=PACKAGES, required=True)
     parser.add_argument("--item")
     parser.add_argument("--review", type=Path)

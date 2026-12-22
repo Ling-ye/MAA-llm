@@ -13,6 +13,27 @@ from supervised_evidence import Blocked, save, sha
 
 
 class TeaTests(unittest.TestCase):
+    def test_meal_transition_keeps_submission_and_blocks_replay(self):
+        import mumu_guest as guest
+        from supervised_evidence import seal
+        old={"identity":{"pid":41},"frame":{"sha256":"old"},"integrity_sha256":"a"*64}
+        new={"identity":old["identity"],"frame":{"sha256":"new"},"captured_at":self.now.isoformat()}
+        current={"before":{"guest_proof":{"path":"a"},"at":(self.now-dt.timedelta(seconds=3)).isoformat(),
+                           "binding":{},"guest_identity":old["identity"],"screens":{"primary":old["frame"]}}}
+        step={"game":"gf2","action":"tap","item":"cooking","probe_sha256":"a"*64,
+              "submitted_at":(self.now-dt.timedelta(seconds=2)).isoformat()}
+        path=self.steps/("a"*64+".json")
+        save(path,{**step,"status":"reserved_no_replay"})
+        saved=path.read_bytes()
+        failed=seal({**step,"status":"unknown_after_submission"})
+        with patch.object(guest,"proof",return_value=old):
+            with self.assertRaises(Blocked):
+                guest.review_meal_transition(self.root,failed,current,{**new,"identity":{"pid":42}})
+            guest.review_meal_transition(self.root,failed,current,new)
+            self.assertEqual(path.read_bytes(),saved)
+            with self.assertRaises(FileExistsError):
+                guest.review_meal_transition(self.root,failed,current,new)
+
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
@@ -40,6 +61,26 @@ class TeaTests(unittest.TestCase):
         for point in ((1060,488),(1080,525),(1244,813),(105,346),(510,812)):
             with self.subTest(point=point), self.assertRaises(Blocked):
                 tea.same_dialog(original,self.image(point))
+
+    def test_invitation_binds_recipe_character_and_button(self):
+        import mumu_guest
+        from PIL import Image,ImageDraw
+        page=Image.new("RGB",(1920,1080),"white")
+        draw=ImageDraw.Draw(page)
+        draw.rectangle((1352,985,1740,1036),fill=(235,190,80))
+        draw.rectangle((1530,999,1600,1020),fill="black")
+        def encode(pic):
+            buf=BytesIO()
+            pic.save(buf,format="PNG")
+            return buf.getvalue()
+        approved=encode(page)
+        page.putpixel((50,950),(100,100,100))
+        mumu_guest.check_meal_invite(approved,encode(page))
+        for box in ((365,240),(905,253),(1550,1010)):
+            changed=page.copy()
+            changed.putpixel(box,(15,14,13))
+            with self.assertRaises(Blocked):
+                mumu_guest.check_meal_invite(approved,encode(changed))
 
     def test_confirmation_uses_original_key_and_expires_at_reset(self):
         old=self.image()

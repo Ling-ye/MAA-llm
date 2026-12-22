@@ -8,6 +8,19 @@ from azur import home_food as food
 
 
 class FoodPolicyTests(unittest.TestCase):
+    def test_no_visible_cookie_is_not_zero_stock_and_does_not_block_return(self):
+        from azur.bobo_table import Table
+        client,journal=Mock(),Mock(rows={})
+        view=Table(18000,32700,{79:238},{})
+        with patch.object(food,"open_food_panel",return_value="table"), \
+             patch.object(food,"food_view",return_value=view), \
+             patch.object(food,"close_food_panel") as close:
+            food.run_food(client,journal,"feed")
+        self.assertEqual(journal.observe.call_args.kwargs["status"],"partial")
+        self.assertFalse(journal.observe.call_args.kwargs["input_sent"])
+        client.click.assert_not_called()
+        journal.submit.assert_not_called()
+        close.assert_called_once_with(client,"feed")
     def test_dining_gauge_requires_two_confident_matching_reads(self):
         from azur.bobo_table import corroborate_gauge
         readings=[("21/100",.91),("21/100",.96)]
