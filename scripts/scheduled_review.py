@@ -15,7 +15,7 @@ def mumu_review(root, game, now):
         "check_before_input": [r["id"] for r in rows if
             r["status"] in {"unknown", "reserved", "blocked_invalid_receipt"}
             and r.get("resolution") != "reviewed_no_submission"],
-        "do_not_repeat": [r["id"] for r in rows if r["status"] != "unreviewed"],
+        "do_not_repeat": [r["id"] for r in rows if r["status"] not in ("unreviewed", "reviewed_no_submission")],
     }
     if game == "arknights":
         result["native_attempts_do_not_repeat"] = [
@@ -41,20 +41,23 @@ def mumu_review(root, game, now):
             verified[key] = {k: facts[k] for k in fields if k in facts}
         result["verified_today"] = verified
         result["review_order"] = ["public-recruit", "base", "reception", "friend-visit",
-                                  "credit-claim", "credit", "mail"]
+                                  "credit-claim", "credit", "mail", "expiring-medicine-review"]
         if state["rerun"]["status"] == "review_required":
             result["review_order"].append("sanity-event-stage")
-        result["review_order"].extend(["daily-rewards", "weekly-rewards"])
+        result["review_order"].extend(["event-pages-review", "daily-rewards", "weekly-rewards"])
     else:
         from mumu_daily import GF2_DAILY_REQUIRED, GF2_WEEKLY_CHECKS
         if "event_review" in state:
             result["event_review"] = state["event_review"]
         required = ("targeted-study", "rest-room-order", *GF2_DAILY_REQUIRED, *GF2_WEEKLY_CHECKS)
         result["unreviewed"] = [key for key in required if key not in result["do_not_repeat"]]
+        result["order_routes"] = {"watering": "commission-rest-rewards", "rest_room": "rest-room-order"}
+        result["tea_status"] = next((r["status"] for r in rows if r["id"] == "tea"), "unreviewed")
         result["optional_claims_to_review"] = [
             key for key in state.get("supervised_review", {}).get("optional_claims", [])
             if key not in result["do_not_repeat"] and not result["check_before_input"]]
-        result["review_order"] = ["periodic-review", "tea", "cooking", "targeted-study", "rest-room-order",
+        result["review_order"] = ["periodic-review", "tea", "cooking", "targeted-study",
+                                  "watering", "commission-rest-rewards", "rest-room-order",
                                   "activity-review", "autonomous", "breakthrough-sweep", "daily-rewards"]
         batch = state["opt_in_activity_scope"].get("reviewed_material_batch")
         if batch:

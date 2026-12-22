@@ -272,8 +272,16 @@ def load_record(root, game, item, now):
     need(seal(record) == record and record.get("schema") == 1 and
          (record.get("game"), record.get("item"), record.get("period")) ==
          (game, item, period(item, now)), "unreadable or mismatched receipt; do not retry")
-    need(record.get("status") in ("reserved", "verified", "observed_already_done",
-         "observed_ineligible", "unknown"), "invalid state; do not retry")
+    if record.get("status") == "reviewed_no_submission":
+        need(game == "gf2" and item == "tea" and len(record["history"]) == 1
+             and record["history"][0]["status"] == "reserved"
+             and seal(record["history"][0]) == record["history"][0]
+             and len(record["cancellation"]) == 5
+             and all(isinstance(entry,dict) and {"path","sha256"} <= entry.keys()
+                     for entry in record["cancellation"]), "Invalid tea cancellation evidence")
+    else:
+        need(record.get("status") in ("reserved", "verified", "observed_already_done",
+             "observed_ineligible", "unknown"), "invalid state; do not retry")
     from supervised_evidence import verify_record_evidence
     verify_record_evidence(root, record)
     return record
@@ -833,6 +841,20 @@ def mutate(root, game, item, action, review, reason, now, *, authorize=require_e
              "Previous event attempt or claim; do not replay")
         need(item not in OBSERVE_ONLY or action == "observe", "This reward is observation only")
         path = path_for(root, game, item, now)
+        if action == "review-cancelled-tea":
+            from gf2_tea import cancelled_before_input
+            need(game == "gf2" and item == "tea" and previous
+                 and review.get("reservation") == previous["integrity_sha256"]
+                 and review.get("reviewed_free_tea_dialog_cancelled") is True
+                 and review.get("reviewed_no_other_submission") is True,
+                 "Review the original reservation, cancellation, return and other input paths")
+            evidence = cancelled_before_input(root, previous, review["cancel_path"], now)
+            need(not (root/"STOP").exists(), "STOP exists")
+            data = {"schema": 1, "game": game, "item": item, "period": previous["period"],
+                    "status": "reviewed_no_submission", "history": [previous],
+                    "cancellation": evidence, "reviewed_at": now.isoformat()}
+            save(path, data)
+            return {"status":data["status"], "game_action_performed":False, "tea_completed":False}
         lf_recovery = action == "recover-lf"
         if lf_recovery or (previous and previous.get("lf_original")):
             from gf2_material_review import recovery_file
@@ -893,7 +915,12 @@ def mutate(root, game, item, action, review, reason, now, *, authorize=require_e
                 from mumu_guest import guard_native_overlap, guard_replay
                 guard_replay(root)
                 guard_native_overlap(root,item,now)
-            need(lf_recovery or recovery or refresh or not previous or previous["status"] == "observed_ineligible",
+            cancelled_tea = item == "tea" and previous and previous["status"] == "reviewed_no_submission"
+            if cancelled_tea:
+                need(obs.get("guest_proof") and obs["guest_identity"] == previous["history"][0]["before"]["guest_identity"]
+                     and all(stamp(s["captured_at"]) > stamp(previous["reviewed_at"]) for s in obs["screens"].values()),
+                     "Review the free tea again on the original guest after cancellation")
+            need(lf_recovery or recovery or refresh or cancelled_tea or not previous or previous["status"] == "observed_ineligible",
                  "existing attempt or prior completion; inspect and do not replay")
             if slot_number(item) is not None and previous:
                 need(previous.get("reason") == "no_permit",
@@ -937,7 +964,7 @@ def mutate(root, game, item, action, review, reason, now, *, authorize=require_e
                     "status": "reserved", "before": obs, "history": previous.get("history", []) if previous else []}
             if lf_recovery:
                 data["lf_original"] = previous["integrity_sha256"]
-            if recovery or refresh:
+            if recovery or refresh or cancelled_tea:
                 data["history"] = [previous]
             if item == "squad-duty-order":
                 duty = review_record(root, game, "squad-duty", now)
@@ -1084,7 +1111,7 @@ def mutate(root, game, item, action, review, reason, now, *, authorize=require_e
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=("plan", "status", "verify-complete", "activity-key", "reserve", "verify", "observe", "mark-unknown", "recover-lf", "recover-prewar", "recover-friend", "refresh-study", "reconcile-study"))
+    parser.add_argument("action", choices=("plan", "status", "verify-complete", "activity-key", "reserve", "verify", "observe", "mark-unknown", "recover-lf", "recover-prewar", "recover-friend", "refresh-study", "reconcile-study", "review-cancelled-tea"))
     parser.add_argument("--game", choices=PACKAGES, required=True)
     parser.add_argument("--item")
     parser.add_argument("--review", type=Path)

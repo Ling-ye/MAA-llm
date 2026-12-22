@@ -195,11 +195,14 @@ class ScheduledDailyTests(unittest.TestCase):
                 self.assertIn("regional-tickets", ready["manual_checklist"][0])
             elif game == "gf2":
                 checklist = " ".join(ready["manual_checklist"])
+                for item in ("review-cancelled-tea","commission-rest-rewards","source-free-claim"):
+                    self.assertIn(item, checklist)
                 for item in ("免费箱", "浇水单项", "recover-prewar", "refresh-study", "reconcile-mail", "KF-1-5", "自主循环", "定向精研 2 次", "体力", "每日目标"):
                     self.assertIn(item, checklist)
             else:
                 self.assertEqual(game, "arknights")
                 checklist = " ".join(ready["manual_checklist"])
+                self.assertIn("05:00 前过期", checklist)
                 for item in ("公招聘用", "--page-probe", "公招补槽", "基建", "会客室", "信用领取", "信用购物"):
                     self.assertIn(item, checklist)
             self.review(game)

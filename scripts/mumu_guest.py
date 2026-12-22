@@ -598,6 +598,8 @@ def gesture(root, guest, action, receipt, xy, *, reviewed, navigation, item, aut
         activity_end = None
         if item:
             guard_native_overlap(root,item,utcnow())
+            if item == "commission-rest-rewards":
+                need(action == "source-free-claim", "Use same-row native watering reward recognition")
             from gf2_zero_stamina import key_format
             from mumu_daily import item_checks, review_record
             item_checks("gf2", item)
@@ -785,6 +787,10 @@ def gesture(root, guest, action, receipt, xy, *, reviewed, navigation, item, aut
                 _, current_digest = checked_png(image,anchor["rect"])
                 need(current_digest == anchor["pixel_sha256"],
                      "reviewed navigation anchor changed; capture a new frame")
+        elif item == "tea":
+            from gf2_tea import check_confirmation
+            need(action == "tap", "Tea only accepts a reviewed tap")
+            tea_probe = check_confirmation(root, before, expected, image, xy, utcnow())
         elif item == "targeted-study" and sha(image) != expected["frame"]["sha256"]:
             from gf2_study_review import same_confirmation
             original = contained(root, expected["frame"]["path"]).read_bytes()
@@ -847,6 +853,10 @@ def gesture(root, guest, action, receipt, xy, *, reviewed, navigation, item, aut
                          "navigation tap must target the verified visible control bounds")
         # A fresh reading of the same study must never mint another submission key.
         key_probe = original_study if item == "targeted-study" else expected
+        if item == "tea":
+            from mumu_daily import period
+            need(period("tea", utcnow()) == row["period"], "Tea period changed before submission")
+            key_probe = tea_probe
         if item == "squad-duty":
             key_probe = deployment
         elif item == "squad-daily-supply":

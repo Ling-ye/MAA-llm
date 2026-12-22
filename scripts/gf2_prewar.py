@@ -25,8 +25,8 @@ def check_recovery(root, prior, obs):
     check_journal(root, old["day"], original["integrity_sha256"])
 
 
-def check_journal(root, day, digest):
-    from mumu_daily import game_day
+def check_journal(root, day, digest, *, item="prewar-signin"):
+    from mumu_daily import period
     directory = contained(root, "state/guest-steps")
     need(directory.is_dir(), "Missing guest input journal")
     # A durable probe-specific file is written before ADB, even if the last
@@ -36,12 +36,17 @@ def check_journal(root, day, digest):
         if not re.fullmatch(r"[0-9a-f]{64}", path.stem):
             continue
         step = json.loads(path.read_bytes())
+        if item == "tea" and "probe_sha256" not in step:
+            # Early supervised taps are keyed by the sealed probe itself.
+            from gf2_tea import check_legacy_step
+            check_legacy_step(root, path, step, day, digest)
+            continue
         need(step.get("probe_sha256") == path.stem and seal(step) == step,
              "Damaged guest submission journal")
-        if step["game"] == "gf2" and game_day(stamp(step["submitted_at"])) == day:
+        if step["game"] == "gf2" and period(item, stamp(step["submitted_at"])) == day:
             seen = True
-            need(step["item"] != "prewar-signin" and path.stem != digest,
-                 "Prewar submission exists; do not replay")
+            need(step["item"] != item and path.stem != digest,
+                 "Tea submission exists; do not replay" if item == "tea" else "Prewar submission exists; do not replay")
     need(seen, "Missing current guest history")
 
 

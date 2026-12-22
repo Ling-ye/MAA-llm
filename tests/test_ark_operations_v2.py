@@ -32,6 +32,12 @@ class OpsTests(unittest.TestCase):
   self.assertEqual(code,0);self.assertEqual(out['mode'],'plan_only')
  def test_home_gate(self):
   with self.assertRaises(RuntimeError):a.run(self.cfg,True)
+ def test_final_awards_require_task_page_before_any_worker_or_attempt(self):
+  with patch.object(a.base,'preflight',side_effect=AssertionError('No live calls')):
+   for options in (dict(native_home=True),dict(home_reviewed=True,home_evidence=self.png)):
+    with self.assertRaisesRegex(RuntimeError,'page-probe'):
+     a.run(self.cfg,True,stage_name='final-awards',**options)
+  self.assertFalse(a.ledger_path('final-awards').exists())
  def test_infrast_never_starts_from_homepage_or_rewrites_attempt(self):
   with patch.object(a.base,'preflight',side_effect=AssertionError('No live calls')):
    with self.assertRaisesRegex(RuntimeError,'overview-probe'):
@@ -98,7 +104,11 @@ class OpsTests(unittest.TestCase):
   # Construct historical bundled fixtures without re-enabling that legacy live route.
   with patch.object(a,'require_scoped_execution'),patch.object(a,'verify_infrast_dispatch'),patch.object(a.base,'preflight'),patch.object(a.base,'screenshot',side_effect=shot),patch.object(a,'execute_child',side_effect=worker):
    a.verify_infrast_dispatch.return_value=None
-   out,code=a.run(self.cfg,True,True,home_evidence=self.png,stage_name=stage)
+   if stage=='final-awards':
+    with patch.object(a,'reviewed_page',return_value=({'observed_epoch':time.time()},b'live')):
+     out,code=a.run(self.cfg,True,page_probe='reviewed-tasks',stage_name=stage)
+   else:
+    out,code=a.run(self.cfg,True,True,home_evidence=self.png,stage_name=stage)
   self.assertEqual(old.read_text(),'old primary');return out,code
  def test_mock_success_preserves_primary_unverified(self):
   out,code=self.fake();self.assertEqual(code,0);self.assertEqual(out['status'],'automation_completed_unverified');self.assertFalse(out['daily_reward_verified'])

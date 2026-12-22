@@ -324,6 +324,25 @@ class MuMuDailyTests(unittest.TestCase):
         self.assertEqual(m.period("tea", after), "2030-01-11")
         self.assertEqual(m.period("cooking", before), m.period("cooking", after))
 
+    def test_cancelled_tea_preserves_reservation_and_never_counts_as_drunk(self):
+        self.call("tea","reserve",self.review("tea"))
+        original=m.load_record(self.root,"gf2","tea",self.now)
+        check={"reservation":original["integrity_sha256"],"reviewed_free_tea_dialog_cancelled":True,
+               "reviewed_no_other_submission":True,"cancel_path":"unused"}
+        evidence = [self.frame(self.now) for _ in range(5)]
+        with patch("gf2_tea.cancelled_before_input",return_value=evidence):
+            with self.assertRaises(m.Blocked):
+                self.call("tea","review-cancelled-tea",{**check,"reservation":"unrelated"})
+            result=self.call("tea","review-cancelled-tea",check)
+        self.assertFalse(result["tea_completed"])
+        stored=m.load_record(self.root,"gf2","tea",self.now)
+        self.assertEqual(stored["history"],[original])
+        self.assertEqual(stored["status"],"reviewed_no_submission")
+        with self.assertRaises(m.Blocked):
+            self.call("tea","verify",self.review("tea",seconds=2),seconds=2)
+        with self.assertRaises(m.Blocked):
+            self.call("tea","reserve",self.review("tea",seconds=2),seconds=2)
+
     def test_tea_keeps_same_claim_at_general_reset_and_rejects_prev_cycle_frame(self):
         self.now = dt.datetime(2030, 1, 10, 19, 59, 59, tzinfo=dt.timezone.utc)
         self.call("tea", "reserve", self.review("tea"))

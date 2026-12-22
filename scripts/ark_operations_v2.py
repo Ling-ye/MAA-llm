@@ -399,6 +399,8 @@ def run(config,execute=False,home_reviewed=False,resume=None,home_evidence=None,
   raise RuntimeError('Navigation review requires --stage recruit --execute --page-probe')
  if not execute:return {'mode':'plan_only','tasks':plan},0
 
+ if stage_name=='final-awards' and not page_probe and not resume:
+  raise RuntimeError('Final awards require --page-probe from the reviewed daily tasks page; the theme homepage can open Settings')
  if (stage_name=='infrast') != bool(infrast_overview_probe):
   raise RuntimeError('Infrast requires --infrast-overview-probe from its current reviewed base overview')
  if infrast_overview_probe and (native_home or home_reviewed or home_evidence):
