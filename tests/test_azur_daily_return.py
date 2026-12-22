@@ -17,6 +17,11 @@ import azur_workflow as workflow
 
 
 class DailyReturnTests(unittest.TestCase):
+    def test_tier_four_ocr_variant_is_limited_to_selector(self):
+        with patch.object(levels, "words", return_value=[{"text":"莹之星洄","score":.95}]):
+            self.assertEqual(levels.level_name("im",(840,290,1090,410)),"莹之星河")
+            self.assertEqual(levels.level_name("im",levels.BADGE),"莹之星洄")
+
     def test_pin_is_the_boss_not_a_same_name_habitat(self):
         with (
             tempfile.TemporaryDirectory() as tmp,

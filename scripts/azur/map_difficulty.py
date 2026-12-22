@@ -135,7 +135,12 @@ def level_name(frame, box):
         for name in LEVEL_NAME.findall(row["text"])
     }
     # The moving tier-I map badge reads 星潮 on some frames; the static selector reads 星溯.
-    names = {"初之星溯" if n == "初之星潮" else n for n in names}
+    aliases = {"初之星潮":"初之星溯"}
+    # Tier IV's glowing selector can turn 河 into 洄. Keep the map badge
+    # independent and continue checking the current-tier action and padlock.
+    if box == (840, 290, 1090, 410):
+        aliases["莹之星洄"] = "莹之星河"
+    names = {aliases.get(n,n) for n in names}
     return names.pop() if len(names) == 1 else None
 
 
