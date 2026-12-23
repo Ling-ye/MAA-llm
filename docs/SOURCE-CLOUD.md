@@ -1,5 +1,7 @@
 # 源码版 MAA 与云终末地
 
+日常卡住时先运行 `python scripts/endfield_cloud.py acceptance`，见[逐项验收与导航恢复](ENDFIELD-ACCEPTANCE.md)。已结束的好友、监测与重建禁区任务可先预览 `verify-saved`。
+
 三款助手各用一个固定提交。游戏任务、识别模板、资源与项目自己的代理取自源码。Windows 编译器、WebView2、MXU、MaaFramework SDK、OCR 模型和 Python 包属于构建或运行依赖。源码、构建目录与日常账本分别存放。
 
 | 游戏 | 源码版本 | 调用方式 |

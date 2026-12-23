@@ -83,9 +83,13 @@ def mumu_review(root, game, now):
 def cloud_review(root, game, day):
     if game == "endfield":
         from endfield_cloud_audit import audit
+        from endfield_acceptance import review as acceptance
         result = audit(root, day)
         checks = result["checks"]
+        cases = acceptance(root, day, audited=result)
         return {"verified_complete": result["verified_complete"],
+                "case_checklist":cases["checklist"], "case_complete":cases["verified_complete"],
+                "recovery_candidates":cases["recovery_candidates"],
                 "do_not_repeat": [k for k, v in checks.items() if v != "missing"],
                 "review": {k: v for k, v in checks.items() if v not in {"verified", "verified_supervised"}}}
 

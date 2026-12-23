@@ -9,7 +9,7 @@ from project_paths import runtime_root
 ROOT = runtime_root()
 NODES = {"OriginiumSciencePark": "源石研究园", "OriginLodespring": "矿脉源区", "PowerPlateau": "供能高地"}
 WULING = {"WulingCity": "武陵城", "TestArea": "试验园区"}
-ITEMS = {"精选养愈胶囊", "蓝铁装备原件"}
+ITEMS = {"精选荞愈胶囊", "蓝铁装备原件"}
 VERSION = "v3.1.0"
 OPEN = ("manual_fill_reserved", "manual_pack_reserved", "quote_recorded", "manual_transfer_reserved")
 

@@ -19,7 +19,7 @@ python scripts/endfield_valley_transfer.py --node OriginLodespring --status
 
 审核 JSON 必须绑定当前区域、节点名称、可辨识的 order_reference 与实际页面；order_reference 是监督者记录的可复核订单标识，不冒称游戏服务端 ID。空账本不证明未操作，换目录不能避开旧记录。北京时间 04:00 切日。
 
-材料必须通过物料格悬停确认名称，并把数量、该物料库存、单件体积和本仓容量绑定到同一订单；数量最多6000、容量最多100000，必须恰好装满。支持的名称仅为已审阅的精选养愈胶囊、蓝铁装备原件，不自动选材。合成模板见 config.example/endfield-valley-review.json，不能直接执行占位审核。
+材料必须通过物料格悬停确认名称，并把数量、该物料库存、单件体积和本仓容量绑定到同一订单；数量最多6000、容量最多100000，必须恰好装满。支持的名称仅为精选荞愈胶囊、蓝铁装备原件，不自动选材。精选荞愈胶囊须核对体积 50、同区列表和详情库存。合成模板见 config.example/endfield-valley-review.json，不能直接执行占位审核。
 
 新装箱前 stock_basis=available_before_packing，库存须够用。已有报价用 remaining_after_packing，明确已经装箱的数量；不能将剩余库存再扣一次。没有当前库存或悬停证据就停止，不伪填字段。
 

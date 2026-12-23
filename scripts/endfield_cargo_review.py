@@ -29,8 +29,6 @@ def reconcile(labels, capacity):
 
 
 def read_detail(frame, cell, recognize):
-    from PIL import ImageOps
-    import numpy as np
     # The tooltip flips above or below the selected cell. Don't extrapolate
     # from its position or from a similar item icon.
     if cell in ([2, 3], [3, 3], [4, 3], [5, 3]):
@@ -48,6 +46,9 @@ def read_detail(frame, cell, recognize):
         boxes = [(a+dx,b,c+dx,d) for a,b,c,d in
                  ((121,44,256,75), (56,562,101,579), (190,448,269,471), (60,527,83,546))]
         name = "蓝铁装备原件"
+    elif cell == [5, 1]:
+        boxes = [(415,221,546,253), (346,224,400,243), (482,650,571,674), (355,191,381,211)]
+        name = "精选荞愈胶囊"
     elif cell == [1, 1]:
         boxes = [(121,220,308,252), (49,224,109,242), (216,623,284,653), (54,192,91,211)]
         name = "灼铜装备原件"
@@ -58,6 +59,34 @@ def read_detail(frame, cell, recognize):
         name = "赤铜耐压罐"
     else:
         raise ValueError("Uncalibrated tooltip. Review the original material detail")
+    if cell == [3,3]:
+        # The two canisters share a title and volume. Require the gas label too.
+        try:
+            can = read_regions(frame, [(269,10,403,41),(202,449,251,467),(338,436,428,462),
+                                       (206,415,233,434),(326,79,379,103)],recognize)
+        except ValueError:
+            can = None
+        if can and can[0] == "赤铜耐压罐" and can[3:] == ["50","惰气"] and can[2].startswith("仓储"):
+            return [can[0]+"（惰气）",can[1],can[2].removeprefix("仓储"),can[3]]
+    labels = read_regions(frame,boxes,recognize)
+    if name == "蓝铁装备原件" and labels[0] == "高晶装备原件" and labels[3] == "50":
+        name = labels[0]
+    if cell == [3,3] and labels[0] == "灼铜装备原件" and labels[3] == "500":
+        name = labels[0]
+    if labels[0] != name:
+        raise ValueError("Unrecognized material name")
+    if name == "精选荞愈胶囊" and labels[3] != "50":
+        raise ValueError("Unexpected capsule volume")
+    if name in ("蓝铁装备原件", "高晶装备原件", "精选荞愈胶囊") or (cell == [3,3] and name == "灼铜装备原件"):
+        if not labels[2].startswith("仓储"):
+            raise ValueError("Missing warehouse label")
+        labels[2] = labels[2].removeprefix("仓储")
+    return labels
+
+
+def read_regions(frame, boxes, recognize):
+    from PIL import ImageOps
+    import numpy as np
     gray = frame.convert("L")
     crops = []
     for box in boxes:
@@ -76,18 +105,6 @@ def read_detail(frame, cell, recognize):
         if len(values) != 1:
             raise ValueError("Material readings disagree across scales")
         labels.append(values.pop())
-    # Stock order changes. The two equipment parts have the same tooltip
-    # layout but different volume and independent material eligibility.
-    if name == "蓝铁装备原件" and labels[0] == "高晶装备原件" and labels[3] == "50":
-        name = labels[0]
-    if cell == [3,3] and labels[0] == "灼铜装备原件" and labels[3] == "500":
-        name = labels[0]
-    if labels[0] != name:
-        raise ValueError("Unrecognized material name")
-    if name in ("蓝铁装备原件", "高晶装备原件") or (cell == [3,3] and name == "灼铜装备原件"):
-        if not labels[2].startswith("仓储"):
-            raise ValueError("Missing warehouse label")
-        labels[2] = labels[2].removeprefix("仓储")
     return labels
 
 

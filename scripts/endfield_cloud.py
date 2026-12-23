@@ -179,8 +179,17 @@ def request(step, index, review=None):
         if step == "dijiang-cabins":
             # A stalled stream must not receive the upstream default of 100 Escape presses.
             override["__ScenePrivateAnyExit"] = {"max_hit": 6}
+            override.update(navigation.teleport_patch())
     elif cloud_extra(step):
         _, entry, override = cloud_extra_request(step, review or {})
+        if step.startswith("recycle-"):
+            # The first reward frame can still be counting up. Re-recognize after
+            # the animation, leaving confirmation to the original single click.
+            override["ResourceRecycleConfirmDialog"] = {
+                "next": ["DotRecycleWait", "[JumpBack]SceneDialogConfirm"]}
+            override["DotRecycleWait"] = {
+                "recognition": "And", "all_of": ["InNoticeRewards", "CloseRewardsButton"],
+                "action": "DoNothing", "post_delay": 900, "next": ["ResourceRecycleConfirm"]}
         if step.startswith("tail-") and (review or {}).get("screen") == "transferred_orders":
             override["DotTailStart"] = {"next": ["ClaimDeliveryJobsInMyTransferredTab"]}
             override["ClaimDeliveryJobsInMyTransferredTab"] = {"next": ["[JumpBack]ClaimDeliveryJobsClaimButton",
@@ -489,6 +498,11 @@ def prior_attempts(root, day, step):
     own = active_attempt_file(root, day, step)
     resolved = {attempt_file(root, day, x) for x in navigation.STEPS
                 if navigation_reconciled(root, day, x) and (x != step or x in navigation.RETRYABLE)}
+    cabin = navigation.retry_file(attempt_file(root,day,navigation.CABINS))
+    if step != navigation.CABINS and cabin.with_suffix(".facilities").is_file():
+        from endfield_cloud_audit import checked_step
+        if checked_step(root,day,navigation.CABINS) == "recorded_limited":
+            resolved.add(cabin)
     if step != outposts.STEP:
         parent_trade = attempt_file(root,day,outposts.STEP)
         if navigation.retry_file(parent_trade).exists():
@@ -501,9 +515,13 @@ def prior_attempts(root, day, step):
             parent = attempt_file(root, day, phase)
             if navigation.retry_file(parent).exists() and checked_step(root, day, phase) == "verified":
                 resolved.add(parent)
-    if credit_step(step):
+    if credit_step(step) or step == "safe-maintenance":
         from endfield_cloud_audit import checked_step
         monitor = attempt_file(root, day, navigation.MONITORING)
+        if monitor.with_suffix(".tracked").is_file() and not navigation.retry_file(monitor).exists():
+            proof = navigation.tracked_review(root, monitor, day, PINS["endfield"][2])
+            if proof.get("routes") == [navigation.PILLAR]:
+                resolved.add(monitor)
         if (navigation.retry_file(monitor).exists() and
                 checked_step(root, day, navigation.MONITORING) == "verified"):
             resolved.add(monitor)
@@ -679,8 +697,8 @@ def attach_task_evidence(tasker, ctl, run, stack, step):
         frames = {"AutoStockBuyItemValleyIVTaskCultural","AutoStockStapleQuantityControl",
                   "AutoStockStapleQuantityControlConfirmBuy","DotGiftReceipt"}
     if step == navigation.MONITORING:
-        prefix = ("EnvironmentMonitoring", "DotMonitor", *navigation.MONITOR_ROUTES, *navigation.ROTATING_TELEPORTS, *navigation.DEPOT_WATERFALL, *navigation.JADE_PILLAR)
-        frames = {"EnvironmentMonitoringInOutskirtsMonitoringTerminal",
+        prefix = ("EnvironmentMonitoring", "DotMonitor", navigation.PILLAR, *navigation.MONITOR_ROUTES, *navigation.ROTATING_TELEPORTS, *navigation.DEPOT_WATERFALL, *navigation.JADE_PILLAR)
+        frames = {navigation.PILLAR+"Failed", "EnvironmentMonitoringInOutskirtsMonitoringTerminal",
                   "EnvironmentMonitoringInMarkerStoneMonitoringTerminal", "EnvironmentMonitoringTerminalFinish",
                   *(k for k in navigation.monitoring_patch() if k.startswith("DotMonitor")),
                   *(r+"Failed" for r in navigation.MONITOR_ROUTES + navigation.ROTATING_TELEPORTS + navigation.DEPOT_WATERFALL + navigation.JADE_PILLAR),
@@ -709,6 +727,7 @@ def attach_task_evidence(tasker, ctl, run, stack, step):
                         path = run / f"{detail.reco_id}-{detail.name}.png"
                         Image.fromarray(frame[:, :, :3][:, :, ::-1]).save(path)
                         row["screen"] = path.name
+                        row["sha256"] = navigation.digest(path)
                 except (OSError, RuntimeError, ValueError) as exc:
                     row["capture_error"] = str(exc)
             trace.write(json.dumps(row) + "\n")
@@ -958,7 +977,10 @@ INSPECTION_ENTRIES = {
     "world": "SceneAnyEnterWorld",
     "friends": "SceneEnterMenuFriendsList",
     "daily-orders": "SceneEnterMenuOperationalManualDaily",
+    "mail": "DailyEmailStart",
+    "pass": "SceneEnterMenuProtocolPass",
     "valley-hub": "SceneEnterWorldValleyIVTheHubHubBase",
+    "wuling-depot": "SceneEnterWorldWulingWulingCityFieldLogisticsDepotWest",
     "stock-valley": "SceneEnterMenuBackpackWithDepotValleyIVProduct",
     "stock-wuling": "SceneEnterMenuBackpackWithDepotWulingProduct",
     "credit": "CreditShoppingMain",
@@ -1055,6 +1077,9 @@ def inspect_page(root, src, page, review=None, *, expected_window=None):
         if page == "credit":
             # Use only the official shop tab navigation; never claim or buy during inspection.
             overrides["CreditShoppingInShop"] = {"next": []}
+        if page == "mail":
+            overrides["DailyEmailAlreadyInEmail"] = {"next": []}
+            overrides["DailyEmailNoUnreadMessage"] = {"enabled": False}
         watch = None
         def navigate(node, pipeline, timeout):
             if (root / "STOP").exists():
@@ -1136,6 +1161,11 @@ def inspect_page(root, src, page, review=None, *, expected_window=None):
             if navigate(node, back, 12):
                 reached = navigate(entry, overrides, 180)
         screen = capture(ctl, run / "after.png")
+        if reached and page in {"mail", "pass", "daily-orders", "outskirts", "marker-stone"}:
+            day = game_day()
+            atomic_json(root / "evidence" / f"endfield-inspect-{day}-{page}-{run.name}.json", {
+                "page": page, "entry": entry, "game_day": day, "controller": "CloudWeb",
+                "commit": PINS["endfield"][2], "sha256": navigation.digest(screen), "path":str(screen)})
         return {"status":"page_reached" if reached else "failed","entry":entry,
                 "screen":str(screen),"daily_task_submitted":False}
 
@@ -1359,6 +1389,8 @@ def run_task(root, src, step, review, transaction=None, *, recover_valley=False,
                     raise RuntimeError("Stopped or timed out after submission")
                 time.sleep(.2)
             report["after_sha256"] = digest(capture(ctl, run / "after.png"))
+            for trace in run.glob("*-nodes.jsonl"):
+                report.setdefault("node_traces", {})[trace.name] = digest(trace)
             report["status"] = "awaiting_visual_verification" if job.succeeded else "failed"
         except BaseException:
             report["status"] = "unknown"
@@ -1392,7 +1424,7 @@ def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__)
     exploration = ("explore-plan", "explore-status", "explore-audit", "explore-probe",
                    "explore-run", "explore-pause", "explore-resume")
-    p.add_argument("action", choices=(*exploration, "plan", "describe", "launch", "close", "capture", "inspect", "run", "status", "audit", "verify", "observe", "reconcile-navigation", "reconcile-credit-label", "reconcile-tier-five", "regional-audit", "regional-plan", "regional-tickets", "cultural-buy", "cultural-verify", "regional-recycle-verify", "regional-recycle", "regional-depot-submit", "inspect-cargo", "cargo-check", "credit-plan", "credit-auto", "currency-check", "currency-auto"))
+    p.add_argument("action", choices=(*exploration, "acceptance", "verify-saved", "plan", "describe", "launch", "close", "capture", "inspect", "run", "status", "audit", "verify", "observe", "reconcile-navigation", "reconcile-credit-label", "reconcile-tier-five", "regional-audit", "regional-plan", "regional-tickets", "cultural-buy", "cultural-verify", "regional-recycle-verify", "regional-recycle", "regional-depot-submit", "inspect-cargo", "cargo-check", "credit-plan", "credit-auto", "currency-check", "currency-auto"))
     p.add_argument("--region", help="Exploration only: area ID, area name, WL or VL")
     p.add_argument("--point", help="Explore one area/marker ID, including its prerequisite if present")
     p.add_argument("--limit", type=int, help="Exploration point sample size")
@@ -1430,6 +1462,21 @@ def main(argv=None):
         if a.action not in exploration and (a.region is not None or a.point is not None or
                 a.limit is not None or a.locked or a.revisit or a.hazards_only):
             raise ValueError("Exploration options require an explore-* command")
+        if a.action == "acceptance":
+            if a.execute:
+                raise ValueError("Acceptance is read-only")
+            from endfield_acceptance import review
+            report = review(runtime_root(),game_day())
+            output(report)
+            return 0 if report["verified_complete"] else 2
+        if a.action == "verify-saved":
+            from endfield_acceptance import verify_saved
+            root = shared_root()
+            if a.execute:
+                require_execution("endfield")
+            with game_lock(root,"endfield") if a.execute else nullcontext():
+                output(verify_saved(root,game_day(),a.step,record=a.execute))
+            return 0
         src = checkout("endfield")
         transaction = definition(a.review) if a.review else None
         if a.action == "cargo-check":

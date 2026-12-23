@@ -12,8 +12,11 @@ GAMES = ("arknights", "gf2", "endfield", "azur")
 def policy():
     data = read_json(config_path("launch-memory.json"))
     costs = data["launch_mib"]
+    reserves = data.get("reserve_by_game_mib", {})
+    if not isinstance(reserves, dict) or not reserves.keys() <= set(GAMES):
+        raise ValueError("Invalid per-game reserve")
     if (not isinstance(costs, dict) or set(costs) != set(GAMES)
-            or any(type(v) is not int or v <= 0 for v in [data["reserve_mib"], *costs.values()])):
+            or any(type(v) is not int or v <= 0 for v in [data["reserve_mib"], *costs.values(), *reserves.values()])):
         raise ValueError("Expected positive integer MiB for system reserve and all four clients")
     return data
 
@@ -39,9 +42,9 @@ def available_mib():
     return None
 
 
-def choose(candidates, config, available, *, occupied=False):
+def choose(candidates, config, available, *, occupied=False, reserve=0):
     """Charge a cold start once. Already running clients are reflected in available RAM."""
-    remaining = None if available is None else available - config["reserve_mib"]
+    remaining = available
     chosen, waiting = [], {}
     if remaining is None:
         # When blind, prefer a verified existing window over opening any new one.
@@ -53,9 +56,11 @@ def choose(candidates, config, available, *, occupied=False):
                 waiting[game] = "无法读取可用内存，等待单游戏串行"
                 continue
         elif cost:
-            if cost > remaining:
-                waiting[game] = f"可分配 {max(0, remaining)} MiB，启动预计需要 {cost} MiB"
+            required = max(reserve, config.get("reserve_by_game_mib", {}).get(game, config["reserve_mib"]))
+            if cost > remaining - required:
+                waiting[game] = f"可分配 {max(0, remaining-required)} MiB，启动预计需要 {cost} MiB"
                 continue
+            reserve = required
             remaining -= cost
         chosen.append(game)
     return chosen, waiting
@@ -75,10 +80,12 @@ def snapshot(root):
     previous = read_json(path) if path.exists() else None
     warming = bool(previous and 0 <= time.time() - previous["at"] < 60)
     budget = available
+    reserve = 0
     if warming:
         ceiling = previous["remaining_mib"]
+        reserve = previous.get("reserve_mib", 0)
         budget = None if available is None or ceiling is None else min(available, ceiling)
-    return {"available_mib": available, "budget_mib": budget, "warming": warming}
+    return {"available_mib": available, "budget_mib": budget, "warming": warming, "warming_reserve_mib": reserve}
 
 
 def before_launch(root, game):
@@ -89,6 +96,14 @@ def before_launch(root, game):
         if (root / "STOP").exists():
             raise RuntimeError("STOP prevents game launch")
         sample = snapshot(root)
+        reserves = dict(config.get("reserve_by_game_mib", {}))
+        config = {**config,"reserve_by_game_mib":reserves}
+        required = reserves.get(game, config["reserve_mib"])
+        if game == "endfield" and "MAA_ENDFIELD_RESERVE_MIB" in os.environ:
+            required = int(os.environ.pop("MAA_ENDFIELD_RESERVE_MIB"))
+            if required <= 0:
+                raise ValueError("Expected a positive Endfield launch reserve")
+        reserves[game] = max(required, sample["warming_reserve_mib"])
         available = sample["budget_mib"]
         occupied = available is None and (sample["warming"] or other_client(game))
         allowed, reasons = choose([(game, False)], config, available, occupied=occupied)
@@ -97,4 +112,4 @@ def before_launch(root, game):
         if (root / "STOP").exists():
             raise RuntimeError("STOP prevents game launch")
         left = None if available is None else available - config["launch_mib"][game]
-        atomic_json(path, {"at": time.time(), "remaining_mib": left})
+        atomic_json(path, {"at": time.time(), "remaining_mib": left, "reserve_mib": reserves[game]})

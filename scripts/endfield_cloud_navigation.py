@@ -93,6 +93,7 @@ MONITOR_ROUTES = ("ObservantSableChestedFowlbeast", "Waterlamp", "XiraniteNexus"
 # the older six-route recovery contract.
 ROTATING_TELEPORTS = ("PierWaterwheel", "WaterTemperatureController")
 JADE_PILLAR = ("CleansingJade", "SerenityGardenTianshiPillar")
+PILLAR = "CollapsedTianshiPillar"
 DEPOT_WATERFALL = ("EcologyNearTheFieldLogisticsDepot", "AnnularWaterfall")
 DEPOT_ANCHOR = "__ScenePrivateMapWulingWulingCityEnterWorldWulingWulingCityFieldLogisticsDepotWest"
 MONITOR_ANCHOR = "__ScenePrivateMapWulingMarkerStoneEnterWorldWulingMarkerStoneRestrictedArea"
@@ -109,7 +110,7 @@ def monitoring_patch():
             "box_index":3, "action":"Click", "max_hit":1, "post_delay":600,
             "pre_wait_freezes":{"time":150,"target":[1040,638,170,48]}, "next":next_nodes}
     result = {}
-    for route in MONITOR_ROUTES + ROTATING_TELEPORTS + DEPOT_WATERFALL + JADE_PILLAR:
+    for route in MONITOR_ROUTES + ROTATING_TELEPORTS + DEPOT_WATERFALL + JADE_PILLAR + (PILLAR,):
         native = route + "QuickTeleport"
         fallback = "DotMonitor" + route
         result[native+"Select"] = {"next":[native, fallback]}
@@ -177,7 +178,84 @@ def check_depot_waterfall(scope, parent):
     return DEPOT_WATERFALL
 
 
+def paired_actions(scope, pid, main, *, failed=None):
+    """Require a complete nested action stream, including anonymous child clicks."""
+    stack, actions = [], []
+    for _, process, event, d in scope:
+        if process != pid:
+            raise ValueError("Mixed process trace")
+        if event == "Node.PipelineNode.Failed":
+            continue
+        key = (d["task_id"], d["action_id"], d["name"])
+        if event == "Node.Action.Starting":
+            if type(key[1]) is not int or (actions and key[1] != actions[-1]["action_id"] + 1):
+                raise ValueError("Missing or duplicate action")
+            if stack:
+                parent = stack[-1]
+                if (d.get("parent_task_id") != parent[0] or key[0] == parent[0]
+                        or d.get("task_parent") != {"kind":"action", "id":parent[1]}):
+                    raise ValueError("Unexpected child action")
+            elif key[0] != main:
+                raise ValueError("Wrong main task")
+            stack.append(key)
+            actions.append(dict(d))
+            continue
+        if not stack or stack.pop() != key:
+            raise ValueError("Unmatched action")
+        details = d["action_details"]
+        if (event != ("Node.Action.Failed" if key[2] == failed else "Node.Action.Succeeded")
+                or details["name"] != key[2] and key[2] != ""
+                or details["action_id"] != key[1] or details["success"] != (key[2] != failed)):
+            raise ValueError("Unexpected action outcome")
+        actions[key[1] - actions[0]["action_id"]]["result"] = details
+    if stack or not actions:
+        raise ValueError("Unfinished action")
+    return actions
+
+
+def check_pillar(scope, pid, parent):
+    # The other terminal can finish its waterfall photo after the pillar timeout.
+    actions = paired_actions(scope, pid, parent, failed="EnvironmentMonitoringFinish")
+    failures = [d for _,_,kind,d in scope if kind == "Node.PipelineNode.Failed"]
+    target = PILLAR+"QuickTeleportSelect"
+    if (len(actions) < 10 or [(d["name"],d["reason"]) for d in failures] !=
+            [(target,"recognition_timeout"), ("EnvironmentMonitoringLoop","action_failed")]
+            or failures[-1]["task_id"] != parent or failures[0]["parent_task_id"] != parent
+            or actions[-2]["name"] != "EnvironmentMonitoringFinish" or actions[-1]["name"] != PILLAR+"Failed"):
+        raise ValueError("Expected only the pillar teleport failure")
+    jobs = [d for d in actions if d["name"] == PILLAR+"Job"]
+    if len(jobs) != 1 or jobs[0]["task_id"] != parent:
+        raise ValueError("Expected one pillar job")
+    job = jobs[0]["action_id"]
+    child = failures[0]["task_id"]
+    if failures[0]["task_parent"] != {"kind":"action","id":job}:
+        raise ValueError("Pillar failure belongs to another job")
+    finish = next(i for i,(_,_,kind,d) in enumerate(scope)
+                  if kind == "Node.Action.Succeeded" and d["action_id"] == job)
+    if any(any(part in d.get("name","") for part in ("Photo","Camera","Reward","Collect","TeleportDone"))
+           for _,_,_,d in scope[:finish]):
+        raise ValueError("Camera or reward action before returning to the terminal")
+    route = [d for d in actions if d["task_id"] == child]
+    recovery = [d["name"] for d in actions if d["task_id"] != child
+                and (d.get("task_parent") or {}).get("id") == job]
+    if (not recovery or recovery[0] != "EnvironmentMonitoringGoToOutskirtsMonitoringTerminal"
+            or recovery[-1] != "EnvironmentMonitoringInOutskirtsMonitoringTerminal"
+            or any(not name.startswith(("SceneEnterMenuRegionalDevelopment", "__ScenePrivate", "SceneAnyEnterWorld"))
+                   for name in recovery[1:-1])):
+        raise ValueError("Expected return to the outskirts terminal after the timeout")
+    expected = [(PILLAR+"Execute","DoNothing"), ("Accept"+PILLAR,"Click"),
+                ("GoTo"+PILLAR+"Mission","Click"), (PILLAR+"TrackOrGoTo","DoNothing"),
+                ("Track"+PILLAR,"Click"), (PILLAR+"InQuickTeleportMap","DoNothing"), (target,"Click")]
+    if ([(d["name"],d["result"]["action"]) for d in route] != expected
+            or any(d["task_parent"]["id"] != job or d["action_id"] != job+i for i,d in enumerate(route,1))
+            or any(PILLAR in d["name"] and d not in route + jobs + [actions[-1]] for d in actions)):
+        raise ValueError("Unproven pillar route or additional input")
+    return (PILLAR,)
+
+
 def check_tracked(scope, pid, parent):
+    if any(d.get("name") == PILLAR+"Job" for _,_,_,d in scope):
+        return check_pillar(scope, pid, parent)
     if any(p != pid or "Photo" in d.get("name", "") for _, p, _, d in scope):
         raise ValueError("Another process or camera action is present")
     if any(d.get("name") == DEPOT_ANCHOR for _,_,_,d in scope):
@@ -248,7 +326,12 @@ def persist_tracked(root, original, day, commit, reviewed_after):
     if not proof.exists():
         before, after = [(run/file).stat().st_mtime for file in ("before.png","after.png")]
         trace = tracked_log(root / "cache/endfield-cloud/debug", before, after)
-        validate_trace(trace, before, after, MONITORING, tracked=True)
+        routes = validate_trace(trace, before, after, MONITORING, tracked=True)
+        if routes == (PILLAR,):
+            from endfield_cloud_vision import monitor
+            observed = monitor(run, json.loads(original.read_text("utf8")))
+            if {"name":"倒塌的天师桩","outcome":"pending"} not in observed.get("outskirts",{}).get("cards",[]):
+                raise ValueError("Missing the pending pillar card on the outskirts terminal")
         with proof.open("x", encoding="utf8") as stream:
             json.dump({"original_sha256": digest(original), "scope": STEPS[MONITORING][1],
                        "trace":trace}, stream)
@@ -264,12 +347,19 @@ def tracked_review(root, original, day, commit):
     before, after = [(run/file).stat().st_mtime for file in ("before.png","after.png")]
     routes = validate_trace(review["trace"], before, after, MONITORING, tracked=True)
     result = {"tracked_trace": digest(proof), "original": digest(original)}
-    if routes in (DEPOT_WATERFALL, JADE_PILLAR):
+    if routes in (DEPOT_WATERFALL, JADE_PILLAR, (PILLAR,)):
         result["routes"] = list(routes)
     return result
 
 
 def tracked_patch(routes=ROTATING_TELEPORTS):
+    if tuple(routes) == (PILLAR,):
+        return {
+            "OutskirtsMonitoringTerminalLoop": {"next": ["[JumpBack]"+PILLAR+"Job", "EnvironmentMonitoringTerminalFinish"]},
+            "MarkerStoneMonitoringTerminalLoop": {"next": ["EnvironmentMonitoringTerminalFinish"]},
+            PILLAR+"Execute": {"next": ["GoTo"+PILLAR+"Mission"]},
+            "Accept"+PILLAR: {"enabled": False},
+        }
     if tuple(routes) not in (ROTATING_TELEPORTS, DEPOT_WATERFALL, JADE_PILLAR):
         raise ValueError("Unknown terminal pair")
     rules = {}
@@ -422,6 +512,40 @@ CABIN_FAILURES = [("SceneAnyEnterWorld", "recognition_timeout"), ("SceneEnterMen
 CABIN_REASON = "action_failed"
 
 
+def check_cabin_map(events, start):
+    main = start[3]["task_id"]
+    actions = paired_actions(events, start[1], main)
+    failures = [(d["task_id"],d["name"],d["reason"]) for _,_,k,d in events if k == "Node.PipelineNode.Failed"]
+    if failures != [(main,FAILED_NODE,"recognition_timeout")]:
+        raise ValueError("Not a single teleport selection timeout")
+    if [(d["name"],d["result"]["action"]) for d in actions if d["task_id"] == main] != list(NAVIGATION.items()):
+        raise ValueError("Unexpected Dijiang navigation")
+    # Only the observed friend exit and map controls are allowed before selection.
+    alt_click = [("", "Custom"), ("", "KeyDown"), ("", "Click"), ("", "KeyUp")]
+    escape = ("__ScenePrivateAnyExit", "ClickKey")
+    loading = ("SceneWaitLoadingExit", "DoNothing")
+    children = [(d["name"],d["result"]["action"]) for d in actions if d["task_id"] != main]
+    expected = [("SceneAnyEnterWorld","DoNothing"), escape, ("__ScenePrivateWorldSpaceExit","Custom"),
+                *alt_click, ("__ScenePrivateEndVisit","Custom"), ("","Click"),
+                ("__ScenePrivateWorldSpaceExitConfirm","Click"), escape,
+                *([loading] * children.count(loading)), ("__ScenePrivateNextTrue","DoNothing"),
+                ("__ScenePrivateAnyEnterWorldSuccess","DoNothing"), *alt_click]
+    if children != expected or not 1 <= children.count(loading) <= 100:
+        raise ValueError("Unexpected child navigation")
+    clicks = []
+    for d in actions:
+        result = d["result"]
+        kind, detail = result["action"], result["detail"]
+        if kind == "Click":
+            clicks.append(detail["point"])
+        if kind in ("KeyDown","KeyUp","ClickKey") and detail["keycode"] != ([27] if kind=="ClickKey" else [18]):
+            raise ValueError("Unexpected navigation key")
+    boxes = [(0,0,80,80),(1110,630,1260,705),(760,420,920,510),
+             (90,90,140,140),(1120,80,1260,130),(792,330,860,395)]
+    if not all(l <= x <= r and t <= y <= b for (x,y),(l,t,r,b) in zip(clicks,boxes,strict=True)):
+        raise ValueError("Click outside known navigation control")
+
+
 def validate_cabin_exit(events, start):
     """Bind the complete nested return-to-world attempt, never any cabin action."""
     error = "Expected only the original Dijiang menu navigation and Escape keys"
@@ -485,7 +609,8 @@ def validate_trace(events, before, after, step=STEP, *, tracked=False):
         if not start[3].get(key) or start[3][key] != end[3].get(key):
             raise ValueError(err)
     entry, reason = STEPS[step][0], "recognition_timeout" if step in RETRYABLE else "action_failed"
-    if step == CABINS:
+    cabin_map = step == CABINS and end[3].get("reason") == "recognition_timeout"
+    if step == CABINS and not cabin_map:
         reason = CABIN_REASON
     if start[3].get("entry") != entry or end[3].get("entry") != entry or end[3].get("reason") != ("completed" if step in NOOP else reason):
         raise ValueError(err)
@@ -494,6 +619,8 @@ def validate_trace(events, before, after, step=STEP, *, tracked=False):
     if step == CABINS:
         if bounds != [0, len(events)-1]:
             raise ValueError("Unexpected event outside cabin task")
+        if cabin_map:
+            return check_cabin_map(events[1:-1], start)
         return validate_cabin_exit(events[1:-1], start)
     if step in NOOP:
         log = events[bounds[0] + 1:bounds[1]]
@@ -543,6 +670,8 @@ def validate_trace(events, before, after, step=STEP, *, tracked=False):
                        and detail.get("name") == node and detail.get("reason") == reason and predicate(detail)
                        for _, pid, event, detail in scope)
         if tracked:
+            if bounds != [0,len(events)-1]:
+                raise ValueError("Unexpected events outside tracking task")
             return check_tracked(scope, start[1], start[3]["task_id"])
         if not (failed("BambooWaterChimesQuickTeleportSelect", "recognition_timeout",
                        lambda d: d.get("parent_task_id") == start[3]["task_id"])
@@ -641,7 +770,7 @@ def persist(root, original, day, commit, write, *, step=STEP, reviewed_after=Non
     logs = root / "cache/endfield-cloud/debug/maafw.log"
     before, after = ((run / file).stat().st_mtime for file in ("before.png", "after.png"))
     marker = {"original_sha256": digest(original), "scope": STEPS[step][1],
-              "trace": events_from_log(logs, before, after)}
+              "trace": tracked_log(logs.parent, before, after) if step == CABINS else events_from_log(logs, before, after)}
     validate(root, original, day, commit, marker, step=step)
     if not proof_file(original).exists():
         write(proof_file(original), marker)

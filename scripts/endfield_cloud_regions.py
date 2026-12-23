@@ -119,6 +119,12 @@ def region_switch_patch():
 
 
 def inspection_overrides(page):
+    if page == "wuling-depot":
+        from endfield_cloud_navigation import monitoring_patch, DEPOT_ANCHOR
+        source = monitoring_patch()
+        source["DotMonitorAreaOverview"]["all_of"][1]["expected"] = ["武陵", "四号谷地"]
+        return {key:source[key] for key in (DEPOT_ANCHOR, "DotMonitorDepot",
+                "__ScenePrivateMapAnyEnterMapOverview", "DotMonitorAreaOverview")}
     if page in ("stock-wuling", "stock-valley", "valley-hub"):
         from endfield_cloud_navigation import teleport_patch, FAILED_NODE, CLOUD_CONFIRM
         patch = teleport_patch()

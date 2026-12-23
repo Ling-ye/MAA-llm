@@ -501,6 +501,7 @@ def route_plan(game, hits, policy, day=None, now=None):
         result["entry_review"] = ("只复用核实的 CloudWeb 窗口，查看 launch-status.json。排队仍有证据就等，"
                                   "进服另计时。认证失效或会话结束保留现场。用两区券页确认菜单响应。")
         result["manual_checklist"].extend([
+            "使用 endfield_cloud.py acceptance 读取逐项证据和恢复候选。好友、监测、禁区待验时先用 verify-saved --step <原步骤> 预览。失败或未知不重放。",
             "核对五级金币之祝每次 80 理智，单倍自然理智。结算后页面变化先看原回执，已出击只用 currency-check 补验。",
             "信用先领后购。按原货位防重，同架同类分卡验收。重排须有唯一证据，不能只凭新格子购买。",
             "重建禁区用 exclusion-zone-rewards 检查维护奖励。区分实际到账、暂无奖励和未解锁，禁止提交建设物资。",
@@ -652,7 +653,7 @@ def step(args, root, policy, *, observe=inventories, ready=route_ready, targets=
             chosen, deferred = launch_memory.choose(
                 [(game, bool(hits) and hits[0].get("package_running", True))
                  for game, (hits, _) in candidates.items()],
-                config, available, occupied=occupied)
+                config, available, occupied=occupied, reserve=sample.get("warming_reserve_mib", 0))
             waiting.update(deferred)
             memory = {**sample, **config}
             plans = []

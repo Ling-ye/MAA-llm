@@ -56,6 +56,26 @@ class LaunchTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 self.policy_reader()
 
+    def test_separate_reserves_and_mixed_group(self):
+        settings = {"reserve_mib":3072, "reserve_by_game_mib":{"azur":1024},
+                    "launch_mib":dict(zip(memory.GAMES,[3072,3072,1024,1024]))}
+        for game,threshold in zip(memory.GAMES,[6144,6144,4096,2048]):
+            self.assertEqual(memory.choose([(game,False)],settings,threshold)[0],[game])
+            self.assertFalse(memory.choose([(game,False)],settings,threshold-1)[0])
+        for pair in (["azur","gf2"],["gf2","azur"]):
+            self.assertEqual(memory.choose([(g,False) for g in pair],settings,7167)[0],pair[:1])
+        self.assertFalse(memory.choose([("azur",False)],settings,3500,reserve=3072)[0])
+
+    def test_temporary_endfield_reserve_is_consumed_once(self):
+        import os
+        with patch.dict(os.environ,MAA_ENDFIELD_RESERVE_MIB="1024"), patch.object(
+                memory,"available_mib",return_value=2200), patch.object(memory,"policy",return_value={
+                "reserve_mib":3072,"launch_mib":dict.fromkeys(memory.GAMES,1024)}):
+            memory.before_launch(self.root,"endfield")
+            self.assertNotIn("MAA_ENDFIELD_RESERVE_MIB",os.environ)
+            with patch("launch_memory.time.time",return_value=9999999999), self.assertRaisesRegex(RuntimeError,"waiting_memory"):
+                memory.before_launch(self.root,"endfield")
+
     def test_native_ark_profile_cannot_alias_other_guest(self):
         from runner import check_ark_instance
         gf = {"enabled": True, "serial": "127.0.0.1:12345", "vm_index": 1}

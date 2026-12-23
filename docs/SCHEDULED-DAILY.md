@@ -4,6 +4,10 @@
 
 ## 按内存启动
 
+需要不同的系统预留时，在本地 `launch-memory.json` 增加 `reserve_by_game_mib` 对象，键为游戏 ID，值为正整数 MiB。未列出的游戏沿用 `reserve_mib`。同组冷启动保留其中最高的系统预留，客户端成本仍按 `launch_mib` 累加。前 60 秒内的后续启动也遵守已预约的较高预留。
+
+仅为一次云终末地单独启动调整预留时，可在该启动进程中设置 `MAA_ENDFIELD_RESERVE_MIB`。执行入口读取后即移除变量。批次预检仍按常规配置选择，其他游戏和后续常规启动不受该临时值影响。
+
 先用 `python scripts/scheduled_daily.py preflight` 查看 `memory`、`waiting` 和可执行计划。只有派发者运行 `next` 或 `wait`。
 
 - 每次选择都读 Windows 可用物理内存。默认给系统留 3 GiB，方舟和少前 2 各预估 3 GiB，云终末地和云蓝原各预估 1 GiB。全冷启动且四款均就绪时，可用 11 GiB 即可同时派发四款。可用 9 GiB 时会选择方舟和少前 2。已有可复用的游戏不重复扣预算，只有模拟器在运行仍需预估启动成本。

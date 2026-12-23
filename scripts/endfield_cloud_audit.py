@@ -75,6 +75,51 @@ def verified_monitor_review(root, day, file, report):
     return True
 
 
+def cabin_capacity_review(root, day, file, proof):
+    """One specific reception timeout followed by supervised facility inspection."""
+    import endfield_cloud_navigation as nav
+    from endfield_cloud import attempt_file
+    from endfield_mxu_basic import check_native_review
+    from runner import game_day
+    from supervised_evidence import seal, stamp
+    original = attempt_file(root,day,nav.CABINS)
+    if file != nav.retry_file(original):
+        raise ValueError("Expected the cabin navigation follow-up")
+    nav.validate(root,original,day,PINS["endfield"][2],step=nav.CABINS)
+    run = nav.artifacts(root,file,day,PINS["endfield"][2],nav.CABINS)
+    if (proof != seal(proof) or proof["native_attempt_sha256"] != sha(file)
+            or proof["original_sha256"] != sha(original) or proof["controller"] != "CloudWeb"
+            or proof["facts"].get("clue_capacity") != [20,20] or proof["facts"].get("claimed") is not False):
+        raise ValueError("Wrong full-library evidence")
+    before, after = [(run/name).stat().st_mtime for name in ("before.png","after.png")]
+    trace = proof["trace"]
+    start,end = trace[0],trace[-1]
+    if (len(trace)!=21 or start[2]!="Tasker.Task.Starting" or end[2]!="Tasker.Task.Failed"
+            or end[3]["reason"]!="recognition_timeout" or start[3]["entry"]!=nav.ENTRY
+            or any(not start[3][k] or start[3][k]!=end[3][k] for k in ("uuid","hash","task_id","entry"))
+            or any(row[1]!=start[1] or not before-2 <= dt.datetime.fromisoformat(row[0]).timestamp() <= after+.5
+                   for row in trace)):
+        raise ValueError("Unfinished reception task")
+    actions = nav.paired_actions(trace[1:-1],start[1],start[3]["task_id"])
+    expected = [("DijiangRewards","DoNothing"),("ControlNexus","DoNothing"),("ReceptionRoomMain","Click"),
+                ("ReceptionRoomViewWait","DoNothing"),("ReceptionRoomClueExchangeWait","DoNothing"),
+                ("ReceptionRoomClueExchangeConfirm","Click"),("ReceptionRoomViewIn","DoNothing"),
+                ("ReceptionRoomCollectClues","Click"),("ReceptionRoomSendCluesClueCollectionOpen","DoNothing")]
+    if ([(d["name"],d["result"]["action"]) for d in actions] != expected
+            or trace[-2][2]!="Node.PipelineNode.Failed" or trace[-2][3]["name"]!=expected[-1][0]
+            or trace[-2][3]["reason"]!="recognition_timeout"):
+        raise ValueError("Unexpected additional cabin action")
+    check_native_review(root,nav.CABINS,proof,day,fresh=False)
+    shots=proof["screens"]
+    reviewed=stamp(proof["reviewed_at"])
+    if (game_day(reviewed)!=day or set(shots)!={"primary","nexus","first","second","growth","assist"}
+            or len({s["sha256"] for s in shots.values()})!=6
+            or Path(shots["primary"]["path"]).resolve()!=run/"after.png"
+            or any(not after <= Path(s["path"]).stat().st_mtime <= reviewed.timestamp()+2 for s in shots.values())):
+        raise ValueError("Missing separate post-task facility screens")
+    return "recorded_limited"
+
+
 def checked_step(root, day, step, *, include_post_fight=True, receipt=None):
     if step.startswith("transfer-"):
         import endfield_valley_transfer as valley
@@ -99,6 +144,8 @@ def checked_step(root, day, step, *, include_post_fight=True, receipt=None):
     if (report["step"], report["game_day"], report["controller"]) != (step, day, "CloudWeb"):
         raise ValueError("Receipt scope mismatch")
     status = report["status"]
+    if step=="dijiang-cabins" and status=="failed" and file.with_suffix(".facilities").is_file():
+        return cabin_capacity_review(root,day,file,json.loads(file.with_suffix(".facilities").read_text("utf8")))
     if step == "environment-monitoring" and file != attempt_file(root, day, step):
         import endfield_cloud_navigation as nav
         original = attempt_file(root,day,step)
