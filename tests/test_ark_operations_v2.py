@@ -116,9 +116,73 @@ class OpsTests(unittest.TestCase):
    if stage=='final-awards':
     with patch.object(a,'reviewed_page',return_value=({'observed_epoch':time.time()},b'live')):
      out,code=a.run(self.cfg,True,page_probe='reviewed-tasks',stage_name=stage)
+   elif stage=='infrast':
+    a.verify_infrast_dispatch.return_value=({'observed_epoch':time.time()},b'overview')
+    out,code=a.run(self.cfg,True,infrast_overview_probe='base',stage_name=stage)
+   elif stage in a.FOLLOWUPS:
+    proof=dict(observed_epoch=time.time(),source='operator_reviewed_'+stage,probe='guest')
+    with patch.object(a,'reviewed_page',return_value=(proof,b'live')):
+     out,code=a.run(self.cfg,True,page_probe='guest',stage_name=stage)
    else:
     out,code=a.run(self.cfg,True,True,home_evidence=self.png,stage_name=stage)
   self.assertEqual(old.read_text(),'old primary');return out,code
+ def test_base_followups_use_only_stock_nodes_once_without_another_shift(self):
+  out,code=self.fake(stage='infrast')
+  self.assertEqual(code,0)
+  self.assertFalse(out['base_review']['harvest_verified'])
+  ledger=a.ledger_path('infrast').read_bytes()
+  for stage,node in [('infrast-collect','InfrastNotification'),('infrast-drones','DroneAssistTrade')]:
+   preview,_=a.run(self.cfg,stage_name=stage)
+   self.assertEqual(preview['tasks'],[dict(type='Custom',params={'task_names':[node]})])
+   result,code=self.fake(stage=stage)
+   self.assertEqual(code,0)
+   self.assertFalse(result['base_review']['drone_spent_verified'])
+   self.assertEqual(result['base_review'],a.native_report(stage=stage)['tasks']['Custom'])
+   with self.assertRaisesRegex(RuntimeError,'never replay'):self.fake(stage=stage)
+   self.assertEqual(ledger,a.ledger_path('infrast').read_bytes())
+ def test_followup_requires_completed_bound_base_and_fresh_page(self):
+  with patch.object(a.base,'preflight',side_effect=AssertionError('no game')):
+   for stage in a.FOLLOWUPS:
+    with self.assertRaisesRegex(RuntimeError,'page-probe'):a.run(self.cfg,True,stage_name=stage,native_home=True)
+    with self.assertRaisesRegex(RuntimeError,'completed full'):a.run(self.cfg,True,stage_name=stage,page_probe='guest')
+  out,_=self.fake(stage='infrast')
+  (Path(out['run_dir'])/'0-Infrast'/'events.jsonl').write_text('')
+  with self.assertRaises(ValueError):self.fake(stage='infrast-drones')
+  self.assertFalse(a.ledger_path('infrast-drones').exists())
+ def test_unknown_or_stopped_base_never_gets_a_new_collection(self):
+  self.fake(failed=True,stage='infrast')
+  with self.assertRaisesRegex(RuntimeError,'prior Infrast'):self.fake(stage='infrast-collect')
+  (self.root/'STOP').touch()
+  with self.assertRaisesRegex(RuntimeError,'STOP'):self.fake(stage='infrast-drones')
+ def test_existing_manual_collection_blocks_alternate_path(self):
+  self.fake(stage='infrast')
+  (self.root/'state'/f'ark-harvest-{a.base.game_day()}-orders.json').touch()
+  with self.assertRaisesRegex(RuntimeError,'panel collection'):self.fake(stage='infrast-collect')
+ def test_failed_collection_blocks_drone_and_replay(self):
+  self.fake(stage='infrast')
+  self.fake(failed=True,stage='infrast-collect')
+  with self.assertRaisesRegex(RuntimeError,'prior Infrast'):self.fake(stage='infrast-drones')
+  with self.assertRaisesRegex(RuntimeError,'never replay'):self.fake(stage='infrast-collect')
+ def test_followup_worker_rechecks_page_and_latches_before_native_call(self):
+  self.fake(stage='infrast')
+  original=a.base.worker
+  def launch(argv,log,timeout,on_pid):
+   on_pid(123)
+   args=[argv[argv.index(k)+1] for k in ('--config','--taskfile','--directory')]
+   with patch.object(a,'require_execution'),patch.object(a.base,'make_plan'),patch.object(a.base,'worker',return_value=2) as worker:
+    with patch.object(a,'reviewed_page',side_effect=RuntimeError('page changed')):
+     with self.assertRaisesRegex(RuntimeError,'page changed'):a.bound_worker(*args)
+    worker.assert_not_called()
+    self.assertEqual(a.bound_worker(*args),2)
+    with self.assertRaisesRegex(RuntimeError,'already submitted'):a.bound_worker(*args)
+    worker.assert_called_once()
+   return 2
+  proof=dict(observed_epoch=time.time(),source='operator_reviewed_infrast-drones',probe='guest')
+  with patch.object(a,'reviewed_page',return_value=(proof,b'live')),patch.object(a.base,'preflight'),patch.object(a.base,'screenshot'),patch.object(a,'execute_child',side_effect=launch):
+   rec,code=a.run(self.cfg,True,page_probe='guest',stage_name='infrast-drones')
+  self.assertEqual(code,2)
+  self.assertIn('worker failed',rec['error'])
+  self.assertIs(a.base.worker,original)
  def test_mock_success_preserves_primary_unverified(self):
   out,code=self.fake();self.assertEqual(code,0);self.assertEqual(out['status'],'automation_completed_unverified');self.assertFalse(out['daily_reward_verified'])
  def test_failure_stops_sequence_and_retains_attempt(self):

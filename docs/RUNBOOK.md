@@ -61,6 +61,8 @@ v2 固定顺序：Recruit → Infrast(mode=0 全设施集合) → Mall → Award
 
 基础账本 state/arknights-<day>.json 与 operations attempt 分开保存。v2 记录全部 planned 阶段，先持久化 submitting/running，再启动受控 worker。成功必须同时满足 taskid、uuid、完整回调链、任务/配置/结果/事件哈希和 worker 收据。结尾 automation_completed_unverified 仍需实际奖励页验收。
 
+基建收尾核对制造产物、订单、信赖、材料、换班和无人机。当天新增产出见[单项补收和贸易站加速](MAA-NATIVE-DAILY.md#基建收尾和当天新产出)，不重跑整轮。
+
 ## 少女前线 2：显式 PC 旧路径
 
 三个适配器共享锁，但分别有基础、supplemental、breakthrough 防重放账本。它们固定 v2.8.4；安装为 v2.8.6，则只允许预览/审阅，不能通过改 VERSION 或重新下载覆盖安装来“适配”。

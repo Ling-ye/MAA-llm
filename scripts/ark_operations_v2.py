@@ -8,6 +8,7 @@ import runner as base
 from project_paths import config_path, require_execution
 
 import ark_v2_evidence as evidence
+from ark_infrast import FOLLOWUPS, check_page
 
 import ark_plan as original # Import before isolated child patches runner plan.
 
@@ -15,6 +16,7 @@ from project_paths import runtime_root
 ROOT = runtime_root()
 REWARD_REVIEW_POLICY = 'daily-weekly-mail-v1'
 STAGES = {'recruit': 'Recruit', 'infrast': 'Infrast', 'mall': 'Mall', 'final-awards': 'Award'}
+STAGES.update(dict.fromkeys(FOLLOWUPS, 'Custom'))
 FINAL_REWARD_SCREENS = ('daily', 'weekly', 'mail')
 INFRAST_ENTRY_POLICY = 'verified-mumu-overview-v1'
 
@@ -50,6 +52,8 @@ def make_plan(c):
   tasks[0]=maa_recruit_task(c.get('recruitment_policy',POLICY))
  elif stage is not None:
   raise ValueError('Standalone stages require the current operations contract')
+ if stage in FOLLOWUPS:
+  return [{'type':'Custom','params':{'task_names':[FOLLOWUPS[stage]]}}]
  return [t for t in tasks if stage is None or t['type']==STAGES[stage]]
 
 ORIGINAL_MAKE_PLAN=base.make_plan
@@ -287,7 +291,7 @@ def reviewed_page(config, probe, stage):
     from supervised_evidence import contained
     from PIL import Image, ImageChops, ImageStat
     from io import BytesIO
-    if stage not in ('recruit','mall','final-awards','collect-ready'):
+    if stage not in ('recruit','mall','final-awards','collect-ready',*FOLLOWUPS):
         raise RuntimeError('Unsupported page')
     old=proof(ROOT,probe,'arknights',config,utcnow())
     raw=contained(ROOT,old['frame']['path']).read_bytes()
@@ -298,6 +302,11 @@ def reviewed_page(config, probe, stage):
         return Image.open(BytesIO(data)).convert('RGB').resize((160,90))
     if max(ImageStat.Stat(ImageChops.difference(thumb(raw),thumb(live))).mean)>10:
         raise RuntimeError('Recheck the business page')
+    if stage in FOLLOWUPS:
+        if stage == 'infrast-collect':
+            overview_markers(raw)
+            overview_markers(live)
+        check_page(config['maa_dir'], stage, raw, live)
     return {'source':'operator_reviewed_'+stage,'probe':str(probe),'observed_epoch':observed.timestamp(),
             'live_sha256':hashlib.sha256(live).hexdigest()},live
 
@@ -382,6 +391,32 @@ def reviewed_guard(stage, reviewed_sha=None):
     return own.with_name(own.name+'.reviewed-page')
 
 
+def check_previous_base(c, action):
+    day = base.game_day()
+    if action == 'infrast-collect' and any((ROOT/'state').glob(f'ark-harvest-{day}*.json')):
+        raise RuntimeError('Existing panel collection; do not repeat via MAA')
+    for previous in ('infrast', *FOLLOWUPS):
+        if previous == action or (previous != 'infrast' and not ledger_path(previous).exists()):
+            continue
+        loaded = bound_summary(stage=previous)
+        if not loaded:
+            raise RuntimeError('A completed full Infrast is required first')
+        path, rec = loaded
+        saved = base.read_json(path.parent/'config.json')
+        if (rec.get('status') != 'automation_completed_unverified' or not rec.get('ended')
+                or base.read_json(ledger_path(previous)).get('status') != rec['status']
+                or saved.get('operations_stage') != previous
+                or any(saved[k] != c[k] for k in ('serial','vm_index','expected_version'))
+                or len(rec['tasks']) != 1 or rec['tasks'][0]['status'] != 'complete'):
+            raise RuntimeError('Check prior Infrast worker and device first')
+        report = native_report(path, previous)  # Also validates worker and event hashes.
+        if report['tasks'][STAGES[previous]].get('facility_errors'):
+            raise RuntimeError('Infrast facility error; review original worker before further input')
+    if day != base.game_day():
+        raise RuntimeError('Game day changed during base review')
+    return day
+
+
 def run(config,execute=False,home_reviewed=False,resume=None,home_evidence=None,stage_name=None,*,native_home=False,infrast_overview_probe=None,page_probe=None,reviewed_sha=None):
 
  c=base.load_config(config)
@@ -398,6 +433,9 @@ def run(config,execute=False,home_reviewed=False,resume=None,home_evidence=None,
  if reviewed_sha is not None and not (execute and page_probe and stage_name == 'recruit'):
   raise RuntimeError('Navigation review requires --stage recruit --execute --page-probe')
  if not execute:return {'mode':'plan_only','tasks':plan},0
+
+ if stage_name in FOLLOWUPS and (not page_probe or resume):
+  raise RuntimeError('Base follow-up requires a fresh --page-probe and cannot resume')
 
  if stage_name=='final-awards' and not page_probe and not resume:
   raise RuntimeError('Final awards require --page-probe from the reviewed daily tasks page; the theme homepage can open Settings')
@@ -419,6 +457,10 @@ def run(config,execute=False,home_reviewed=False,resume=None,home_evidence=None,
  with base.game_lock(ROOT, "arknights"):
 
   stop_check()
+  if stage_name in FOLLOWUPS:
+   guard(stage_name)
+   c['followup_day']=check_previous_base(c,stage_name)
+   c['task_timeout_seconds']=min(c['task_timeout_seconds'],300)
   if native_home:
    if not resume:guard(stage_name)
    base.preflight(c,False)
@@ -440,6 +482,8 @@ def run(config,execute=False,home_reviewed=False,resume=None,home_evidence=None,
 
   if not resume:
 
+   if stage_name in FOLLOWUPS and c['followup_day']!=base.game_day():
+    raise RuntimeError('Game day changed before base reservation')
    folder=ROOT/'runs'/('ark-operations-v2-'+base.dt.datetime.now(base.TZ).strftime('%Y%m%d-%H%M%S')+'-'+uuid.uuid4().hex[:6]);folder.mkdir(parents=True)
 
    cfg=folder/'config.json';base.atomic_json(cfg,c)
@@ -484,6 +528,8 @@ def run(config,execute=False,home_reviewed=False,resume=None,home_evidence=None,
      else:home_proof(home_evidence)
 
     stop_check();task=plan[i];stage=folder/(str(i)+'-'+task['type']);active=record['tasks'][i]
+    if stage_name in FOLLOWUPS and c['followup_day']!=base.game_day():
+     raise RuntimeError('Game day changed before base follow-up')
 
     active['status']='submitting';record['status']='submitting';save()
 
@@ -506,6 +552,9 @@ def run(config,execute=False,home_reviewed=False,resume=None,home_evidence=None,
     active['status']='complete';record['status']='running';save();active=None
 
     base.screenshot(c,stage/'after.png')
+    if task['type'] in ('Infrast','Custom'):
+     from ark_native_evidence import summarize
+     record['base_review']=summarize(task['type'],stage/'events.jsonl',record['tasks'][i]['evidence'],task)
 
    record['status']='automation_completed_unverified';code=0
 
@@ -614,6 +663,22 @@ def bound_worker(config,taskfile,directory):
  if c.get('ready') is not True or task not in make_plan(c):raise RuntimeError('Worker readiness or task allowlist rejected')
 
  stop_check();folder=Path(directory).resolve()
+ if task['type']=='Custom':
+  require_execution('arknights')
+  name=c['operations_stage']
+  path,rec=bound_summary(stage=name)
+  if (folder!=path.parent/'0-Custom' or Path(config).resolve()!=path.parent/'config.json'
+      or Path(taskfile).resolve()!=folder/'task.json' or rec['status'] not in ('submitting','running')
+      or c['followup_day']!=base.game_day() or rec['config_sha256']!=evidence.sha(config)
+      or rec['tasks'][0]['task_sha256']!=evidence.sha(taskfile)
+      or rec['page_review']['source']!='operator_reviewed_'+name):
+   raise RuntimeError('Unbound base follow-up')
+  if (folder/'submission.lock').exists():raise RuntimeError('Base follow-up already submitted')
+  check_previous_base(c,name)
+  reviewed_page(c,rec['page_review']['probe'],name)
+  stop_check()
+  if c['followup_day']!=base.game_day():raise RuntimeError('Game day changed')
+  with (folder/'submission.lock').open('x'):pass
 
  base.atomic_json(folder/'worker-state.json',{'status':'running','pid':os.getpid(),'task_sha256':evidence.sha(taskfile),'config_sha256':evidence.sha(config),'at':base.now()})
 
@@ -719,10 +784,10 @@ def collect_ready(config,probe,category=None):
         raise RuntimeError('Config not ready')
     with base.game_lock(ROOT, "arknights"):
         stop_check()
+        if ledger_path('infrast-collect').exists():
+            raise RuntimeError('Native collection already attempted; inspect its receipt')
+        check_previous_base(c,'collect-ready')
         base.preflight(c,False)
-        _,rec=bound_summary(stage='infrast')
-        if rec['status']!='automation_completed_unverified' or rec['tasks'][0]['status']!='complete':
-            raise RuntimeError('Check prior Infrast worker first')
         review,live=reviewed_page(c,probe,'collect-ready')
         frame=Image.open(BytesIO(live)).convert('RGB')
         if frame.size!=(1920,1080):

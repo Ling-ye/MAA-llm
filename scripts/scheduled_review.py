@@ -19,7 +19,7 @@ def mumu_review(root, game, now):
     }
     if game == "arknights":
         result["native_attempts_do_not_repeat"] = [
-            step for step in ("recruit", "infrast", "mall", "final-awards")
+            step for step in ("recruit", "infrast", "infrast-collect", "infrast-drones", "mall", "final-awards")
             if (native / f"arknights-{day}.operations.{step}.attempt.json").exists()]
         from mumu_daily import load_record
         import json

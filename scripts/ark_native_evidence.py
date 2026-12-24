@@ -70,6 +70,40 @@ def home_terminal(path, proof):
     return matches[-1]
 
 
+HARVEST_LABELS = {"可收获":"production", "订单交付":"orders", "员信赖":"trust",
+                  "干员信赖":"trust", "材料产出":"materials"}
+
+
+def infrast_progress(rows, completed, counts):
+    # The OCR text can be a substring (notably 员信赖). Repeated clicks are common.
+    hits = Counter()
+    for event in completed:
+        data = result(event)
+        if (data.get("task") == "InfrastReward" and data.get("algorithm") == "OcrDetect"
+                and data.get("action") == "ClickSelf"):
+            label = data.get("result", {}).get("text")
+            if label in HARVEST_LABELS:
+                hits[HARVEST_LABELS[label]] += 1
+    failures = sorted({e["details"]["subtask"] for e in rows if e.get("msg")==20000
+                       and str(e["details"].get("subtask")).startswith("Infrast")})
+    stopped = any(e.get("msg")==20001 and e["details"].get("subtask")=="ProcessTask"
+                  and template(e, "DroneAssist-Trade-Stop", {"DroneAssistTrade.png"}, "Stop")
+                  for e in rows)
+    return {
+        "harvest_callbacks": {k:hits[k] for k in ("production","orders","trust","materials")},
+        "unclassified_harvest_callbacks": counts["InfrastReward"] - hits.total(),
+        "harvest_verified": False, "facility_errors": failures,
+        "drone_trade_callbacks": counts["DroneAssistTrade"],
+        "drone_confirm_callbacks": counts["DroneConfirm"],
+        "drone_cancel_callbacks": counts["DroneCancel"],
+        "trade_stop_observed": stopped,
+        "deliver_order_callbacks": counts["DeliverableOrder"],
+        "drone_progress": "confirmation_callback_only" if counts["DroneConfirm"] else "no_confirmation_observed",
+        "drone_spent_verified": False,
+        "remaining_drones":"not_exposed_by_maa", "remaining_base_todos":"not_exposed_by_maa",
+    }
+
+
 def summarize(kind, path, proof, task):
     rows=bound_rows(path,proof)
     completed=[e for e in rows if e.get("msg")==20002 and e["details"].get("subtask")=="ProcessTask"]
@@ -99,6 +133,8 @@ def summarize(kind, path, proof, task):
         return summary|{"new_recruitments":selected,"six_star_observations":holds,
                         "hire_button_callbacks":counts["RecruitFinish"],"refresh_confirm_callbacks":counts["RecruitRefreshConfirm"],
                         "expedite_callbacks":counts["RecruitNowConfirm"],"final_slot_state":"not_exposed_by_maa"}
+    if kind=="Custom" and task["params"].get("task_names") in (["InfrastNotification"], ["DroneAssistTrade"]):
+        return summary | infrast_progress(rows,completed,counts)
     if kind=="Infrast":
         facilities={}
         for e in rows:
@@ -109,11 +145,10 @@ def summarize(kind, path, proof, task):
                 if d.get("what")=="EnterFacility":state["visited"]=True
                 if d.get("what")=="ProductOfFacility" and isinstance(item.get("product"),str):state["product"]=item["product"]
                 if d.get("what")=="InfrastConfirmButton":state["staff_confirmation_callback"]=True
-        return summary|{"facilities":[{"group":g,"index":i,**status} for (g,i),status in sorted(facilities.items())],
-                        "drone_confirm_callbacks":counts["DroneConfirm"],"deliver_order_callbacks":counts["DeliverableOrder"],
-                        "drone_progress":"confirmation_callback_only" if counts["DroneConfirm"] else "no_confirmation_observed",
-                        "drone_spent_verified":False,
-                        "remaining_drones":"not_exposed_by_maa","remaining_base_todos":"not_exposed_by_maa"}
+        return summary | infrast_progress(rows,completed,counts) | {
+            "facilities":[{"group":g,"index":i,**status} for (g,i),status in sorted(facilities.items())],
+            "money_trade_indices": sorted(i for (g,i),s in facilities.items()
+                                          if g=="Trade" and s.get("product")=="Money")}
     if kind=="Mall":
         states=[e["msg"] for e in rows if e["details"].get("subtask")=="CreditShoppingTask"]
         return summary|{"purchase_click_callbacks":counts["CreditShop-BuyIt"],"collect_credit_click_callbacks":counts["CollectCredit"],

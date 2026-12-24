@@ -86,6 +86,26 @@ class ArkNative(unittest.TestCase):
                 ops.run(cfg,True,stage_name="mall",native_home=True)
             self.assertFalse(ops.ledger_path("mall").exists())
 
+    def test_base_ocr_categories_are_bound_and_separate_from_drone_orders(self):
+        def reward(text):
+            return {"subtask":"ProcessTask","details":{"task":"InfrastReward","algorithm":"OcrDetect",
+                    "action":"ClickSelf","result":{"text":text}}}
+        trade = {"subtask":"InfrastTradeTask","what":"ProductOfFacility",
+                 "details":{"facility":"Trade","index":0,"product":"Money"}}
+        proof=self.record("Infrast",*((20002,reward(t)) for t in
+                           ("可收获","订单交付","订单交付","员信赖","材料产出","?")),
+                           (20002,reward("干员信赖")|{"uuid":"other"}),(20003,trade),
+                           (20000,{"subtask":"InfrastDormTask"}),(20002,self.task("DeliverableOrder","ClickSelf")),
+                           (20001,self.task("DroneAssist-Trade-Stop",template="DroneAssistTrade.png")))
+        report=native.summarize("Infrast",self.path,proof,{"params":{"facility":["Trade"]}})
+        self.assertEqual(report["harvest_callbacks"],dict(production=1,orders=2,trust=1,materials=1))
+        self.assertEqual(report["unclassified_harvest_callbacks"],1)
+        self.assertEqual(report["money_trade_indices"],[0])
+        self.assertEqual(report["deliver_order_callbacks"],1)
+        self.assertEqual(report["facility_errors"],["InfrastDormTask"])
+        self.assertTrue(report["trade_stop_observed"])
+        self.assertFalse(report["harvest_verified"])
+
     def test_drone_confirmation_is_not_a_spend_receipt(self):
         for callbacks in (0, 1):
             proof=self.record("Infrast",*((20002,self.task("DroneConfirm","ClickSelf")),)*callbacks)
