@@ -147,7 +147,7 @@ def request(step, index, review=None):
     elif step == outposts.STEP:
         if entry != outposts.ENTRY:
             raise ValueError("Unexpected SellProduct entry")
-        override = outposts.overrides()
+        override = outposts.overrides(wuling_only=(review or {}).get("wuling_only") is True)
     elif step == rebuilding.STEP:
         if entry != rebuilding.ENTRY:
             raise ValueError("Unexpected exclusion zone entry")

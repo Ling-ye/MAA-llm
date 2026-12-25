@@ -66,9 +66,9 @@ def read_detail(frame, cell, recognize):
         boxes = [(x1+dx,y1,x2+dx,y2) for x1,y1,x2,y2 in
                  ((197,220,326,252), (123,224,183,242), (294,649,358,676), (134,191,161,210))]
         name = "赤铜耐压罐"
-    else:
+    elif cell != [1,3]:
         raise ValueError("Uncalibrated tooltip. Review the original material detail")
-    if cell in ([2,3], [3,3]):
+    if cell in ([1,3], [2,3], [3,3]):
         # The two canisters share a title and volume. Require the gas label too.
         dx = 74 * (cell[0] - 3)
         gas_boxes = [(x1+dx,y1,x2+dx,y2) for x1,y1,x2,y2 in
@@ -76,12 +76,16 @@ def read_detail(frame, cell, recognize):
                       (206,415,233,434),(326,79,379,103))]
         if cell == [2,3]:
             gas_boxes[-1] = (252,81,304,101)
+        elif cell == [1,3]:
+            gas_boxes[-1] = (181,79,225,102)
         try:
             can = read_regions(frame, gas_boxes, recognize)
         except ValueError:
             can = None
         if can and can[0] == "赤铜耐压罐" and can[3:] == ["50","惰气"] and can[2].startswith("仓储"):
             return [can[0]+"（惰气）",can[1],can[2].removeprefix("仓储"),can[3]]
+        if cell == [1,3]:
+            raise ValueError("First-column gas canister not confirmed")
     labels = read_regions(frame,boxes,recognize)
     if name == "蓝铁装备原件" and labels[0] == "高晶装备原件" and labels[3] == "50":
         name = labels[0]

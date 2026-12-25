@@ -82,6 +82,21 @@ class ValleyTransferTests(unittest.TestCase):
             v.e.save(target,row)
             with self.assertRaises(v.e.Blocked): inspect()
 
+    def test_valley_capped_material_scope(self):
+        for node,size in zip(v.NODES,(8000,13000,14000)):
+            full=dict(node=node,region="valleyiv",item_name="精选荞愈胶囊",quantity=size//50,
+                      capacity=size,filled_volume=size,stock_quantity=80000,item_volume=50)
+            proof=dict(box_value=size,capped_inventory_reviewed=True,same_material_reviewed=True,
+                       same_quote_reopened=True,cell=[1,1],packed_quantity_seen=size//50)
+            quote=dict(stock_quantity=80000)
+            self.assertTrue(v.capped_valley_capsules(full,quote,proof))
+            self.assertFalse(v.capped_valley_capsules(full,dict(stock_quantity=79999),proof))
+            for key,value in dict(quantity=1,node="TestArea",stock_quantity=79999,item_volume=20,
+                                  region="wuling",item_name="蓝铁装备原件",filled_volume=size-50).items():
+                self.assertFalse(v.capped_valley_capsules({**full,key:value},quote,proof))
+            for key in proof:
+                self.assertFalse(v.capped_valley_capsules(full,quote,{**proof,key:None}))
+
     def test_empty_box_hold_cannot_be_an_input_or_reused(self):
         from endfield_cloud_regions import DEPOT_SUBMIT
         self.assertNotIn("manual_fill_reserved", DEPOT_SUBMIT)

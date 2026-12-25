@@ -86,8 +86,17 @@ def continuation(root, day, review):
     return dict(original=digest(file),trace=digest(trace),excluded=first,frames=pictures)
 
 
-def overrides(*, remaining=False):
+def overrides(*, remaining=False, wuling_only=False):
     options = original_overrides()
+    if wuling_only:
+        if remaining:
+            raise ValueError("Cannot change regions during an outpost continuation")
+        options[PREFIX+"Loop"]={"next":[PREFIX+"Wuling",PREFIX+"TaskEnd"]}
+        options[PREFIX+"ValleyIV"]={"enabled":False}
+        for site in SITES["valleyiv"]:
+            options[PREFIX+site]={"enabled":False}
+            options[PREFIX+site+"Sell"]={"enabled":False}
+            options[PREFIX+"RegisterLocation"+site]["custom_action_param"]["active"]=False
     for key in ("SellCheck","SellCheckThenLoop"):
         # The title appears before the reward can be dismissed. Never tap Trade again.
         options[PREFIX+key] = dict(action="Click", pre_delay=1850, target=[627,619,26,22],
@@ -118,7 +127,7 @@ def depots(root, day):
     return keys
 
 
-def check_limits(terms):
+def check_limits(terms, *, wuling_only=False):
     if not isinstance(terms, dict) or set(terms) != set(SITES):
         raise ValueError("Need actual regional wallets and all six remaining trade quotas")
     for region, sites in SITES.items():
@@ -126,8 +135,15 @@ def check_limits(terms):
         quota = row["quota"]
         if (set(quota) != set(sites) or any(type(x) is not int or x < 0 for x in
                 [row["balance"], row["cap"], *quota.values()]) or not row["cap"]
-                or row["balance"] + sum(quota.values()) > row["cap"]):
+                or row["balance"] > row["cap"]):
             raise ValueError("Ambiguous outpost balances or insufficient ticket headroom")
+        space=row["cap"]-row["balance"]
+        total=sum(quota.values())
+        if wuling_only and region=="valleyiv":
+            if space >= total:
+                raise ValueError("Valley still fits, use normal six-site review")
+        elif total > space or (wuling_only and (not total or total*6 > space*5)):
+            raise ValueError("Insufficient regional ticket headroom")
 
 
 def authorize(root, day, review, *, fresh=True):
@@ -140,7 +156,10 @@ def authorize(root, day, review, *, fresh=True):
     if (not isinstance(review, dict) or review.get("game_day") != day
             or review.get("supervised") is not True or review.get("exact_balances_and_quotas") is not True):
         raise ValueError("Review the exact current outpost caps and quotas")
-    check_limits(review["regions"])
+    limited=review.get("wuling_only",False)
+    if type(limited) is not bool or (limited and "completed_first" in review):
+        raise ValueError("Invalid limited outpost scope")
+    check_limits(review["regions"],wuling_only=limited)
     shots = review["screens"]
     if set(shots) != set(SITES) | set(ALL) or len({s["sha256"] for s in shots.values()}) != len(shots):
         raise ValueError("Bind both wallets and each outpost to separate screenshots")
@@ -223,7 +242,9 @@ def verify(root, day, run, approval, result):
         prior = continuation(root,day,approval["review"])
         if result.get("first_trade") != prior:
             raise ValueError("Missing original first sale")
-    policy = overrides(remaining=remaining)
+    limited=approval["review"].get("wuling_only",False)
+    expected_sites=set(SITES["wuling"] if limited else ALL)
+    policy = overrides(remaining=remaining,wuling_only=limited)
     if request["entry"] != ENTRY or any(request["pipeline_override"].get(k) != v for k,v in policy.items()):
         raise ValueError("Wrong selection policy")
     if remaining:
@@ -251,8 +272,13 @@ def verify(root, day, run, approval, result):
                 raise ValueError("Regional sales and wallet changes disagree")
     trace = run/"regional-nodes.jsonl"
     hits = [json.loads(line) for line in trace.read_text("utf8").splitlines()]
-    if result.get("trace_sha256") != digest(trace) or set(result["sites"]) != set(ALL):
-        raise ValueError("Review the actual outpost trace and all six locations")
+    if result.get("trace_sha256") != digest(trace) or set(result["sites"]) != expected_sites:
+        raise ValueError("Review the actual outpost trace and every enabled location")
+    if limited:
+        if set(result.get("sales",{}))!=expected_sites or any(
+                hit["node"]==PREFIX+"ValleyIV" or any(hit["node"].startswith(PREFIX+s) for s in SITES["valleyiv"])
+                for hit in hits):
+            raise ValueError("Unexpected region or incomplete Wuling receipts")
     frames = {}
     if remaining and result["sites"].get(SITES["wuling"][0]) != prior["original"]:
         raise ValueError("Missing linked original settlement")
@@ -293,7 +319,7 @@ def verify(root, day, run, approval, result):
         else:
             if pending or result["sites"][active] != file.name:
                 raise ValueError("Need a confirmed final quota screen for each location")
-            if node == PREFIX+"SellLoopEnd" or (count and "sales" in result):
+            if limited or node == PREFIX+"SellLoopEnd" or (count and "sales" in result):
                 sale = result["sales"][active]
                 if active == "ReconstructionHQ" and remaining and result.get("supplement"):
                     if count != 1 or sale["stock"] != sale["quantity"]:
@@ -306,6 +332,22 @@ def verify(root, day, run, approval, result):
             seen.add(active)
             last_site = active
             active = None
-    if (seen != set(ALL) or active or pending or result.get("price_and_receipts_reviewed") is not True
+    if (seen != expected_sites or active or pending or result.get("price_and_receipts_reviewed") is not True
             or frames != result.get("frames")):
         raise ValueError("Unverified outpost trade, price or remaining quota")
+    if limited:
+        from endfield_extra_audit import png
+        proof=result["wallet_screen"]
+        png(proof,root)
+        wallet=approval["review"]["regions"]["wuling"]
+        amount=result["final_balance"]
+        credited=0
+        for site,sales in result["sales"].items():
+            rows=sales if isinstance(sales,list) else [sales]
+            if not rows or rows[0]["quota"]!=wallet["quota"][site]:
+                raise ValueError("Unbound Wuling sale quota")
+            credited+=sum(row["base_payout"] for row in rows)
+        if (type(amount) is not int or not wallet["balance"]+credited <= amount <= wallet["cap"]
+                or (amount-wallet["balance"])*5 > credited*6
+                or Path(proof["path"]).stat().st_mtime <= (run/"after.png").stat().st_mtime):
+            raise ValueError("Review Wuling payout and final wallet")

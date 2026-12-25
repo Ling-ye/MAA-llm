@@ -235,6 +235,8 @@ def checked_step(root, day, step, *, include_post_fight=True, receipt=None):
     if step == "outpost-trading":
         import endfield_outposts
         endfield_outposts.verify(root, day, run, report["outpost_approval"], report["result_review"])
+        if report["outpost_approval"]["review"].get("wuling_only") is True:
+            return "wuling_verified_valley_headroom_insufficient"
     if step == "exclusion-zone-rewards":
         from endfield_rebuilding import ENTRY, outcome
         if report["entry"] != ENTRY or report.get("result_review") != outcome(run):

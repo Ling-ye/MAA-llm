@@ -92,6 +92,8 @@ def review(root, day):
         for step in steps:
             try:
                 group[step] = checked_step(root, day, step)
+                if step=="outpost-trading" and group[step]=="wuling_verified_valley_headroom_insufficient":
+                    group[step]="verified" if key=="wuling" else "insufficient_ticket_headroom"
             except FileNotFoundError:
                 if step.startswith("transfer-"):
                     group[step] = "missing"

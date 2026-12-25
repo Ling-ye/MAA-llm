@@ -67,6 +67,51 @@ class DailyTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 check([claim])
 
+    def test_limited_region_preserves_full_quota_and_disables_valley(self):
+        import endfield_outposts as o
+        terms={area:dict(balance=10,cap=120,quota={site:30 for site in sites})
+               for area,sites in o.SITES.items()}
+        with self.assertRaises(ValueError):
+            o.check_limits(terms,wuling_only=True)
+        terms["valleyiv"]["balance"]=119
+        with self.assertRaises(ValueError):
+            o.check_limits(terms)
+        o.check_limits(terms,wuling_only=True)
+        terms["wuling"]["balance"]=14
+        with self.assertRaises(ValueError):
+            o.check_limits(terms,wuling_only=True)
+        with self.assertRaises(ValueError):
+            o.overrides(remaining=True,wuling_only=True)
+        policy=o.overrides(wuling_only=True)
+        self.assertEqual(policy[o.PREFIX+"Loop"]["next"],[o.PREFIX+"Wuling",o.PREFIX+"TaskEnd"])
+        self.assertFalse(policy[o.PREFIX+"ValleyIV"]["enabled"])
+        for site in o.SITES["valleyiv"]:
+            self.assertFalse(policy[o.PREFIX+site+"Sell"]["enabled"])
+            self.assertFalse(policy[o.PREFIX+site]["enabled"])
+            self.assertFalse(policy[o.PREFIX+"RegisterLocation"+site]["custom_action_param"]["active"])
+
+    def test_first_column_requires_inert_gas(self):
+        import endfield_cargo_review as c
+        from unittest.mock import patch
+        for gas in ("惰气","空气",""):
+            with patch.object(c,"read_regions",return_value=["赤铜耐压罐","1200","仓储1200","50",gas]):
+                if gas=="惰气":
+                    self.assertEqual(c.read_detail(None,[1,3],None),["赤铜耐压罐（惰气）","1200","1200","50"])
+                else:
+                    with self.assertRaises(ValueError):
+                        c.read_detail(None,[1,3],None)
+
+    def test_partial_region_never_counts_as_six_sites(self):
+        from unittest.mock import patch
+        import endfield_cloud_regions as regions
+        spec={region:["outpost-trading"] for region in ("wuling","valleyiv")}
+        with patch.object(regions,"groups",return_value=spec), patch.object(regions,"reviewed_tickets",return_value={}), \
+                patch("endfield_cloud_audit.checked_step",return_value="wuling_verified_valley_headroom_insufficient"):
+            result=regions.review(None,"2026-01-01")
+        self.assertFalse(result["verified_complete"])
+        self.assertEqual(result["checks"]["wuling"]["outpost-trading"],"verified")
+        self.assertEqual(result["checks"]["valleyiv"]["outpost-trading"],"insufficient_ticket_headroom")
+
     def test_outposts_need_all_depots_and_headroom(self):
         import endfield_outposts as trade
         from unittest.mock import patch

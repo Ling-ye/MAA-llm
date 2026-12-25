@@ -207,13 +207,31 @@ def producing_canisters(root, before, quote, initial):
             and 2*(two-89820) <= t2-initial+2)
 
 
+def capped_valley_capsules(before, quote, review):
+    """Narrow stock exception for a single reviewed full Valley capsule box."""
+    sizes={"OriginiumSciencePark":8000,"OriginLodespring":13000,"PowerPlateau":14000}
+    size=sizes.get(before.get("node"))
+    return (size is not None and before.get("region")=="valleyiv"
+            and before.get("item_name")=="精选荞愈胶囊" and before.get("item_volume")==50
+            and before.get("capacity")==before.get("filled_volume")==size
+            and before.get("quantity")==review.get("packed_quantity_seen")==size//50
+            and before.get("stock_quantity")==quote.get("stock_quantity")==80000
+            and review.get("capped_inventory_reviewed") is True
+            and review.get("same_material_reviewed") is True
+            and review.get("same_quote_reopened") is True
+            and review.get("box_value")==size and review.get("cell")==[1,1])
+
+
 def confirmed_capped_quote(root, target, before, quote, *, growing=False, canisters=False):
     """A reopened, identical native quote can prove packing, never the gross inventory debit."""
     from maa_source import PINS
     from PIL import Image, ImageChops, ImageStat
     from endfield_cloud_regions import DEPOT_SUBMIT, reserved_pack_button
     review = quote.get("production_review") or {}
-    if (not isinstance(review, dict) or before["region"] != "wuling"
+    if not isinstance(review,dict):
+        return False
+    valley=not growing and not canisters and capped_valley_capsules(before,quote,review)
+    if not valley and (before["region"] != "wuling"
             or (not canisters and (before["node"] != "TestArea"
                 or before["item_name"] != "灼铜装备原件" or before["item_volume"] != 500
                 or before["quantity"] != 24 or before["capacity"] != 12000))
@@ -246,6 +264,13 @@ def confirmed_capped_quote(root, target, before, quote, *, growing=False, canist
         if e.sha((run/name).read_bytes()) != info[role+"_sha256"]:
             return False
     images = quote["supporting_evidence"]
+    if valley:
+        if (review.get("initial_bid_sha256")!=info["after_sha256"]
+                or e.stamp(images["item_identity"]["captured_at"]).timestamp() <= (run/"after.png").stat().st_mtime):
+            return False
+        manifest=e.contained(root,before["supporting_evidence"]["item_identity"]["path"]).with_name("inspection.json")
+        if json.loads(manifest.read_bytes()).get("cell") != [1,1]:
+            return False
     if growing and not growing_parts(root, before, quote):
         return False
     if canisters and not producing_canisters(root,before,quote,(run/"after.png").stat().st_mtime):
@@ -264,6 +289,13 @@ def confirmed_capped_quote(root, target, before, quote, *, growing=False, canist
             if max(ImageStat.Stat(diff).mean)>12:
                 return False
             regions = [(40,125,143,250),(86,593,385,682)] if src=="before" else [(0,70,135,134),(1100,608,1210,630),(692,125,1252,361)]
+            if valley and src=="before":
+                # The first card has an animated outline. Match the selected count,
+                # capsule, stock, full gauge and slider independently inside it.
+                regions=[(53,146,109,171),(53,168,106,208),(55,225,101,241),
+                         (1100,94,1254,137),(86,593,385,682),(133,608,316,676)]
+            elif valley:
+                regions.extend([(1100,590,1258,634),(692,361,1252,454)])
             if any(max(ImageStat.Stat(diff.crop(box)).mean)>2 for box in regions):
                 return False
     return True
