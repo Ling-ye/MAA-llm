@@ -463,8 +463,11 @@ def facts(root, record, game, day, timestamp, max_attempts):
 
 
 def route_plan(game, hits, policy, day=None, now=None):
+    from daily_coverage import plan as daily_checks
     result = {**policy["games"][ORDER.index(game)], "attempt_limit": policy["max_attempts"],
               "plan": PLAN[game], "close_route": CLOSE[game], "existing_client": hits}
+    if game!="azur":
+        result["supplemental_checks"]=daily_checks(game)
     if game == "azur":
         from azur.weapons import preview
         result.pop("character_experience", None)

@@ -22,6 +22,7 @@ def plan(game=None):
     if game == "azur":
         return azur_plan()
     from policy_integrity import read_policy
+    from daily_coverage import plan as coverage_plan
     from endfield_extras import policy
     from workflow import load_workflows
     cloud_steps = load_workflows(config_path("daily-workflows.json"), "endfield")["games"]["endfield"]["steps"]
@@ -29,6 +30,7 @@ def plan(game=None):
     extra = policy()
     return {
         "order": list(ROUTES),
+        "supplemental_checks": {key:coverage_plan(key) for key in ROUTES},
         "handoff":"MuMu Arknights -> MuMu GF2 -> MaaEnd CloudWeb",
         "native_first": {"runbook":"docs/MAA-NATIVE-DAILY.md",
                          "gf2_alternatives":"python scripts/workflow.py plan --game gf2",

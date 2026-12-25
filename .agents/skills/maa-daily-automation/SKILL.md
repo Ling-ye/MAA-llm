@@ -5,6 +5,8 @@ description: 管理 MAA-llm 的四款游戏日常编排、共享运行目录、�
 
 # Daily Automation 统一入口
 
+派发时读取 `supplemental_checks`，按[补充任务](../../../docs/DAILY-COVERAGE.md)先查账本，再核验对应页面。原日常通过不代表补充任务已完成。
+
 每次用户要求运行游戏，最终结论都用[五列清单](../../../docs/RUNBOOK.md#游戏任务的最终汇报)。按「说明执行项、执行具体内容、完成项、未完成项、未完成原因」逐项汇报，定时、临时、单项、补跑、失败和中断都适用。
 
 先读 [运行框架](../../../docs/DAILY-AUTOMATION.md)。默认使用 python scripts/daily.py plan 或 status，只读，不启动游戏。迁移时所有执行、验证和收尾入口指向现有 MAA_RUNTIME_ROOT 与同一配置，不能为排查创建另一个可写实例。STOP、未知提交或运行范围不明时不盲重试。

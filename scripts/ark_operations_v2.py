@@ -829,12 +829,176 @@ def collect_ready(config,probe,category=None):
         return {'status':'review_required','receipt':str(path)}
 
 
+def weekly_action(config, action, probe, execute):
+    """Only the verified current stage. No last-battle, retry or refill branches."""
+    import ark_weekly as weekly
+    import mumu_guest as mg
+    from daily_vision import guest_frame, Frame
+    from mumu_daily import load_record
+    from supervised_evidence import need, save
+    now=mg.utcnow()
+    day=base.game_day(now)
+    period=weekly.week(now) if action=="annihilation" else day
+    policy=weekly.settings()
+    inspect=weekly.commission if action=="annihilation" else weekly.reception
+    folder,old=weekly.history(ROOT,now,action)
+    report=dict(action=action,period=period,completed=len([r for r in old if r["status"]=="verified"]),
+                game_action_performed=False)
+    if any(row["status"]!="verified" for row in old):
+        return dict(report,status="unresolved_no_replay")
+    if not probe:
+        need(not execute,"Provide a fresh full stage probe")
+        return dict(report,status="plan_only",policy=policy)
+    approved,frame=guest_frame(ROOT,probe,"arknights",now)
+    reviewed=inspect(frame)
+    report.update(observed=reviewed,status=reviewed["status"])
+    if action=="annihilation":
+        report["status"]=weekly.allowance(reviewed,policy,len(old))
+    if not execute or report["status"] not in ("ready","can_insert","select_prts"):
+        return report
+    require_execution("arknights")
+    c=base.load_config(config)
+    need(c.get("ready") is True and c["expected_version"]=="v6.22.0","Unreviewed Arknights version")
+    with base.game_lock(ROOT,"arknights"):
+        stop_check()
+        base.check_ark_instance(c)
+        other="annihilation" if action=="reception" else "reception"
+        need(all(r["status"]=="verified" for r in weekly.history(ROOT,mg.utcnow(),other)[1]),
+             "Review the unresolved Arknights submission before any new action")
+        if action=="reception":
+            need(policy.get("reception") is True and not old,"Reception disabled or already attempted")
+            check_previous_base(c,action)
+        for item in ("sanity-event-stage","sanity-tl9","reception"):
+            entry=load_record(ROOT,"arknights",item,mg.utcnow())
+            need(not entry or entry.get("status") in ("verified","observed_already_done","observed_ineligible"),
+                 "Unsettled Arknights operation")
+            if item==action and entry and entry["status"]!="observed_ineligible":
+                raise RuntimeError("This reception already has a terminal receipt")
+        need(weekly.history(ROOT,mg.utcnow(),action)==(folder,old),"Journal changed")
+        guest=mg.Guest(ROOT,"arknights",mg.config("arknights"))
+        identity=approved["identity"]
+
+        def check():
+            stop_check()
+            need(base.game_day()==day and guest.identity()==identity and weekly.settings()==policy,
+                 "Instance, day or approved policy changed")
+
+        def capture():
+            check()
+            shot=guest.capture()
+            need(shot[0]==identity,"Session changed")
+            return shot,Frame(shot[1],"arknights")
+
+        def tap(point,shot):
+            check()
+            need(0 <= (mg.utcnow()-shot[2]).total_seconds()<15,"Refresh the current capture")
+            guest.adb("shell","input","tap",*(str(round(p*1.5)) for p in point))
+
+        def wait_for(node,seconds):
+            until=time.monotonic()+seconds
+            while time.monotonic()<until:
+                time.sleep(1)
+                shot,pic=capture()
+                pos=weekly.template(pic,node)
+                if pos:
+                    pic.reject_prompt()
+                    return shot,pic,pos
+            raise RuntimeError("Missing MAA node "+node+"; do not replay")
+
+        first=True
+        while True:
+            shot,pic=capture()
+            observed=inspect(pic)
+            if first:
+                need((mg.utcnow()-now).total_seconds()<mg.TTL and observed==reviewed,
+                     "Reviewed weekly screen changed")
+                need(mg.proof(ROOT,probe,"arknights",guest.cfg,mg.utcnow())==approved,"Changed stage probe")
+                first=False
+            if action=="annihilation":
+                if old and report["game_action_performed"]:
+                    need(all(reviewed[key]==observed.get(key) for key in
+                             ("stage","cap","earned","tickets","sanity","sanity_max")),
+                         "Commission state changed after settlement")
+                state=weekly.allowance(observed,policy,len(old))
+                if state not in ("ready","select_prts"):
+                    return dict(report,status=state,observed=observed)
+                if old:
+                    need(old[-1]["after"]["earned"]==observed["earned"]
+                         and old[-1]["after"]["cap"]==observed["cap"],"Weekly balance changed")
+            index=len(old)+1
+            folder.mkdir(parents=True,exist_ok=True)
+            path=folder/f"{index:02}.json"
+            row=dict(index=index,action=action,period=period,day=day,status="reserved_no_replay",
+                     before=observed,frames=[],session=identity)
+
+            def record(captured):
+                proof=mg.record_frame(ROOT,captured)
+                row["frames"].append(dict(proof["frame"],captured_at=proof["captured_at"],probe=proof["probe"]))
+
+            record(shot)
+            save(path,row,exclusive=True)
+            if observed["status"]=="select_prts":
+                tap(observed["target"],shot)
+                time.sleep(1)
+                shot,pic=capture()
+                armed=weekly.commission(pic)
+                need(armed["status"]=="ready" and all(armed[k]==observed[k] for k in
+                     ("stage","cap","earned","tickets","sanity","sanity_max")),"PRTS selection changed")
+                row.update(selection=observed,before=armed)
+                observed=armed
+                record(shot)
+                save(path,row)
+            tap(observed["target"],shot)
+            if action=="annihilation":
+                confirm,dialog,point=wait_for("AnnihilationConfirm",15)
+                dialog.one("确认使用",(991,580,1280,720))
+                record(confirm)
+                save(path,row)
+                tap(point,confirm)
+                result,_,_=wait_for("EndOfActionAnnihilation",90)
+                record(result)
+                save(path,row)
+                x,y,w,h=weekly.definitions(Path(c["maa_dir"])/"resource")["ClickCorner"]["specificRect"]
+                tap((x+w//2,y+h//2),result)
+                time.sleep(3)
+                shot,pic=capture()
+                after=weekly.commission(pic,settlement=True)
+                outcome=weekly.settle(observed,after)
+            else:
+                if observed["status"]=="can_insert":
+                    time.sleep(2)
+                    inserted,img=capture()
+                    state=weekly.reception(img)
+                    record(inserted)
+                    save(path,row)
+                    need(state["status"]=="ready" and state["placed"]==7,
+                         "Not all seven clues placed; no exchange or gift")
+                    tap(state["target"],inserted)
+                time.sleep(5)
+                shot,pic=capture()
+                after=weekly.reception(pic)
+                need(after["status"]=="exchange_active","Exchange countdown missing")
+                outcome=dict(exchange_remaining_seconds=after["seconds"])
+            record(shot)
+            check()
+            need(len({f["sha256"] for f in row["frames"]})==len(row["frames"]),"Duplicated evidence")
+            row.update(status="verified",after=after,result=outcome)
+            save(path,row)
+            old.append(row)
+            report.update(status="verified",game_action_performed=True,completed=index,observed=after,
+                          result=outcome,receipt=path.relative_to(ROOT).as_posix())
+            if action=="reception" or after["status"] not in ("ready","select_prts"):
+                return report
+            reviewed=after
+
+
 def main():
 
  p=argparse.ArgumentParser();p.add_argument('--config',default=str(config_path('ark-operations-v2.json')));p.add_argument('--execute',action='store_true');p.add_argument('--home-reviewed',action='store_true');p.add_argument('--worker',action='store_true');p.add_argument('--taskfile');p.add_argument('--directory');p.add_argument('--verify-complete',action='store_true');p.add_argument('--status',action='store_true');p.add_argument('--summary');p.add_argument('--home-evidence');p.add_argument('--resume')
  p.add_argument('--stage',choices=STAGES)
  p.add_argument('--native-home',action='store_true',help='Verify a current logged-in homepage using native Maa Home template, no navigation')
  p.add_argument('--page-probe')
+ p.add_argument('--weekly-action',choices=('annihilation','reception'))
  p.add_argument('--review-navigation-sha256', type=str.lower, help='Reviewed failed Recruit navigation log digest, after confirming worker exit')
  p.add_argument('--infrast-overview-probe',help='Fresh MuMu probe of the operator-reviewed base overview (build mode OFF)')
  p.add_argument('--native-home-worker',action='store_true',help=argparse.SUPPRESS)
@@ -848,6 +1012,12 @@ def main():
  try:
 
   if a.execute:require_execution('arknights')
+  if a.weekly_action:
+   if a.stage or a.worker or a.resume or a.collect_ready or a.native_home or a.native_report or a.record_final_review:
+    raise ValueError("Weekly action requires its own command")
+   result=weekly_action(a.config,a.weekly_action,a.page_probe,a.execute)
+   print(json.dumps(result,ensure_ascii=False))
+   return 2 if result["status"]=="unresolved_no_replay" else 0
   if a.category and not a.collect_ready:raise RuntimeError('Category requires --collect-ready')
   if a.collect_ready:
    if not a.execute or not a.page_probe or a.stage!='infrast':raise RuntimeError('Reviewed harvest panel required')

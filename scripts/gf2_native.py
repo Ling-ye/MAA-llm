@@ -13,6 +13,7 @@ import sys
 import time
 
 from maa_source import PINS, definition, verify
+import gf2_bonus
 
 BASE = Path("assets/resource/base/pipeline/public")
 ROOT_NODES = {
@@ -23,7 +24,7 @@ ROOT_NODES = {
     "watering": ("活动层/planting.json", ("Planting-ClickWater",)),
 }
 READ_ONLY = ("dispatch-weekly", "dispatch-stored-puzzle", "tea", "cooking", "shop", "squad", "event-material", "breakthrough")
-ALL_PHASES = (*ROOT_NODES, *READ_ONLY)
+ALL_PHASES = (*ROOT_NODES, *READ_ONLY, *gf2_bonus.PHASES)
 MANUAL_LEDGER = {
     "dispatch": ("dispatch-collect", "dispatch-redispatch"),
     "dispatch-production": ("dispatch-production",),
@@ -744,6 +745,7 @@ def main():
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument("action",choices=("plan","inspect","run","reconcile-mail"))
     parser.add_argument("--phase",required=True,choices=ALL_PHASES)
+    parser.add_argument("--probe-proof",help="Reviewed full guest frame for a single optional claim or boss sweep")
     parser.add_argument("--frame",type=Path)
     parser.add_argument("--execute",action="store_true")
     parser.add_argument("--workflow-output",action="store_true")
@@ -754,7 +756,23 @@ def main():
     code=0
     try:
         src=verify("gf2")
-        if args.action=="plan":
+        if args.phase in gf2_bonus.PHASES:
+            if args.action=="plan" and not args.execute:
+                gf2_bonus.native_nodes(src)
+                report=dict(status="plan",phase=args.phase,requires_private_opt_in=True,
+                            probe_required=True,pinned_commit=PINS["gf2"][2],game_action_performed=False)
+            elif args.action=="run" and args.execute and args.frame is None and args.probe_proof:
+                from mumu_guest import Guest, config
+                require_execution("gf2")
+                validate_binding(src)
+                report=gf2_bonus.run(root,src,Guest(root,"gf2",config("gf2")),args.phase,args.probe_proof)
+                if report["status"] in ("effect_unverified","battle_failed"):
+                    code=3
+            else:
+                raise ValueError("Use plan or run with --probe-proof and --execute. Offline replay uses daily_coverage.py")
+        elif args.probe_proof:
+            raise ValueError("Probe belongs to an optional phase only")
+        elif args.action=="plan":
             report={"status":"plan","phase":args.phase,"pinned_commit":PINS["gf2"][2],
                     "executable":args.phase in ROOT_NODES,"manual_daily_completion_gate_preserved":True,
                     "pipeline":pipeline(src,args.phase) if args.phase in ROOT_NODES else None,

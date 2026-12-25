@@ -96,6 +96,7 @@ def review_plan(now=None):
 FREE_EVENTS = {
     "tea-cake-earned": ("巧思茶歇", "获取蛋糕", None),
     "frontline-login": ("前线召集令", "每日签到", 10),
+    "frontline-checkins": ("前线召集令", "签到统计", 100),
     "frontline-simulation": ("前线召集令", "模拟作战", 20),
     "frontline-stamina": ("前线召集令", "情报拼图120", 30),
     "frontline-supply": ("前线召集令", "补给作战", 20),
@@ -118,7 +119,7 @@ DAILY_OBSERVATIONS = {
     "agreement-free": ("霁色协约", "免费档"),
 }
 OBSERVE_ONLY = {**DAILY_OBSERVATIONS, **ONE_TIME_REWARDS}
-ONCE = {"frontline-600", "frontline-puzzle", *ONE_TIME_REWARDS}
+ONCE = {"frontline-600", "frontline-puzzle", "frontline-checkins", *ONE_TIME_REWARDS}
 SIGNIN_SLOTS = {"glory-signin": 7, "echo-plan-signin": 12}
 EVENT_ITEMS = {*FREE_EVENTS, *OBSERVE_ONLY, RELIC_SUPPLY, "echo-plan-signin"}
 

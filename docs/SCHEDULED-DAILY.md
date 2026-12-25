@@ -4,6 +4,8 @@
 
 ## 按内存启动
 
+派发后的 `supplemental_checks` 给出[三款游戏的补充核验入口](DAILY-COVERAGE.md)。先查原账本、实时页面和当前授权，收尾用对应游戏的 `audit`。未达成、未确认和自选待处理须独立列出。
+
 仅运行部分游戏时，给本轮每次 `preflight`、`next` 和 `wait` 传相同的 `--exclude-game azur` 等参数，可重复指定。筛选在内存分组前进行。继续使用原共享账本，已有派发和待交付报告优先。返回 `scope_complete` 后结束本次操作，未选游戏没有派发或完成记录。下次常规定时任务不加筛选参数。
 
 需要不同的系统预留时，在本地 `launch-memory.json` 增加 `reserve_by_game_mib` 对象，键为游戏 ID，值为正整数 MiB。未列出的游戏沿用 `reserve_mib`。同组冷启动保留其中最高的系统预留，客户端成本仍按 `launch_mib` 累加。前 60 秒内的后续启动也遵守已预约的较高预留。

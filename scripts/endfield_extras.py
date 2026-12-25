@@ -8,6 +8,383 @@ from endfield_common import (ROOT, APP, VERSION, FRAMEWORK, day, now, instance_i
 from endfield_safe import state_success
 
 
+MEDICATION = "__AutoUseSpMedication"
+
+
+def native_step(tasker, name, graph, check):
+    check()
+    start="DotReviewedExtra"
+    task=tasker.post_task(start,{start:{"next":[name],"timeout":2500,"on_error":[]},**graph})
+    deadline=time.monotonic()+15
+    try:
+        while not task.done:
+            check()
+            if time.monotonic()>deadline:
+                raise RuntimeError("Result unknown, do not repeat")
+            time.sleep(.15)
+    finally:
+        if not task.done:
+            tasker.post_stop().wait()
+    if not task.succeeded:
+        raise RuntimeError("Unconfirmed MaaEnd task")
+    check()
+    return task.job_id
+
+
+WEEKLY="DailyEventUnreadWeeklyRoutine"
+CLOSE_REWARDS="SceneNoticeRewardsConfirmClick"
+
+
+def weekly_nodes(src):
+    from maa_source import definition
+    base=src/"assets/resource/pipeline"
+    routine=base/"DailyRewards/Event/WeeklyRoutine.json"
+    scene=base/"Interface/Scene.json"
+    if (digest(routine)!="5747a30ffb9022f26746453a7d9e6a6590fbdddca4615c7de9dff7b046d406b2"
+            or digest(scene)!="9d7cd44b4d29f9e95dd054ca90c7c77cdcd65d546cd8c1d6cd1e675d20489c81"):
+        raise ValueError("Pinned weekly nodes changed")
+    source=definition(routine)
+    graph={}
+    for suffix,label in (("PickOne","领取"),("PickAll","一键领取")):
+        name=WEEKLY+suffix
+        button=source[name]
+        graph[name]=dict(recognition="And",all_of=[
+            dict(recognition="OCR",roi=[1076,77,184,70],expected=["^每周事务$"]),
+            dict(recognition="OCR",roi=button["roi"],expected=["^"+label+"$"])],
+            box_index=1,action=button["action"],max_hit=1,timeout=2300,next=[],on_error=[],post_delay=1500)
+    graph[CLOSE_REWARDS]={**definition(scene)[CLOSE_REWARDS],"max_hit":1,"timeout":2300,
+                          "next":[],"on_error":[],"post_delay":1200}
+    return graph
+
+
+def weekly_effect(views, actions):
+    from endfield_coverage import weekly_change, weekly_reward
+    source=views["before"]
+    result={}
+    expected=[]
+    if source["claimable"]:
+        result.update(weekly_change(source,views["points"],"points"))
+        source=views["points"]
+        expected.append(WEEKLY+"PickOne")
+    if source["milestone"]:
+        weekly_reward(views["reward"])
+        result.update(weekly_change(source,views["after"],"milestone"))
+        expected.extend([WEEKLY+"PickAll",CLOSE_REWARDS])
+    if not result or [a["node"] for a in actions]!=expected or not all(
+            type(a["id"]) is int and a["id"]>0 for a in actions):
+        raise ValueError("Incomplete weekly transaction")
+    return result
+
+
+def run_weekly(root,src,reference):
+    from contextlib import ExitStack
+    from daily_coverage import profile
+    from daily_vision import Frame
+    from endfield_cloud import (attempt_file, prior_attempts, bind_source_tasker, capture as snap,
+                                window, window_pid, game_day)
+    from endfield_coverage import weekly, weekly_reward
+    from endfield_mxu_basic import match_review
+    from maa_source import catalog,PINS
+    from supervised_evidence import contained, save
+    step="weekly-rewards"
+    today=game_day()
+    path=attempt_file(root,today,step)
+    reference=contained(root,reference)
+    if (profile("endfield").get("weekly_rewards") is not True or prior_attempts(root,today,step)
+            or reference.suffix.lower()!=".png" or not 0<=time.time()-reference.stat().st_mtime<120):
+        raise ValueError("Review weekly scope, prior attempts and current page")
+    nodes=weekly_nodes(src)
+    hwnd=window(src)
+    owner=(hwnd,window_pid(hwnd))
+    run=root/"runs"/("endfield-weekly-"+uuid.uuid4().hex)
+    run.mkdir()
+    row=dict(game_day=today,step=step,status="reserved_no_replay",controller="CloudWeb",pid=owner[1],
+             commit=PINS["endfield"][2],run=str(run),frames={},actions=[])
+    views={}
+    def check():
+        if (game_day()!=today or (root/"STOP").exists() or window(src)!=hwnd or window_pid(hwnd)!=owner[1]
+                or profile("endfield").get("weekly_rewards") is not True):
+            raise RuntimeError("Changed day, STOP, approval or CloudWeb window")
+    def capture_view(name):
+        check()
+        img=snap(ctl,run/(name+".png"))
+        picture=Frame(img.read_bytes(),"endfield")
+        views[name]=picture if name=="reward" else weekly(picture)
+        row["frames"][name]=digest(img)
+        check()
+        return views[name]
+    def take(node,previous):
+        check()
+        match_review(snap(ctl,run/(previous+"-check.png")),run/(previous+".png"))
+        job=native_step(tasker,node,{node:nodes[node]},check)
+        row["actions"].append(dict(node=node,id=job))
+        save(path,row)
+    with ExitStack() as stack:
+        check()
+        ctl,res,tasker=bind_source_tasker(src,root,run,catalog("endfield")["controller"],stack,
+                                         use_agents=False,expected_window=owner)
+        if not set(nodes)<=set(res.node_list):
+            raise ValueError("Required weekly nodes unavailable")
+        first=capture_view("before")
+        match_review(run/"before.png",reference)
+        if not first["claimable"] and not first["milestone"]:
+            return dict(status="no_visible_claim",game_action_performed=False)
+        save(path,row,exclusive=True)
+        try:
+            current=first
+            if first["claimable"]:
+                take(WEEKLY+"PickOne","before")
+                current=capture_view("points")
+                from endfield_coverage import weekly_change
+                weekly_change(first,current,"points")
+            if current["milestone"]:
+                take(WEEKLY+"PickAll","points" if first["claimable"] else "before")
+                weekly_reward(capture_view("reward"))
+                take(CLOSE_REWARDS,"reward")
+                capture_view("after")
+            check()
+            row.update(result=weekly_effect(views,row["actions"]),status="visually_verified")
+        except Exception:
+            row.update(status="unknown",do_not_retry=True)
+            raise
+        finally:
+            save(path,row)
+    return row
+
+
+def dose_plan(current, policy):
+    """Take at most the shortfall for one normal 80-sanity run."""
+    if (not isinstance(policy,dict) or policy.get("enabled") is not True
+            or type(policy.get("days")) is not int or policy["days"] not in (1,3,7,10)
+            or type(policy.get("limit")) is not int or policy["limit"] not in (1,2)):
+        raise ValueError("Enable a reviewed one- or two-dose policy with a finite deadline")
+    if type(current) is not int or not 0<=current<80:
+        raise ValueError("Use natural sanity first")
+    count=(80-current+39)//40
+    if count>policy["limit"]:
+        raise ValueError("Insufficient approved doses for one clear")
+    return dict(current=current,count=count,expected=current+40*count,days=policy["days"])
+
+
+def medication_nodes(src, plan):
+    from maa_source import definition
+    folder=src/"assets/resource/pipeline/Common/Private/AutoUseSpMedication"
+    tasks=src/"assets/tasks/ProtocolSpace.json"
+    for file,expected in ((folder/"Main.json","f7b8b83f954693e9cd1735d41a755fa3e994416fdb930def64e3a6c46b434331"),
+                          (folder/"Recognition.json","9e80647c4dc7a11d23de0e11e665f03bf9d0c1ac3920b925ef1fa35ad314a85d"),
+                          (tasks,"3147a995033381d46fd4c64522cef9f51e099ca553c42293d044474a70af59af")):
+        if hashlib.sha256(file.read_bytes()).hexdigest()!=expected:
+            raise ValueError("Pinned MaaEnd medication resources changed")
+    cases=definition(tasks)["option"]["ProtocolSpaceSpMedicationExpireWithinDays"]["cases"]
+    key=MEDICATION+"OCRRecognitionEmergencySanityBoosterRemainingTime"
+    selected=next(v for v in cases if v["name"]=="Days"+str(plan["days"]))
+    button=MEDICATION+"SelectEmergencySanityBooster"
+    original=definition(folder/"Main.json")
+    rule=original[button]
+    # Preserve upstream template, color and deadline OCR, but never loop via ProtocolSpace.
+    graph={key:selected["pipeline_override"][key],
+           button:{**rule,"max_hit":1,"next":[],"on_error":[],"timeout":2200}}
+    if plan["count"]==2:
+        graph[button]["next"]=[button+"Again"]
+        graph[button+"Again"]={**original[button+"Again"],"next":[],"on_error":[],"timeout":2000}
+    return graph
+
+
+def dose_dialog(frame, ocr):
+    if not ocr([50,150,330,130],"^恢复理智$"):
+        raise ValueError("Expected the restore-sanity dialog")
+    values=[ocr(roi,r"^[0-9]{1,3}$") for roi in ([525,245,110,65],[750,245,115,65])]
+    if any(not re.fullmatch("[0-9]{1,3}",n or "") for n in values):
+        raise ValueError("Missing current or resulting sanity")
+    return tuple(map(int,values))
+
+
+def dose_numbers(path):
+    from daily_vision import Frame
+    panel=Frame(path.read_bytes(),"endfield")
+    if panel.find(".*(?:购买|消耗嵌晶玉|已达上限|兑换|网络异常).*",threshold=.78):
+        raise ValueError("Unexpected resource operation")
+    def ocr(roi,pattern):
+        x,y,w,h=roi
+        return panel.one(pattern,(x,y,x+w,y+h)).text
+    return dose_dialog(panel,ocr)
+
+
+def check_dose_effect(plan,remaining):
+    if (type(remaining) is not int or remaining!=plan["expected"]
+            or remaining-plan["current"]!=40*plan["count"] or not 80<=remaining<120):
+        raise ValueError("Sanity gain not proved, do not use another dose")
+    return dict(remaining=remaining,consumed=plan["count"],verified_gain=remaining-plan["current"])
+
+
+def dose_menu(path,plan):
+    from daily_vision import Frame
+    image=Frame(path.read_bytes(),"endfield")
+    image.reject_prompt()
+    image.one("地区建设",(956,148,1216,384))
+    image.one("行动手册",(941,98,1198,277))
+    text=image.one(r"[0-9]+/360",(363,65,613,185)).text
+    return check_dose_effect(plan,int(text.split("/")[0]))
+
+
+def audit_extra(root,src,today,step):
+    from daily_vision import Frame
+    from endfield_cloud import attempt_file
+    from endfield_coverage import weekly
+    from maa_source import PINS
+    from supervised_evidence import contained,seal,need
+    need(step in ("expiring-medication","weekly-rewards"),"Unsupported extra")
+    path=attempt_file(root,today,step)
+    if not path.exists():
+        return dict(status="unattempted")
+    row=json.loads(path.read_bytes())
+    need(row==seal(row) and row["controller"]=="CloudWeb" and row["game_day"]==today
+         and row["step"]==step and row["commit"]==PINS["endfield"][2],"Invalid extra receipt")
+    if row["status"]!="visually_verified":
+        return dict(status="unresolved_no_replay",attempt=row["status"])
+    run=contained(root/"runs",row["run"])
+    if step=="weekly-rewards":
+        weekly_nodes(src)
+        views={}
+        for name,value in row["frames"].items():
+            file=contained(run,name+".png")
+            need(name in ("before","points","reward","after") and digest(file)==value,"Weekly image changed")
+            picture=Frame(file.read_bytes(),"endfield")
+            views[name]=picture if name=="reward" else weekly(picture)
+        result=weekly_effect(views,row["actions"])
+    else:
+        plan=row["plan"]
+        need(row["selection_graph"]==medication_nodes(src,plan) and row["selection_id"]
+             and row["confirmation_id"] and dose_plan(plan["current"],row["policy"])==plan,
+             "Medication plan, graph or jobs changed")
+        for name in ("before","selected","after"):
+            need(digest(contained(run,name+".png"))==row[name+"_sha256"],"Changed medication evidence")
+        need(dose_numbers(run/"before.png")== (plan["current"],plan["current"]),"Item already selected")
+        dose_confirm(plan,dose_numbers(run/"selected.png"))
+        evidence=row["verification_evidence"]
+        file=contained(run,evidence["path"])
+        need(file.name.startswith("check-") and digest(file)==evidence["sha256"],"Sanity evidence changed")
+        result=dose_menu(file,plan)
+    need(result==row["result"],"Recorded result disagrees with evidence")
+    return dict(status="visually_verified",result=result)
+
+
+def verify_medication(root,src,reference):
+    from endfield_cloud import attempt_file,game_day,controller,capture as snap,window,window_pid
+    from endfield_mxu_basic import match_review
+    from maa_source import PINS
+    from supervised_evidence import contained,seal,save
+    step="expiring-medication"
+    today=game_day()
+    path=attempt_file(root,today,step)
+    row=json.loads(path.read_bytes())
+    run=contained(root/"runs",row["run"])
+    if (row!=seal(row) or row.get("status")!="awaiting_visual_verification" or row["step"]!=step
+            or row["game_day"]!=today or row["commit"]!=PINS["endfield"][2]
+            or not row["selection_id"] or not row["confirmation_id"]
+            or dose_plan(row["plan"]["current"],row["policy"])!=row["plan"]
+            or row["selection_graph"]!=medication_nodes(src,row["plan"])):
+        raise ValueError("Invalid medication submission")
+    for name in ("before","selected","after"):
+        if digest(contained(run,name+".png"))!=row[name+"_sha256"]:
+            raise ValueError("Changed medication proof")
+    plan=row["plan"]
+    if dose_numbers(run/"before.png")!=(plan["current"],plan["current"]):
+        raise ValueError("Medication was already selected")
+    dose_confirm(plan,dose_numbers(run/"selected.png"))
+    expected=contained(root,reference)
+    owner=(window(src),row["pid"])
+    if (window_pid(owner[0])!=owner[1] or not (run/"after.png").stat().st_mtime<expected.stat().st_mtime
+            or not 0<=time.time()-(run/"before.png").stat().st_mtime<=300):
+        raise ValueError("Need fresh post-dose proof on the same window")
+    current=snap(controller(src,expected_window=owner),run/("check-"+uuid.uuid4().hex+".png"))
+    match_review(current,expected)
+    for file in (expected,current):
+        effect=dose_menu(file,plan)
+    if game_day()!=today or (root/"STOP").exists() or window(src)!=owner[0] or window_pid(owner[0])!=owner[1]:
+        raise RuntimeError("Cloud session changed")
+    row.update(status="visually_verified",result=effect,verification_evidence=dict(path=str(current),sha256=digest(current)))
+    save(path,row)
+    return row
+
+
+def dose_confirm(plan, displayed):
+    if displayed!=(plan["current"],plan["expected"]):
+        raise ValueError("Selection differs from the exact approved restoration")
+    def exact(roi,value):
+        return dict(recognition="OCR",roi=roi,expected=["^"+str(value)+"$"])
+    return {MEDICATION+"UseEmergencySpBooster":dict(
+        recognition="And",all_of=["AutoUseSpMedicationDialogText",
+            exact([525,245,110,65],plan["current"]),exact([750,245,115,65],plan["expected"]),
+            exact([860,465,390,120],"确认")],box_index=3,action="Click",max_hit=1,
+        timeout=2000,next=[],on_error=[],post_delay=1800)}
+
+
+def run_medication(root,src,reference):
+    """Invoked under CloudWeb's existing game and controller locks, never by a preview."""
+    from contextlib import ExitStack
+    from daily_coverage import profile
+    from endfield_cloud import (attempt_file, prior_attempts, bind_source_tasker, capture as snap,
+                                window, window_pid, game_day)
+    from endfield_mxu_basic import match_review
+    from maa_source import catalog,PINS
+    from supervised_evidence import contained, save
+    step="expiring-medication"
+    today=game_day()
+    policy=profile("endfield")["expiring_medication"]
+    if (not reference or policy.get("enabled") is not True or prior_attempts(root,today,step)
+            or (root/"STOP").exists()):
+        raise ValueError("Medication disabled, already attempted, or another step unresolved")
+    reference=contained(root,reference)
+    if reference.suffix.lower()!=".png" or not 0<=time.time()-reference.stat().st_mtime<120:
+        raise ValueError("Review a fresh empty restoration dialog")
+    hwnd=window(src)
+    owner=(hwnd,window_pid(hwnd))
+    path=attempt_file(root,today,step)
+    run=root/"runs"/("endfield-dose-"+uuid.uuid4().hex)
+    run.mkdir()
+    def check():
+        if (game_day()!=today or (root/"STOP").exists() or window(src)!=hwnd or window_pid(hwnd)!=owner[1]
+                or profile("endfield")["expiring_medication"]!=policy):
+            raise RuntimeError("Changed day, STOP, approval or CloudWeb window")
+    with ExitStack() as stack:
+        ctl,res,tasker=bind_source_tasker(src,root,run,catalog("endfield")["controller"],stack,
+                                        use_agents=False,expected_window=owner)
+        before=snap(ctl,run/"before.png")
+        match_review(before,reference)
+        current,projected=dose_numbers(before)
+        if current!=projected:
+            raise ValueError("Another item is already selected")
+        plan=dose_plan(current,policy)
+        graph=medication_nodes(src,plan)
+        if not set(graph)<=set(res.node_list):
+            raise ValueError("Medication action unavailable")
+        check()
+        match_review(snap(ctl,run/"live.png"),before)
+        row=dict(game_day=today,step=step,status="reserved_no_replay",controller="CloudWeb",
+                 commit=PINS["endfield"][2],run=str(run),before_sha256=digest(before),plan=plan,
+                 selection_graph=graph,pid=owner[1],policy=policy)
+        save(path,row,exclusive=True)
+        try:
+            row["selection_id"]=native_step(tasker,MEDICATION+"SelectEmergencySanityBooster",graph,check)
+            selected=snap(ctl,run/"selected.png")
+            row["selected_sha256"]=digest(selected)
+            numbers=dose_numbers(selected)
+            confirm=dose_confirm(plan,numbers)
+            match_review(snap(ctl,run/"final-check.png"),selected)
+            row.update(status="submitting",displayed=list(numbers))
+            save(path,row)
+            row["confirmation_id"]=native_step(tasker,MEDICATION+"UseEmergencySpBooster",confirm,check)
+            after=snap(ctl,run/"after.png")
+            row.update(status="awaiting_visual_verification",after_sha256=digest(after))
+        except Exception:
+            row.update(status="unknown",do_not_retry=True)
+            raise
+        finally:
+            save(path,row)
+        return row
+
+
 # Exploration is deliberately disjoint from daily transactions and material farming.
 EXPLORATION_PROMPTS = {
     "宝箱": r"(?:开启|打开)?(?:协议)?(?:储藏箱|储物箱|宝箱)(?:[·・]?[低中高]级)?",

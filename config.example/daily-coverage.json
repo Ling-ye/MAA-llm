@@ -1,0 +1,39 @@
+{
+  "arknights": {
+    "annihilation": false,
+    "stage": "",
+    "weekly_tickets": 0,
+    "reserve_sanity": 0,
+    "reception": false
+  },
+  "gf2": {
+    "boss_sweep": false,
+    "drill_battle": false,
+    "drill_stage": "",
+    "peak_rewards": false,
+    "exercise_rewards": false,
+    "frontier_rewards": false,
+    "frontline_claims": false,
+    "frontier_invest": false,
+    "frontier_region": "",
+    "gift": {
+      "recipient": "",
+      "item": "",
+      "limit": 0
+    },
+    "echo_choice": ""
+  },
+  "endfield": {
+    "weekly_rewards": false,
+    "expiring_medication": {
+      "enabled": false,
+      "days": 1,
+      "limit": 0
+    },
+    "clue_gift": {
+      "recipient": "",
+      "limit": 0
+    },
+    "valley_reserve": 0
+  }
+}

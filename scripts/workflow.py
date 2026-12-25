@@ -449,6 +449,9 @@ def main(argv=None):
             if a.step or a.mode != "preview": raise ValueError("Plan is read-only")
             result = {"game":a.game,"transport":game["transport"],"retry":data["retry"],
                       "steps":[{**s,"command":step_command(a.game,s,a,"preview")} for s in game["steps"]]}
+            from daily_coverage import plan as daily_checks
+            if a.game!="azur":
+                result["supplemental_checks"]=daily_checks(a.game)
             if a.game == "gf2":
                 from gf2_cycle import AUTONOMOUS, selected_profile
                 choice = selected_profile(a.gf2_profile)

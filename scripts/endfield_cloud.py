@@ -203,6 +203,8 @@ def request(step, index, review=None):
 
 
 def verify_visual(root, step, image, note, result=None, *, locked=False, receipt=None, recycle_effect_verified=False):
+    if step in ("expiring-medication","weekly-rewards"):
+        raise ValueError("Use the independent weekly or sanity evidence check")
     from endfield_mxu_basic import digest
     day = game_day()
     if not note or not note.strip() or image is None:
@@ -1580,7 +1582,7 @@ def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__)
     exploration = ("explore-plan", "explore-status", "explore-audit", "explore-probe",
                    "explore-run", "explore-pause", "explore-resume")
-    p.add_argument("action", choices=(*exploration, "acceptance", "review-sell-slider", "verify-saved", "plan", "describe", "launch", "close", "capture", "inspect", "run", "status", "audit", "verify", "observe", "reconcile-navigation", "reconcile-credit-label", "reconcile-tier-five", "regional-audit", "regional-plan", "regional-tickets", "cultural-buy", "cultural-verify", "regional-recycle-verify", "regional-recycle", "regional-depot-submit", "inspect-cargo", "cargo-check", "credit-plan", "credit-auto", "currency-check", "currency-auto"))
+    p.add_argument("action", choices=(*exploration, "acceptance", "review-sell-slider", "verify-saved", "plan", "describe", "launch", "close", "capture", "inspect", "run", "status", "audit", "verify", "observe", "reconcile-navigation", "reconcile-credit-label", "reconcile-tier-five", "regional-audit", "regional-plan", "regional-tickets", "cultural-buy", "cultural-verify", "regional-recycle-verify", "regional-recycle", "regional-depot-submit", "inspect-cargo", "cargo-check", "credit-plan", "credit-auto", "currency-check", "currency-auto", "weekly-rewards", "expiring-medication", "verify-medication"))
     p.add_argument("--region", help="Exploration only: area ID, area name, WL or VL")
     p.add_argument("--point", help="Explore one area/marker ID, including its prerequisite if present")
     p.add_argument("--limit", type=int, help="Exploration point sample size")
@@ -1750,6 +1752,13 @@ def main(argv=None):
                     if a.enter_game:
                         active_window = wait_launch_frame(root,src)
                         report.update(inspect_page(root,src,"world",expected_window=active_window))
+                elif a.action in ("expiring-medication","verify-medication","weekly-rewards"):
+                    from endfield_extras import run_medication, verify_medication, run_weekly
+                    if not a.home_evidence or a.review:
+                        raise ValueError("A fresh reviewed page is required")
+                    action={"expiring-medication":run_medication,"verify-medication":verify_medication,
+                            "weekly-rewards":run_weekly}[a.action]
+                    report=action(root,src,a.home_evidence)
                 elif a.action in ("currency-auto", "currency-check"):
                     from endfield_cloud_shopping import native_read, read_currency
                     from endfield_mxu_basic import digest

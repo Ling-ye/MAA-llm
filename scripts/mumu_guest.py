@@ -1146,9 +1146,73 @@ def gesture(root, guest, action, receipt, xy, *, reviewed, navigation, item, aut
         return {**outcome,"status":"input_sent_effect_unverified","game_action_performed":True}
 
 
+def frontline_once(root,guest,ref,authorize):
+    """Reuse the existing first-row reservation and submission key; no manual points input."""
+    from daily_coverage import profile
+    from daily_vision import guest_frame
+    from gf2_coverage import frontline
+    from gf2_calendar import check_open
+    from gf2_locked import no_pending
+    import mumu_daily as daily
+    from runner import game_day
+    authorize("gf2")
+    need(profile("gf2").get("frontline_claims") is True,"First-row collection not enabled")
+    no_pending(root)
+    now=utcnow()
+    before,screen=guest_frame(root,ref,"gf2",now)
+    screen.reject_prompt()
+    data=frontline(screen)
+    if data["status"]!="claimable":
+        return dict(data,game_action_performed=False)
+    item=data["item"]
+    check_open(item,now)
+    identity=before["identity"]
+    need(guest.identity()==identity and not daily.review_record(root,"gf2",item,now),
+         "Guest changed or original event row already recorded")
+    def review(doc,probe,facts):
+        return dict(game="gf2",item=item,day=game_day(now),desktop_state="unknown",
+            transport="mumu",package=identity["package"],vm_index=identity["vm_index"],serial=identity["serial"],
+            maa_version=daily.VERSIONS["gf2"],probe_proof=probe,facts=facts,
+            screens={"primary":dict(doc["frame"],captured_at=doc["captured_at"])},
+            supervised=True,exact_mumu_instance_reviewed=True,adb_device=True,official_package_reviewed=True,
+            decoded_fresh_guest_frame=True,no_unhandled_prompt=True,cross_transport_history_reviewed=True,
+            correct_account_home_reviewed=True,expected_foreground_package_reviewed=True)
+    facts=dict(event=data["event"],objective=data["objective"],price=0,current_free_reward=True,
+               single_reward=True,current_exact_item_eligible=True,points_before=data["points"],
+               gain=data["gain"],confirm_xy=[1130,290])
+    from gf2_calendar import check_event_frame
+    with game_lock(root,"gf2"):
+        stop(root)
+        live=guest.capture()
+        need(live[0]==identity,"Changed guest")
+        check_event_frame(item,contained(root,before["frame"]["path"]).read_bytes(),live[1],facts["confirm_xy"])
+    daily.mutate(root,"gf2",item,"reserve",review(before,ref,facts),None,utcnow(),authorize=authorize)
+    submitted=gesture(root,guest,"tap",ref,facts["confirm_xy"],reviewed=True,
+                      navigation=False,item=item,authorize=authorize)
+    if submitted["status"]!="input_sent_effect_unverified":
+        return submitted
+    try:
+        time.sleep(2)
+        with game_lock(root,"gf2"):
+            stop(root)
+            after_ref=record_frame(root,guest.capture())["probe"]
+        after,picture=guest_frame(root,after_ref,"gf2",utcnow())
+        picture.reject_prompt()
+        end=frontline(picture)
+        need(after["identity"]==identity and end.get("item")!=item and
+             end["points"]==data["points"]+data["gain"],"Unchanged row or points mismatch")
+        facts.update(reward_observed=True,points_after=end["points"])
+        result=daily.mutate(root,"gf2",item,"verify",review(after,after_ref,facts),None,utcnow(),authorize=authorize)
+        return dict(result,probe=after_ref,points=end["points"],game_action_performed=True)
+    except (RuntimeError, ValueError, KeyError, OSError) as error:
+        return dict(submitted,reason=str(error),do_not_retry=True)
+
+
 def main(argv=None, *, root=ROOT, load_config=config, command=run, authorize=require_execution):
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument("action", choices=("probe","tap","swipe","ark-friend-step","acknowledge","source-daily-reward","source-free-claim","source-material-sweep"))
+    p.add_argument("action", choices=("probe","tap","swipe","ark-friend-step","acknowledge","source-daily-reward","source-free-claim","source-material-sweep","frontline-claim"))
+    p.add_argument("--reviewed-account-and-history",action="store_true")
+    p.add_argument("--execute",action="store_true",help="Required only for frontline-claim")
     p.add_argument("--game", choices=(*PACKAGES,"endfield"), required=True)
     p.add_argument("--probe-proof")
     p.add_argument("--reviewed-frame", action="store_true")
@@ -1169,7 +1233,14 @@ def main(argv=None, *, root=ROOT, load_config=config, command=run, authorize=req
         stop(root)
         guest=Guest(root,a.game,load_config(a.game),command=command)
         need(not a.friend_stage or a.action == "ark-friend-step", "Friend stage requires ark-friend-step")
-        if a.action == "probe":
+        need(a.action=="frontline-claim" or not (a.execute or a.reviewed_account_and_history),
+             "Frontline flags require frontline-claim")
+        if a.action=="frontline-claim":
+            need(a.execute and a.game=="gf2" and a.probe_proof and a.reviewed_frame and a.reviewed_account_and_history
+                 and not (a.item or a.navigation or a.xy or a.reason or a.anchor) and a.anchor_profile=="exact",
+                 "Review account, history, and the entire Frontline page before claiming its first row")
+            result=frontline_once(root,guest,a.probe_proof,authorize)
+        elif a.action == "probe":
             need(not (a.probe_proof or a.reviewed_frame or a.navigation or a.item or a.xy or a.reason),
                  "probe never accepts input arguments")
             need(a.anchor_profile=="exact" or (a.game=="gf2" and a.anchor),
@@ -1193,7 +1264,8 @@ def main(argv=None, *, root=ROOT, load_config=config, command=run, authorize=req
             result=gesture(root,guest,a.action,a.probe_proof,a.xy,reviewed=a.reviewed_frame,
                            navigation=a.navigation,item=a.item,authorize=authorize)
         print(json.dumps(result,ensure_ascii=False))
-        return 3 if result.get("status") in ("unknown_after_submission", "navigation_review_required") else 0
+        return 3 if (result.get("status") in ("unknown_after_submission", "navigation_review_required")
+                     or a.action=="frontline-claim" and result.get("status")=="input_sent_effect_unverified") else 0
     except (Blocked, OSError, ValueError, TypeError, KeyError, RuntimeError, AttributeError, ImportError, subprocess.SubprocessError, zlib.error) as exc:
         print(json.dumps({"status":"blocked","reason":str(exc),"game_action_performed":False},ensure_ascii=False))
         return 2
