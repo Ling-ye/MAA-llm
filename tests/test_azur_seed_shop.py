@@ -10,6 +10,24 @@ import azur_workflow
 
 
 class SeedShelfTests(unittest.TestCase):
+    def test_old_purchase_holds_just_its_product_and_preserves_pending(self):
+        import json
+        from azur.state import Journal
+        with tempfile.TemporaryDirectory() as tmp:
+            j = Journal("daily-2026-05-03", Path(tmp))
+            j.path.parent.mkdir(parents=True)
+            old = j.path.with_name("daily-2026-05-02.json")
+            data = {"seed/月麻种子/本日/20":{"status":"pending","intent":{"item":"月麻种子*10"}},
+                    "seed/红茄种子/本日/10":{"status":"verified"},
+                    "home-refill-seeds":{"status":"pending"}}
+            old.write_text(json.dumps(data), encoding="utf8")
+            self.assertEqual(seeds.held_seed_names(j), {"月麻种子"})
+            self.assertEqual(json.loads(old.read_bytes()), data)
+            data["seed/月麻种子/本日/20"]["intent"]["item"] = "未知"
+            old.write_text(json.dumps(data), encoding="utf8")
+            with self.assertRaises(RuntimeError):
+                seeds.held_seed_names(j)
+
     def test_wallet_and_split_ocr_preserve_what_the_game_displays(self):
         self.assertEqual(seed_shelf.wallet("1m")["display"], "1m")
         self.assertIsNone(seed_shelf.wallet("1m")["exact"])
@@ -93,7 +111,7 @@ class SeedShelfTests(unittest.TestCase):
             bought.append(offer["name"])
             journal.rows["seed/"+offer["name"]]={"status":"verified","packages":quantity,"units":quantity*10,"spent":quantity*10}
         with tempfile.TemporaryDirectory() as temp:
-            journal=Mock(root=Path(temp),rows={})
+            journal=Mock(root=Path(temp),rows={},path=Path(temp)/"daily-2026-05-03.json")
             journal.save.side_effect=lambda key,**v:v
             client=Mock()
             client.wait.side_effect=lambda *a,**kw:position

@@ -75,6 +75,34 @@ def verified_monitor_review(root, day, file, report):
     return True
 
 
+def direct_cabin_actions(request):
+    """One controlled assist followed by the collection drawer, before manufacturing."""
+    rules = request["pipeline_override"]
+    disabled = ("DijiangRewardsFastCollectClues","DijiangRewardsFastCollectProduction",
+                "ReceptionRoomStartExchange","ReceptionRoomSetCluesQuickAdd",
+                "ReceptionRoomWaitExchangeBeforeStart","ReceptionRoomWaitExchangeUntilReady",
+                "ReceptionRoomSendCluesSendMain","ReceptionRoomSendCluesQuickGiveDuplicates",
+                "GrowthChamberGrow","GrowthChamberFakeTrue")
+    if (any(rules.get(k,{}).get("enabled") is not False for k in disabled)
+            or rules["RecoveryEmotionCabinControlNexus"]["next"] != ["RecoveryEmotionSelectCurrentOperator"]):
+        raise ValueError("Unreviewed cabin request")
+    return [
+        ("DijiangRewards","DoNothing"),("SceneEnterMenuDijiangControlNexus","DoNothing"),
+        ("SceneEnterWorldDijiang","Custom"),("SceneAnyEnterWorld","DoNothing"),
+        ("__ScenePrivateMenuListLoadingEnterWorld","DoNothing"),("__ScenePrivateMenuListEnterWorld","Click"),
+        ("__ScenePrivateAnyEnterWorldSuccess","DoNothing"),("__ScenePrivateAnyEnterWorldDijiangSuccess","DoNothing"),
+        ("__ScenePrivateWorldEnterMenuControlNexus","Custom"),("","Custom"),("","KeyDown"),("","Click"),("","KeyUp"),
+        ("__ScenePrivateWorldEnterMenuControlNexusSuccess","DoNothing"),("ControlNexus","DoNothing"),
+        ("RecoveryEmotionMain","Click"),("RecoveryEmotionAssistWindowOpen","DoNothing"),
+        ("RecoveryEmotionAssistUseAssist","Click"),("RecoveryEmotionView2In","DoNothing"),
+        ("RecoveryEmotionOperator1","Custom"),("RecoveryEmotionScanOperator","DoNothing"),
+        ("RecoveryEmotionCabinControlNexus","DoNothing"),("RecoveryEmotionSelectCurrentOperator","Click"),
+        ("RecoveryEmotionCurrentOperatorSelected","DoNothing"),("RecoveryEmotionConfirm","Click"),
+        ("RecoveryEmotionExitView1ToControlNexus","Click"),("InDijiangControlNexus","DoNothing"),
+        ("ReceptionRoomMain","Click"),("ReceptionRoomViewWait","DoNothing"),("ReceptionRoomViewIn","DoNothing"),
+        ("ReceptionRoomCollectClues","Click"),("ReceptionRoomSendCluesClueCollectionOpen","DoNothing")]
+
+
 def cabin_capacity_review(root, day, file, proof):
     """One specific reception timeout followed by supervised facility inspection."""
     import endfield_cloud_navigation as nav
@@ -83,9 +111,14 @@ def cabin_capacity_review(root, day, file, proof):
     from runner import game_day
     from supervised_evidence import seal, stamp
     original = attempt_file(root,day,nav.CABINS)
-    if file != nav.retry_file(original):
-        raise ValueError("Expected the cabin navigation follow-up")
-    nav.validate(root,original,day,PINS["endfield"][2],step=nav.CABINS)
+    direct = file == original
+    if direct:
+        if nav.retry_file(original).exists() or nav.proof_file(original).exists():
+            raise ValueError("Cannot combine cabin recovery paths")
+    elif file == nav.retry_file(original):
+        nav.validate(root,original,day,PINS["endfield"][2],step=nav.CABINS)
+    else:
+        raise ValueError("Expected the original or the cabin navigation follow-up")
     run = nav.artifacts(root,file,day,PINS["endfield"][2],nav.CABINS)
     if (proof != seal(proof) or proof["native_attempt_sha256"] != sha(file)
             or proof["original_sha256"] != sha(original) or proof["controller"] != "CloudWeb"
@@ -94,7 +127,7 @@ def cabin_capacity_review(root, day, file, proof):
     before, after = [(run/name).stat().st_mtime for name in ("before.png","after.png")]
     trace = proof["trace"]
     start,end = trace[0],trace[-1]
-    if (len(trace)!=21 or start[2]!="Tasker.Task.Starting" or end[2]!="Tasker.Task.Failed"
+    if (len(trace)!=(67 if direct else 21) or start[2]!="Tasker.Task.Starting" or end[2]!="Tasker.Task.Failed"
             or end[3]["reason"]!="recognition_timeout" or start[3]["entry"]!=nav.ENTRY
             or any(not start[3][k] or start[3][k]!=end[3][k] for k in ("uuid","hash","task_id","entry"))
             or any(row[1]!=start[1] or not before-2 <= dt.datetime.fromisoformat(row[0]).timestamp() <= after+.5
@@ -105,6 +138,10 @@ def cabin_capacity_review(root, day, file, proof):
                 ("ReceptionRoomViewWait","DoNothing"),("ReceptionRoomClueExchangeWait","DoNothing"),
                 ("ReceptionRoomClueExchangeConfirm","Click"),("ReceptionRoomViewIn","DoNothing"),
                 ("ReceptionRoomCollectClues","Click"),("ReceptionRoomSendCluesClueCollectionOpen","DoNothing")]
+    if direct:
+        expected = direct_cabin_actions(json.loads((run/"request.json").read_bytes()))
+        if not 0 < after-before <= 900 or trace[-2][3].get("task_id") != start[3]["task_id"]:
+            raise ValueError("Wrong direct cabin failure scope")
     if ([(d["name"],d["result"]["action"]) for d in actions] != expected
             or trace[-2][2]!="Node.PipelineNode.Failed" or trace[-2][3]["name"]!=expected[-1][0]
             or trace[-2][3]["reason"]!="recognition_timeout"):

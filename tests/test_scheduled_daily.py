@@ -48,6 +48,31 @@ class ScheduledDailyTests(unittest.TestCase):
     def targets(game, host):
         return [row for row in host if row["game"] == game]
 
+    def test_scoped_dispatch_does_not_claim_or_finish_excluded_game(self):
+        self.available.return_value = 65536
+        seen = []
+        args = argparse.Namespace(action="next", exclude_game=["azur"])
+        opts = dict(POLICY, single_dispatch=True)
+        def select():
+            return batch.step(args,self.root,opts,observe=lambda:[],clock=NOW,
+                              ready=lambda g,h:seen.append(g) or [],targets=self.targets)[0]
+        plan = select()
+        self.assertEqual(plan["dispatch_claimed"],list(batch.ORDER[:3]))
+        self.assertNotIn("azur", seen)
+        path = self.root / "state/scheduled-daily" / (DAY+".json")
+        data = json.loads(path.read_bytes())
+        self.assertNotIn("azur",data["dispatch_claims"])
+        args.exclude_game = ["arknights"]
+        self.assertEqual(select()["status"],"parallel_in_progress")
+        data["active"] = []
+        data["results"] = {k:{"reported":True} for k in batch.ORDER[:3]}
+        path.write_text(json.dumps(data),encoding="utf8")
+        args.exclude_game = ["azur"]
+        self.assertEqual(select()["status"],"scope_complete")
+        self.assertEqual(data, json.loads(path.read_bytes()))
+        args.exclude_game = []
+        self.assertEqual(select()["dispatch_claimed"],["azur"])
+
     def review(self, game, **kwargs):
         data = {"schema": 1, "game": game, "game_day": DAY, "reviewed_at": NOW.isoformat(), "status": "complete",
                 "attempts": 1, "actions": ["claimed mail"], "progress": "3/3", "progress_evidence": "proof.json",

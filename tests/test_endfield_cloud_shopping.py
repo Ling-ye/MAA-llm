@@ -9,6 +9,35 @@ from endfield_cloud_audit import validate_currency
 
 
 class CloudShopping(unittest.TestCase):
+    def test_reviewed_attachment_is_scoped_and_bound_to_originals(self):
+        from tempfile import TemporaryDirectory
+        from runner import game_day
+        from endfield_cloud import reviewed_mail_pair
+        from supervised_evidence import save, sha
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            day, action = game_day(), "每日签到邮件免费附件三张票"
+            (root/"state").mkdir()
+            (root/"evidence").mkdir()
+            p = root/"state"/f"endfield-reviewed-{day}-{action}.json"
+            q = p.with_suffix(".result")
+            images = [root/"evidence"/f"ef-nav-{n:032x}.png" for n in range(4)]
+            for n, image in enumerate(images):
+                image.write_bytes(bytes([n]))
+            save(p, dict(action=action, xy=[1134,660], status="reserved_no_replay",
+                         reference=str(images[0]), live=str(images[1])))
+            save(q, dict(status="input_sent_effect_unverified", image=str(images[2])))
+            self.assertFalse(reviewed_mail_pair(root,day,p,"elastic-buy"))
+            save(root/"evidence"/(p.stem+".review.json"),
+                 dict(action=action, step="mail", game_day=day, returned=str(images[3]),
+                      reward_and_checked_attachment_reviewed=True,
+                      hashes=[sha(f.read_bytes()) for f in (p,q,*images)]))
+            self.assertTrue(reviewed_mail_pair(root,day,q,"elastic-buy"))
+            self.assertFalse(reviewed_mail_pair(root,day,q,"mail"))
+            self.assertFalse(reviewed_mail_pair(root,day,q,"credit-auto"))
+            images[-1].write_bytes(b"changed")
+            self.assertFalse(reviewed_mail_pair(root,day,p,"elastic-buy"))
+
     def test_exact_titles_and_discount_bound_to_one_tile(self):
         seed = {"CreditShoppingBuyPriority1": {}, "CreditShoppingBuyConfirm": {}}
         review = {"card_roi":[82,106,149,191],"item_name_roi":[127,279,63,18],"discount_roi":[174,107,55,28]}

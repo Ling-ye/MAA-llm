@@ -67,6 +67,57 @@ class CropBagTests(unittest.TestCase):
 
 
 class HomeProductionTests(unittest.TestCase):
+    def test_only_explicit_partial_particle_collection_is_allowed(self):
+        from azur.daily_tasks import particle_capacity_prompt
+        labels = ["上限已满", "部分元素微粒存储上限已满，是否仍要领取？",
+                  "只能领取未达到存储上限的元素微粒", "取消", "确认"]
+        rows = [{"text":x,"score":.98,"center":(1259,662)} for x in labels]
+        with patch("azur.daily_tasks.words",return_value=rows):
+            self.assertEqual(particle_capacity_prompt(None),(1259,662))
+            rows[-1]["center"]=(960,662)
+            self.assertIsNone(particle_capacity_prompt(None))
+            rows[-1]["center"]=(1259,662)
+            rows[2]["text"]="使用家园硬币扩容"
+            self.assertIsNone(particle_capacity_prompt(None))
+            rows.pop(2)
+            self.assertIsNone(particle_capacity_prompt(None))
+
+    def test_mill_red_zero_requires_closed_shape_slash_and_consistent_reads(self):
+        try:
+            import cv2
+            from PIL import Image, ImageDraw
+        except ImportError:
+            self.skipTest("requires Pillow and OpenCV")
+        def make_frame(color="red", slash=True, hollow=True):
+            frame=Image.new("RGB",(1280,720),"white")
+            draw=ImageDraw.Draw(frame)
+            draw.rectangle((854,263,861,273),outline=color,width=2,fill=None if hollow else color)
+            if slash:
+                for y in range(11):
+                    draw.point((867-round(4*y/10),263+y),fill="black")
+            draw.rectangle((870,263,876,273),fill="black")
+            return frame
+        def read(frame):
+            return hp.split_material(frame,mill_shortage=True)
+        good=[("073",(1299,402))]
+        with patch.object(hp,"rows",return_value=good):
+            self.assertEqual(read(make_frame()),((0,3),))
+            for bad in (make_frame("black"),make_frame(slash=False),make_frame(hollow=False)):
+                self.assertEqual(read(bad),())
+        with patch.object(hp,"rows",side_effect=[good,good,[("173",(1299,402))]]):
+            self.assertEqual(read(make_frame()),())
+
+    def test_mill_shortage_does_not_verify_debit_or_apply_to_other_recipes(self):
+        with patch.object(hp,"confirmed_building",return_value=True), \
+             patch.object(hp,"label",return_value=(100,100)),patch.object(hp,"rows",return_value=[]), \
+             patch.object(hp,"value_pairs",return_value=()),patch.object(hp,"qty_value",return_value=(1,(5,5))), \
+             patch.object(hp,"split_material",return_value=((0,3),)) as split:
+            self.assertEqual(hp.native_quote(None,self.mill,"派派粉").limit,0)
+            self.assertIsNone(hp.native_quote(None,self.mill,"派派粉",expected_material=((73,3),)))
+            self.assertIsNone(hp.native_quote(None,self.mill,"派派粉",require_start=False))
+            self.assertIsNone(hp.native_quote(None,self.mill,"红茄酱"))
+            split.assert_called_once_with(None,mill_shortage=True)
+
     def test_ingredient_recheck_does_not_guess_separators(self):
         wide=(1200,300,1680,512)
         with patch.object(hp,"rows",side_effect=lambda f,r:[("664/500" if r==wide else "6647500",(1298,402))]):

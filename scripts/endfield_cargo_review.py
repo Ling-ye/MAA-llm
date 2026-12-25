@@ -59,11 +59,16 @@ def read_detail(frame, cell, recognize):
         name = "赤铜耐压罐"
     else:
         raise ValueError("Uncalibrated tooltip. Review the original material detail")
-    if cell == [3,3]:
+    if cell in ([2,3], [3,3]):
         # The two canisters share a title and volume. Require the gas label too.
+        dx = 74 * (cell[0] - 3)
+        gas_boxes = [(x1+dx,y1,x2+dx,y2) for x1,y1,x2,y2 in
+                     ((269,10,403,41),(202,449,251,467),(338,436,428,462),
+                      (206,415,233,434),(326,79,379,103))]
+        if cell == [2,3]:
+            gas_boxes[-1] = (252,81,304,101)
         try:
-            can = read_regions(frame, [(269,10,403,41),(202,449,251,467),(338,436,428,462),
-                                       (206,415,233,434),(326,79,379,103)],recognize)
+            can = read_regions(frame, gas_boxes, recognize)
         except ValueError:
             can = None
         if can and can[0] == "赤铜耐压罐" and can[3:] == ["50","惰气"] and can[2].startswith("仓储"):
@@ -137,7 +142,16 @@ def inspect_saved(root, review, recognize=None):
     with Image.open(folder/"detail.png") as frame:
         if frame.size != (1280,720):
             raise ValueError("Unexpected material screenshot size")
-        labels = read_detail(frame, record["cell"], recognize)
+        if record.get("layout") == "scrolled_blue_iron":
+            from endfield_cargo_scroll import read_scrolled_blue
+            if record["node"] not in NODES:
+                raise ValueError("Scrolled material search is Valley-only")
+            with Image.open(folder/"before.png") as before:
+                labels = read_scrolled_blue(before,frame,record["cell"],recognize)
+        elif record.get("layout") is None:
+            labels = read_detail(frame, record["cell"], recognize)
+        else:
+            raise ValueError("Unknown cargo inspection layout")
     result = reconcile(labels, record["capacity"])
     return {**result, "node":record["node"], "frame_hashes":hashes,
             "hashes_bound_at_capture":"frame_hashes" in record, "inspection_sha256":sha(path.read_bytes())}

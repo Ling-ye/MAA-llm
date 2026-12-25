@@ -310,6 +310,26 @@ def verify_purchase(quoted, remaining, counts, units, cost, stock_verified=False
         raise RuntimeError("No seed quantity or matching stock change on the purchase receipt")
 
 
+def held_seed_names(journal):
+    """An older pending purchase protects its item even after the daily stock resets."""
+    from .state import unresolved_keys
+    held = set()
+    for path in journal.path.parent.glob("daily-????-??-??.json"):
+        if path.name >= journal.path.name:
+            continue
+        rows = json.loads(path.read_text("utf-8-sig"))
+        for key in unresolved_keys(rows):
+            if key == "home-shop":
+                raise RuntimeError("Unresolved seed shop submission without a single product")
+            if not key.startswith("seed/"):
+                continue
+            name = seed_name(rows[key].get("intent", {}).get("item", ""))
+            if not name or name != key.split("/")[1]:
+                raise RuntimeError("Cannot identify a previous unresolved seed order")
+            held.add(name)
+    return held
+
+
 def buy_offer(client,journal,frame,offer,quantity):
     from runner import game_day
     from pathlib import Path
@@ -354,6 +374,8 @@ def buy_offer(client,journal,frame,offer,quantity):
     def purchase():
         if journal.path.stem != "daily-"+game_day():
             raise RuntimeError("Game day changed before seed checkout")
+        if seed_name(q["name"]) in held_seed_names(journal):
+            raise RuntimeError("Older unresolved purchase for this seed")
         client.click(q["button"])
         reward=client.wait(close_receipt_point,description="seed purchase reward")
         frame_file(reward,Path(journal.rows[key]["evidence"])/"reward.png")
@@ -389,6 +411,7 @@ def buy_seeds(client, journal):
             and not previous.get("unread_cards") and not previous.get("unaffordable")
             and all(card["state"] in ("sold","locked","other") for card in previous["catalog"])):
         return {**previous, "already_recorded": True}
+    held = held_seed_names(journal)
     enter_shop(client)
     frame=ensure_shop_mode(client)
     if quote(frame)["button"]:
@@ -429,6 +452,9 @@ def buy_seeds(client, journal):
                 continue
             if offer["state"] != "available":
                 issues.append({"title":title,"xy":offer["xy"],"reason":"unread stock, price or status"})
+                continue
+            if offer["name"] in held:
+                issues.append({"title":title, "reason":"older unresolved purchase", "stock":offer["stock"]})
                 continue
             price=offer["price"]
             quantity=min(offer["stock"],wallet["minimum"]//price) if price else offer["stock"]

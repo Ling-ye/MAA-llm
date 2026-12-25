@@ -230,6 +230,18 @@ def stable_ranch_target(client, frame):
     return frame, None, False
 
 
+def particle_capacity_prompt(frame):
+    """Only the partial particle collection warning, never a generic confirmation."""
+    rows = words(frame,(473,403,1455,709))
+    expected = {"上限已满", "部分元素微粒存储上限已满，是否仍要领取？",
+                "只能领取未达到存储上限的元素微粒", "取消", "确认"}
+    if (len(rows) != len(expected) or any(x.get("score",0)<.85 for x in rows)
+            or {x["text"].strip() for x in rows} != expected):
+        return None
+    x,y = next(row["center"] for row in rows if row["text"].strip()=="确认")
+    return (round(x),round(y)) if abs(x-1260)<10 and abs(y-662)<10 else None
+
+
 def harvest(client, journal):
     from pathlib import Path
     from .home_production import building_management, open_buildings
@@ -285,9 +297,21 @@ def harvest(client, journal):
 
             def collect():
                 client.click(two)
-                reward=client.wait(lambda im:harvest_receipt(im,kind),timeout=15,
+                reward=client.wait(lambda im:harvest_receipt(im,kind) or
+                                   (kind=="building" and particle_capacity_prompt(im)),timeout=15,
                                    description="exact "+kind+" harvest receipt")
                 directory=Path(journal.rows[receipt_key]["evidence"])
+                limited = kind=="building" and not harvest_receipt(reward,kind)
+                if limited:
+                    first=particle_capacity_prompt(reward)
+                    live=client.frame()
+                    target=particle_capacity_prompt(live)
+                    if not first or not target or max(abs(a-b) for a,b in zip(first,target))>5:
+                        raise RuntimeError("Particle limit prompt changed, keep the original receipt")
+                    frame_file(live,directory/"capacity-notice.png")
+                    client.click(target)
+                    reward=client.wait(lambda im:harvest_receipt(im,"building"),timeout=15,
+                                       description="building receipt after capacity warning")
                 frame_file(reward,directory/"harvest.png")
                 crop_included = kind=="building" and harvest_receipt(reward,"crop")
                 client.click((1856,265))
@@ -305,6 +329,7 @@ def harvest(client, journal):
                 # independently waits for a fresh exact same-scope receipt.
                 result={"status":"verified","kind":kind,"cycle":cycle,"crop_included":crop_included}
                 if kind=="building":
+                    result["particle_capacity_limited"] = limited
                     result["empty_after_receipt"] = building_yield_state(after)[0]=="empty"
                 return result,after
 
@@ -315,6 +340,9 @@ def harvest(client, journal):
                 journal.save("home-crop-harvest",status="verified",source="combined_building_crop_receipt",
                              evidence=settled["evidence"],source_key=receipt_key)
             seen.append(settled)
+            if settled.get("particle_capacity_limited"):
+                scopes[kind]={"status":"capacity_limited","claims":len(seen),"reason":"元素微粒存储已满"}
+                break
             if settled.get("empty_after_receipt"):
                 scopes[kind]={"status":"collected","claims":len(seen)}
                 break

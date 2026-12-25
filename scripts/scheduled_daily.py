@@ -600,7 +600,19 @@ def step(args, root, policy, *, observe=inventories, ready=route_ready, targets=
                 if not rendered.startswith(HEADER) and "evidence" in entry:
                     rendered = report(policy["games"][ORDER.index(pending)]["label"], entry["evidence"])
                 return {"status": "report_pending", "game": pending, "report": rendered}, 0
-            remaining = [game for game in ORDER if game not in results]
+            excluded = set(getattr(args, "exclude_game", None) or ())
+            if not excluded.issubset(ORDER) or excluded == set(ORDER):
+                raise ValueError("Select at least one known game")
+            # A narrower request cannot relinquish an earlier grant or claim its delivery.
+            if selected in excluded:
+                return {"status": "dispatch_in_progress", "game": selected}, 0
+            if excluded.intersection(active or (clouds_left if pair else [])):
+                return {"status": "parallel_in_progress", "remaining": active or clouds_left}, 0
+            remaining = [game for game in ORDER if game not in results and game not in excluded]
+            if not remaining and excluded.difference(results):
+                return {"status": "scope_complete", "unselected": sorted(excluded.difference(results)),
+                        "incomplete_games": {g:r["evidence"]["status"] for g,r in results.items()
+                                             if g not in excluded and r.get("evidence",{}).get("status") in ("partial","blocked")}}, 0
             if not remaining:
                 # Delivery is terminal for scheduling even when gameplay is partial.
                 gaps = {game: item["evidence"]["status"] for game, item in results.items()
@@ -745,12 +757,16 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("action", choices=("preflight", "audit", "status", "next", "wait", "record", "reported", "close-idle"))
     parser.add_argument("--game", choices=ORDER)
+    parser.add_argument("--exclude-game", action="append", choices=ORDER,
+                        help="Omit a game from this selection only, without recording a result")
     parser.add_argument("--receipt", type=Path)
     parser.add_argument("--execute", action="store_true")
     parser.add_argument("--reviewed-idle", action="store_true")
     parser.add_argument("--window-only", action="store_true", help="Close the reviewed idle Azur window without performing the daily return")
     args = parser.parse_args(argv)
     try:
+        if args.exclude_game and args.action not in ("preflight","next","wait"):
+            raise ValueError("--exclude-game is only for preflight, next and wait")
         if args.action not in ("record", "reported", "close-idle") and (args.game or args.receipt or args.execute):
             raise ValueError("Unexpected options for a read-only action")
         if args.action != "close-idle" and args.reviewed_idle:

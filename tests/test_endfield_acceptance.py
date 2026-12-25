@@ -88,6 +88,31 @@ class AcceptanceTests(unittest.TestCase):
             with patch.object(vision,"words",return_value=lines), self.assertRaises(ValueError):
                 vision.friend(None)
 
+    def test_cistern_peach_requires_both_tracked_cards_and_no_photo(self):
+        scope=[]
+        rules=nav.tracked_patch(nav.CISTERN_PEACH)
+        for route in nav.CISTERN_PEACH:
+            steps=[route+"Job",route+"Execute","Accept"+route,"GoTo"+route+"Mission",
+                   route+"TrackOrGoTo","Track"+route,route+"InQuickTeleportMap",route+"QuickTeleportSelect"]
+            for event,names in (("Starting",steps),("Succeeded",steps[1:]+steps[:1])):
+                scope.extend(("t",12,"Node.Action."+event,{"name":n}) for n in names+[route+"Failed"])
+            scope.append(("t",12,"Node.PipelineNode.Failed",dict(name=steps[-1],reason="recognition_timeout",parent_task_id=2)))
+            self.assertFalse(rules["Accept"+route]["enabled"])
+            self.assertEqual(rules[route+"Execute"]["next"],["GoTo"+route+"Mission"])
+            self.assertEqual(nav.monitoring_patch()["DotMonitor"+route]["max_hit"],1)
+        scope.append(("t",12,"Node.PipelineNode.Failed",dict(name="EnvironmentMonitoringLoop",reason="action_failed",parent_task_id=0)))
+        self.assertEqual(nav.check_tracked(scope,12,2),nav.CISTERN_PEACH)
+        for bad in ("TakePhoto","CollectReward","WaterlampJob","Accept"+route):
+            with self.assertRaises(ValueError):
+                nav.check_tracked(scope+[("t",12,"Node.Action.Starting",{"name":bad})],12,2)
+
+    def test_capacity_never_selects_clue_gifting(self):
+        rules=nav.reception_capacity_patch()
+        self.assertEqual(rules["DotCabinCapacityFull"]["next"],["ReceptionRoomCollectCluesExit"])
+        self.assertFalse(rules["ReceptionRoomSendCluesDirect"]["enabled"])
+        self.assertFalse(rules["ReceptionRoomSendCluesEntry"]["enabled"])
+        self.assertEqual(rules["ReceptionRoomCollectClues"]["max_hit"],1)
+
     def test_navigation_fallback_and_only_one_accepted_card(self):
         patchset = nav.tracked_patch([nav.PILLAR])
         self.assertEqual(patchset["MarkerStoneMonitoringTerminalLoop"]["next"],["EnvironmentMonitoringTerminalFinish"])
@@ -144,6 +169,15 @@ class AcceptanceTests(unittest.TestCase):
         with patch("endfield_cloud_audit.checked_step",return_value="recorded_limited"):
             self.assertEqual(cloud.prior_attempts(self.root,self.day,"elastic-buy"),[other])
             self.assertIn(retry,cloud.prior_attempts(self.root,self.day,nav.CABINS))
+
+    def test_direct_capacity_review_only_releases_independent_steps(self):
+        original = cloud.attempt_file(self.root,self.day,nav.CABINS)
+        original.write_text('{"status":"failed"}')
+        original.with_suffix(".facilities").write_text("{}")
+        with patch("endfield_cloud_audit.checked_step",return_value="recorded_limited") as check:
+            self.assertEqual(cloud.prior_attempts(self.root,self.day,"elastic-buy"),[])
+            check.assert_called_once_with(self.root,self.day,nav.CABINS,receipt=original)
+            self.assertIn(original,cloud.prior_attempts(self.root,self.day,nav.CABINS))
 
     def test_reject_changed_previously_verified_inspection(self):
         run = self.root/"runs/endfield-cloud-view-test"

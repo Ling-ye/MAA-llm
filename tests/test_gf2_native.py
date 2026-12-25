@@ -10,6 +10,43 @@ import gf2_native as gf
 
 
 class GF2NativeRecognition(unittest.TestCase):
+    def test_mail_rollover_rejects_unknown_label_even_when_toast_is_visible(self):
+        import io
+        from PIL import Image
+        from supervised_evidence import Blocked
+        def png(mark):
+            frame=Image.new("RGB",(1280,720))
+            frame.putpixel(mark,(255,255,255))
+            out=io.BytesIO()
+            frame.save(out,format="PNG")
+            return out.getvalue()
+        with self.assertRaises(Blocked):
+            gf.minute_rollover(png((1139,223)),png((630,315)),png((1140,223)))
+
+    def test_rest_order_allows_minor_settling_only_with_matching_live_frames(self):
+        import io
+        from PIL import Image, ImageDraw
+        from mumu_guest import check_settled_order
+        from supervised_evidence import Blocked
+        def png(mark=None, level=1):
+            frame=Image.new("RGB",(1920,1080))
+            pen=ImageDraw.Draw(frame)
+            pen.rectangle((1610,445,1810,491),fill=(202,40,40))
+            pen.rectangle((1685,458,1720,474),fill="white")
+            if mark:
+                frame.putpixel(mark,(level,level,level))
+            out=io.BytesIO()
+            frame.save(out,format="PNG")
+            return out.getvalue()
+        before=png()
+        fresh=png((891,456),15)
+        check_settled_order(before,fresh,fresh,(1710,468))
+        for moved in (png((891,456),36),png((801,70)),png((1710,468),30)):
+            with self.assertRaises(Blocked):
+                check_settled_order(before,moved,moved,(1710,468))
+        with self.assertRaises(Blocked):
+            check_settled_order(before,fresh,before,(1710,468))
+
     def classify(self,phase,values):
         return gf.classify(phase,lambda roi,p:[*values.get(p,[])])
 

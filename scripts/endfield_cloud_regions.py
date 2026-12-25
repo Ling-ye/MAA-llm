@@ -429,7 +429,7 @@ def cargo_unchanged(before, released):
     return True
 
 
-def inspect_cargo(root, src, node, reference, cell):
+def inspect_cargo(root, src, node, reference, cell, *, search_blue_iron=False):
     """Hold a reviewed icon to capture its tooltip. Never select Fill or Next."""
     from uuid import uuid4
     from endfield_cloud import capture, controller, prior_attempts, window, window_pid
@@ -437,11 +437,15 @@ def inspect_cargo(root, src, node, reference, cell):
     from endfield_valley_transfer import NODES, WULING, day, now, legacy_guard, path
     from supervised_evidence import contained
     from runner import atomic_json
-    if node not in (NODES | WULING) or not reference or not cell:
+    if node not in (NODES | WULING) or not reference or (not cell and not search_blue_iron):
         raise ValueError("Review a named depot, empty cargo list and material cell first")
-    column, row = cell
-    if not (1 <= column <= 5 and 1 <= row <= 4):
-        raise ValueError("Only full cells on the initial cargo screen are eligible")
+    if search_blue_iron:
+        if node not in NODES or cell is not None:
+            raise ValueError("Blue-iron search is Valley-only and detects the current card")
+    else:
+        column, row = cell
+        if not (1 <= column <= 5 and 1 <= row <= 4):
+            raise ValueError("Only full cells on the initial cargo screen are eligible")
     moment = now()
     legacy_guard(root, node, moment)
     if path(root, node, moment).exists() or prior_attempts(root,day(moment),"transfer-"+node):
@@ -450,7 +454,7 @@ def inspect_cargo(root, src, node, reference, cell):
     pid = window_pid(hwnd)
     ctl = controller(src,expected_window=(hwnd, pid))
     folder = root/"runs"/("cargo-inspection-"+uuid4().hex)
-    before = capture(ctl,folder/"before.png")
+    before = capture(ctl,folder/("initial.png" if search_blue_iron else "before.png"))
     match_review(before,contained(root,reference))
     from endfield_cloud_shopping import native_read
     # The gray inventory text is too small for full-screen text detection.
@@ -473,12 +477,44 @@ def inspect_cargo(root, src, node, reference, cell):
     _, capacity = native_read(root, src, inspect, saved_screen=folder/"labels.png", recognition_only=True)
     current = capture(ctl,folder/"current.png")
     match_review(current,before)
-    x,y = 79 + (column-1)*74, 178 + (row-1)*112
+
     def check():
         if ((root/"STOP").exists() or day() != day(moment)
                 or window(src) != hwnd or window_pid(hwnd) != pid):
             raise RuntimeError("Cloud window changed or inspection stopped")
     check()
+    geometry = None
+    if search_blue_iron:
+        from endfield_cargo_scroll import find_blue_card
+        geometry, before = find_blue_card(ctl, before, folder, check,
+            lambda role: capture(ctl, folder/(role+".png")))
+        column, top = geometry
+        # Native Maa OCR re-verifies the selected volume on the immutable
+        # full card; the search OCR alone cannot grant even a tooltip hold.
+        from endfield_cargo_scroll import card_boxes, same_card
+        with Image.open(before) as source:
+            crop=ImageOps.invert(ImageOps.autocontrast(source.convert("L").crop(card_boxes(column,top)[1])))
+        volume_panel=Image.new("RGB",(1280,720),"white")
+        enlarged=crop.resize((crop.width*4,crop.height*4))
+        volume_panel.paste(enlarged,(32,32))
+        volume_path=folder/"candidate-volume.png"
+        volume_panel.save(volume_path)
+        _, volume=native_read(root,src,lambda frame,ocr:ocr([32,32,*enlarged.size],r"^20$"),
+                             saved_screen=volume_path,recognition_only=True)
+        if (volume or "").strip()!="20":
+            raise ValueError("Native Maa OCR did not verify candidate volume 20")
+        check()
+        hover_frame=capture(ctl,folder/"pre-hover.png")
+        match_review(hover_frame,before)
+        with Image.open(before) as a, Image.open(hover_frame) as b:
+            if not same_card(a,b,column,top):
+                raise ValueError("Selected card changed during native OCR")
+        if not cargo_unchanged(before,hover_frame):
+            raise ValueError("Box changed during candidate native OCR")
+        x,y=79+(column-1)*74, top+30
+        cell=[column,top]
+    else:
+        x,y = 79 + (column-1)*74, 178 + (row-1)*112
     held, after = capture_cargo_detail(ctl, x, y, check, lambda role: capture(ctl,folder/(role+".png")))
     from endfield_extra_audit import sha
     unchanged = cargo_unchanged(before, after)
@@ -487,6 +523,8 @@ def inspect_cargo(root, src, node, reference, cell):
               "empty_indicators_unchanged":unchanged,
               "frame_hashes":{p.name:sha(p) for p in (before, held, after)},
               "before":str(before), "detail":str(held), "screen":str(after)}
+    if search_blue_iron:
+        report["layout"]="scrolled_blue_iron"
     atomic_json(folder/"inspection.json",report)
     if not unchanged:
         raise RuntimeError(f"Cargo state changed during inspection, inspect without resending: {folder}")

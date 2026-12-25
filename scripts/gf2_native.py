@@ -388,6 +388,27 @@ def mail_reward_return(root, path, original, read_frame):
     return row["status"]
 
 
+def minute_rollover(before, toast, returned):
+    """The CN expiry label alone advanced from 58 to 57 minutes during the click."""
+    from PIL import Image, ImageChops
+    import io
+    from supervised_evidence import need
+    labels = ("37d4e0d4df4ce30056cdd563514948b43be750d20cbc5e9e6f0f215c2765e857",
+              "9d1539bb4661899f0a1e9d032b41eb6b97b57b58c6882f61dfb059c979a03aba")
+    frames = []
+    for data, label in zip((before,toast,returned), (labels[0],labels[1],labels[1])):
+        with Image.open(io.BytesIO(data)) as frame:
+            need(frame.size == (1280,720) and frame.mode == "RGB", "Unsupported mailbox frame")
+            need(hashlib.sha256(frame.crop((1088,210,1192,240)).tobytes()).hexdigest()==label,
+                 "Unexpected mail expiry label")
+            frames.append(frame.copy())
+    need(ImageChops.difference(frames[0],frames[2]).getbbox()==(1138,217,1150,234),
+         "Mailbox changed outside expiry digit")
+    box=ImageChops.difference(frames[1],frames[2]).getbbox()
+    need(box and 330<=box[0]<box[2]<=950 and 260<=box[1]<box[3]<=430,
+         "Unexpected change outside mail response")
+
+
 def mail_resolution(root, path, original, *, read_toast=None):
     """Acknowledge an exact native no-claim response; no mailbox input or reward assumed."""
     from supervised_evidence import need, save, seal, verify_record_evidence
@@ -416,12 +437,17 @@ def mail_resolution(root, path, original, *, read_toast=None):
          "Original mailbox frame must be preserved")
     verify_record_evidence(root,original)
     before_data=before.read_bytes()
-    need(second.read_bytes()==third.read_bytes()==before_data and first.read_bytes()!=before_data,
-         "Mailbox did not return to the exact unchanged pre-click frame")
-    toast={"path":first.relative_to(root).as_posix(),"sha256":hashlib.sha256(first.read_bytes()).hexdigest()}
+    returned, response = second.read_bytes(), first.read_bytes()
+    need(returned==third.read_bytes() and response not in (before_data,returned),
+         "Mailbox did not return to a stable frame")
+    toast={"path":first.relative_to(root).as_posix(),"sha256":hashlib.sha256(response).hexdigest()}
     row={"status":"mail_unavailable_response_not_claimed","phase":"mail","game_day":path.parent.name,
          "original":{"path":path.relative_to(root).as_posix(),"sha256":hashlib.sha256(path.read_bytes()).hexdigest()},
          "toast":toast,"no_repeat":True,"reward_verified":False}
+    if returned != before_data:
+        row["expiry_58_to_57"] = hashlib.sha256(returned).hexdigest()
+        if not sidecar.is_file():
+            minute_rollover(before_data, response, returned)
     if sidecar.is_file():
         need(json.loads(sidecar.read_text("utf8"))==seal(row), "Mailbox recovery evidence changed")
     else:

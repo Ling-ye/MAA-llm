@@ -180,6 +180,7 @@ def request(step, index, review=None):
             # A stalled stream must not receive the upstream default of 100 Escape presses.
             override["__ScenePrivateAnyExit"] = {"max_hit": 6}
             override.update(navigation.teleport_patch())
+            override.update(navigation.reception_capacity_patch())
     elif cloud_extra(step):
         _, entry, override = cloud_extra_request(step, review or {})
         if step.startswith("recycle-"):
@@ -492,16 +493,59 @@ def separate_reception_timeout(root, day, candidate, step):
         return False
 
 
+def reviewed_mail_pair(root, day, path, step):
+    """Bind a supervised free attachment and its return screen, never authorize mail replay."""
+    if step not in {"elastic-buy", "dijiang-cabins", "close"}:
+        return False
+    import re
+    from supervised_evidence import contained, seal, sha
+    from runner import game_day
+    import datetime as dt
+    if path.suffix not in (".json", ".result"):
+        return False
+    if path.parent != root / "state" or not path.name.startswith(f"endfield-reviewed-{day}-"):
+        return False
+    name=path.stem.removeprefix(f"endfield-reviewed-{day}-")
+    if name not in ("每日签到邮件免费附件三张票","版本调研通知中已有的1000份免费附件"):
+        return False
+    try:
+        original, result = path.with_suffix(".json"), path.with_suffix(".result")
+        review = contained(root, "evidence/"+path.stem+".review.json")
+        def read(p):
+            doc=json.loads(p.read_bytes())
+            if not isinstance(doc,dict) or doc!=seal(doc) or p.is_symlink():
+                raise ValueError("Changed mail record")
+            return doc
+        a,b,v=map(read,(original,result,review))
+        if (a.get("action")!=name or a.get("status")!="reserved_no_replay"
+                or b.get("status")!="input_sent_effect_unverified"
+                or not (1100<=a["xy"][0]<=1160 and 648<=a["xy"][1]<=680)
+                or v.get("game_day")!=day or v.get("step")!="mail" or v.get("action")!=name
+                or v.get("reward_and_checked_attachment_reviewed") is not True):
+            return False
+        images=[contained(root,p) for p in (a["reference"],a["live"],b["image"],v["returned"])]
+        stamps=[p.stat().st_mtime_ns for p in images]
+        return (len(set(images))==4 and stamps==sorted(stamps) and
+                len({sha(p.read_bytes()) for p in images[1:]})==3 and
+                all(p.parent==root/"evidence" and re.fullmatch(r"ef-nav-[0-9a-f]{32}\.png",p.name)
+                    and game_day(dt.datetime.fromtimestamp(p.stat().st_mtime,dt.timezone.utc))==day for p in images)
+                and v["hashes"]==[sha(p.read_bytes()) for p in (original,result,*images)])
+    except (OSError, ValueError, TypeError, KeyError, IndexError, RuntimeError):
+        return False
+
+
 def prior_attempts(root, day, step):
     # Native PC tasks can overlap multiple cloud phases (in particular daily/maintenance).
     state = root / "state"
     own = active_attempt_file(root, day, step)
     resolved = {attempt_file(root, day, x) for x in navigation.STEPS
                 if navigation_reconciled(root, day, x) and (x != step or x in navigation.RETRYABLE)}
-    cabin = navigation.retry_file(attempt_file(root,day,navigation.CABINS))
+    original_cabin = attempt_file(root,day,navigation.CABINS)
+    followup = navigation.retry_file(original_cabin)
+    cabin = followup if followup.exists() else original_cabin
     if step != navigation.CABINS and cabin.with_suffix(".facilities").is_file():
         from endfield_cloud_audit import checked_step
-        if checked_step(root,day,navigation.CABINS) == "recorded_limited":
+        if checked_step(root,day,navigation.CABINS,receipt=cabin) == "recorded_limited":
             resolved.add(cabin)
     if step != outposts.STEP:
         parent_trade = attempt_file(root,day,outposts.STEP)
@@ -534,6 +578,8 @@ def prior_attempts(root, day, step):
     old = []
     for p in state.glob(f"endfield*{day}*"):
         if not p.is_file() or p.name.startswith("endfield-cloud-"):
+            continue
+        if p.name.startswith(f"endfield-reviewed-{day}-") and reviewed_mail_pair(root,day,p,step):
             continue
         if p.name.startswith(("endfield-valley-", "endfield-wuling-")):
             from endfield_valley_transfer import read_record
@@ -679,8 +725,8 @@ def attach_task_evidence(tasker, ctl, run, stack, step):
               "AutoSellSlideNoRoom", "SceneNoticeRewardsConfirm"}
 
     if step == "dijiang-cabins":
-        prefix = ("RecoveryEmotion", "ReceptionRoom", "MFGCabin", "GrowthChamber")
-        frames = {"ControlNexus", "RecoveryEmotionMain", "ReceptionRoomMain", "MFGCabinMain",
+        prefix = ("RecoveryEmotion", "ReceptionRoom", "MFGCabin", "GrowthChamber", "DotCabin")
+        frames = {"DotCabinCapacityFull", "ControlNexus", "RecoveryEmotionMain", "ReceptionRoomMain", "MFGCabinMain",
                   "GrowthChamberMain", "RecoveryEmotionSelectCurrentOperator", "DijiangRewardsEnd"}
     if step == outposts.STEP:
         prefix, frames = outposts.PREFIX, outposts.FRAMES
@@ -697,12 +743,12 @@ def attach_task_evidence(tasker, ctl, run, stack, step):
         frames = {"AutoStockBuyItemValleyIVTaskCultural","AutoStockStapleQuantityControl",
                   "AutoStockStapleQuantityControlConfirmBuy","DotGiftReceipt"}
     if step == navigation.MONITORING:
-        prefix = ("EnvironmentMonitoring", "DotMonitor", navigation.PILLAR, *navigation.MONITOR_ROUTES, *navigation.ROTATING_TELEPORTS, *navigation.DEPOT_WATERFALL, *navigation.JADE_PILLAR)
+        prefix = ("EnvironmentMonitoring", "DotMonitor", navigation.PILLAR, *navigation.MONITOR_ROUTES, *navigation.ROTATING_TELEPORTS, *navigation.DEPOT_WATERFALL, *navigation.JADE_PILLAR, *navigation.CISTERN_PEACH)
         frames = {navigation.PILLAR+"Failed", "EnvironmentMonitoringInOutskirtsMonitoringTerminal",
                   "EnvironmentMonitoringInMarkerStoneMonitoringTerminal", "EnvironmentMonitoringTerminalFinish",
                   *(k for k in navigation.monitoring_patch() if k.startswith("DotMonitor")),
-                  *(r+"Failed" for r in navigation.MONITOR_ROUTES + navigation.ROTATING_TELEPORTS + navigation.DEPOT_WATERFALL + navigation.JADE_PILLAR),
-                  *(r+"TakePhoto" for r in navigation.JADE_PILLAR)}
+                  *(r+"Failed" for r in navigation.MONITOR_ROUTES + navigation.ROTATING_TELEPORTS + navigation.DEPOT_WATERFALL + navigation.JADE_PILLAR + navigation.CISTERN_PEACH),
+                  *(r+"TakePhoto" for r in navigation.JADE_PILLAR + navigation.CISTERN_PEACH)}
     if tail:
         prefix = "ClaimDeliveryJobs"
         frames = {"ClaimDeliveryJobsClaimButton", "SceneNoticeRewardsConfirm", "SceneNoticeRewardsConfirmClick"}
@@ -1437,6 +1483,7 @@ def main(argv=None):
     p.add_argument("--observation")
     p.add_argument("--page", choices=INSPECTION_ENTRIES)
     p.add_argument("--cell", nargs=2, type=int, metavar=("COLUMN","ROW"))
+    p.add_argument("--search-blue-iron", action="store_true", help="Valley empty box only: bounded read-only search for a full volume-20 card")
     p.add_argument("--currency-count", type=int, choices=(1, 2, 3, 4))
     p.add_argument("--enter-game", action="store_true")
     p.add_argument("--workflow-output", action="store_true", help=argparse.SUPPRESS)
@@ -1462,6 +1509,8 @@ def main(argv=None):
         if a.action not in exploration and (a.region is not None or a.point is not None or
                 a.limit is not None or a.locked or a.revisit or a.hazards_only):
             raise ValueError("Exploration options require an explore-* command")
+        if a.search_blue_iron and (a.action != "inspect-cargo" or a.cell is not None):
+            raise ValueError("--search-blue-iron applies only to inspect-cargo without --cell")
         if a.action == "acceptance":
             if a.execute:
                 raise ValueError("Acceptance is read-only")
@@ -1640,7 +1689,7 @@ def main(argv=None):
                               "game_action_performed":False}
                 elif a.action == "inspect-cargo":
                     from endfield_cloud_regions import inspect_cargo
-                    report = inspect_cargo(root, src, a.step.removeprefix("transfer-"), a.home_evidence, a.cell)
+                    report = inspect_cargo(root, src, a.step.removeprefix("transfer-"), a.home_evidence, a.cell, search_blue_iron=a.search_blue_iron)
                 elif a.action == "regional-depot-submit":
                     if not a.home_evidence or not a.step.startswith("transfer-"):
                         raise ValueError("Supply the exact reserved order frame and transfer-<node> step")

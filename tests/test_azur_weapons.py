@@ -252,7 +252,7 @@ class WeaponDungeonTest(TestCase):
                 with self.assertRaisesRegex(RuntimeError,"Unresolved"):
                     wd.run_weapon(client,Journal(key,Path(tmp)))
             self.assertEqual(row["mutation"],expected)
-            saved = json.loads((Path(row["evidence"])/"receipt.json").read_text())
+            saved = json.loads((Path(row["evidence"])/"receipt.json").read_text(encoding="utf-8"))
             self.assertEqual(saved, {"task":wd.STAGE, **row})
             rendered = table(weapon_rows(wd.checklist(row)))
             self.assertIn("已观察到奇波因子突变" if expected=="occurred" else "未确认",rendered)

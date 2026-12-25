@@ -12,6 +12,8 @@ import time
 import uuid
 import zlib
 
+from gf2_anniversary import PROFILE as ANNIVERSARY_BACK, RECT as ANNIVERSARY_RECT, POINT as ANNIVERSARY_POINT
+from gf2_home_navigation import PROFILE as HOME_SHOP, RECT as HOME_SHOP_RECT, POINT as HOME_SHOP_POINT
 from project_paths import config_path, require_execution, resolve_user_path, runtime_root
 from runner import game_lock
 from supervised_evidence import Blocked, contained, need, seal, sha, stamp, save
@@ -44,7 +46,7 @@ COMMISSION_SHAPES = frozenset({
 ACTIVITY_TEXT = "gf2-activity-text"
 ACTIVITY_RECT = (1075, 981, 1162, 1031)
 REST_BACK = "gf2-rest-back"
-FIXED_TEXT = {REST_BACK: ((30, 28, 110, 102), (70, 65)), ACTIVITY_TEXT: (ACTIVITY_RECT, (1119, 1001)), TITLE_TEXT: (TITLE_RECT, (961, 913)), COMMISSION_TEXT: (COMMISSION_RECT, (1254, 1002))}
+FIXED_TEXT = {HOME_SHOP: (HOME_SHOP_RECT, HOME_SHOP_POINT), ANNIVERSARY_BACK: (ANNIVERSARY_RECT, ANNIVERSARY_POINT), REST_BACK: ((30, 28, 110, 102), (70, 65)), ACTIVITY_TEXT: (ACTIVITY_RECT, (1119, 1001)), TITLE_TEXT: (TITLE_RECT, (961, 913)), COMMISSION_TEXT: (COMMISSION_RECT, (1254, 1002))}
 
 
 # The updated unobstructed home label varies by a few 195-level boundary
@@ -65,6 +67,22 @@ def occupied_tiles_digest(core, width, height, step=3):
     for i in core:
         tiles[(i // width // step) * cols + (i % width) // step] += 1
     return hashlib.sha256(bytes(n >= 2 for n in tiles)).hexdigest()
+
+
+def check_settled_order(reserved, reviewed, live, xy):
+    """Allow subpixel scroll settling only before two identical fresh row reads."""
+    import io
+    from PIL import Image, ImageChops, ImageStat
+    check_rest_order(reserved, reserved, xy)
+    check_rest_order(reviewed, live, xy)
+    with Image.open(io.BytesIO(reserved)) as a, Image.open(io.BytesIO(reviewed)) as b, Image.open(io.BytesIO(live)) as c:
+        a,b,c = (v.convert("RGB") for v in (a,b,c))
+        for box,maximum in (((793,54,1000,91),0), ((594,159,837,207),0),
+                            ((585,417,1840,531),32), ((1600,434,1822,498),8)):
+            need(b.crop(box).tobytes()==c.crop(box).tobytes(), "Fresh order row not stable")
+            delta=ImageChops.difference(a.crop(box),b.crop(box))
+            need(max(high for low,high in delta.getextrema())<=maximum
+                 and max(ImageStat.Stat(delta).mean)<0.6, "Reserved order changed")
 
 
 def check_rest_order(original, live, xy, *, duty=False):
@@ -345,6 +363,12 @@ def checked_png(data, anchor=None, profile="exact"):
         return list(dims),dark_glyph(x2-x1,y2-y1,anchor_lumas)
     if profile == TITLE_TEXT:
         return list(dims),title_text(x2-x1,y2-y1,anchor_lumas)
+    if profile == HOME_SHOP:
+        from gf2_home_navigation import home_shop_shape
+        return list(dims),home_shop_shape(data)
+    if profile == ANNIVERSARY_BACK:
+        from gf2_anniversary import overview_shape
+        return list(dims),overview_shape(data)
     if profile == REST_BACK:
         return list(dims),rest_back(x2-x1,y2-y1,anchor_lumas)
     if profile == ACTIVITY_TEXT:
@@ -683,7 +707,20 @@ def gesture(root, guest, action, receipt, xy, *, reviewed, navigation, item, aut
                      and stamp(expected["captured_at"]) >= stamp(duty_order["captured_at"])
                      and before["facts"]["confirm_xy"] == list(xy) and list(xy) in ([1710,716], [1710,416]),
                      "Review the same completed squad duty order")
-            if item in ("echo-plan-signin", "rest-room-order"):
+            if item == "rest-room-order":
+                from mumu_daily import game_day
+                ref = before["guest_proof"]["path"]
+                rest = proof(root,ref,"gf2",guest.cfg,stamp(before["at"]))
+                need(action=="tap" and list(xy)==before["facts"].get("confirm_xy")==[1710,468]
+                     and before["day"]==game_day(utcnow()) and not expected.get("navigation_anchor")
+                     and not rest.get("navigation_anchor") and rest["identity"]==expected["identity"]
+                     and sha(contained(root,ref).read_bytes())==before["guest_proof"]["sha256"]
+                     and rest["frame"]["sha256"]==before["screens"]["primary"]["sha256"]
+                     and stamp(expected["captured_at"])>=stamp(rest["captured_at"])
+                     and 0 <= (utcnow()-stamp(before["at"])).total_seconds() < 900
+                     and not contained(root,"state/guest-steps/"+rest["integrity_sha256"]+".json").exists(),
+                     "Require the same unsubmitted rest order within 15 minutes")
+            if item == "echo-plan-signin":
                 from mumu_daily import game_day
                 need(action == "tap" and list(xy) == before["facts"].get("confirm_xy")
                      and before["day"] == game_day(utcnow()) and not expected.get("navigation_anchor")
@@ -801,6 +838,7 @@ def gesture(root, guest, action, receipt, xy, *, reviewed, navigation, item, aut
             submit, source_meta = prepare(guest,item,before,expected,check)
         current = guest.capture()
         ident, image, current_at, size = current
+        anniversary_latch = None
         glyph_box = None
         need(ident == expected["identity"] and size == expected["frame"]["raw_size"],
              "guest state or frame changed; capture and review again")
@@ -827,6 +865,13 @@ def gesture(root, guest, action, receipt, xy, *, reviewed, navigation, item, aut
                 _, second_glyph = checked_png(image2,anchor["rect"],profile)
                 need(same_control(profile,reviewed_glyph,second_glyph) and same_control(profile,first_glyph,second_glyph),
                      "second fresh frame did not confirm the reviewed dark control")
+                if profile == ANNIVERSARY_BACK:
+                    # One navigation submission per actual guest process/boot;
+                    # a newly generated probe cannot mint a fresh submission.
+                    session = json.dumps({k: ident[k] for k in ("boot","pid","serial","vm_index")},sort_keys=True)
+                    key = hashlib.sha256(session.encode("utf-8")).hexdigest()
+                    anniversary_latch = contained(root,"state/guest-steps/gf2-anniversary-"+key+".json")
+                    need(not anniversary_latch.exists(), "Anniversary return already submitted in this guest session; inspect the original result")
                 glyph_box = tuple(
                     (min(a,b,c) if i<2 else max(a,b,c))
                     for i,(a,b,c) in enumerate(zip(reviewed_glyph["box"],first_glyph["box"],second_glyph["box"])))
@@ -887,7 +932,7 @@ def gesture(root, guest, action, receipt, xy, *, reviewed, navigation, item, aut
             original = contained(root, expected["frame"]["path"]).read_bytes()
             need(sha(original) == expected["frame"]["sha256"], "Reward proof changed")
             if item == "rest-room-order":
-                check_rest_order(original, image, xy)
+                check_settled_order(contained(root,rest["frame"]["path"]).read_bytes(), original, image, xy)
             else:
                 check_row(original, image, xy)
         elif item == "prewar-signin" and "confirm_xy" in before["facts"]:
@@ -939,6 +984,8 @@ def gesture(root, guest, action, receipt, xy, *, reviewed, navigation, item, aut
                          "navigation tap must target the verified visible control bounds")
         # A fresh reading of the same study must never mint another submission key.
         key_probe = original_study if item == "targeted-study" else expected
+        if item=="rest-room-order":
+            key_probe=rest
         if item == "tea":
             from mumu_daily import period
             need(period("tea", utcnow()) == row["period"], "Tea period changed before submission")
@@ -972,6 +1019,9 @@ def gesture(root, guest, action, receipt, xy, *, reviewed, navigation, item, aut
             need(game_day(utcnow()) == source_day, "game day changed before source claim")
             submission["source"] = source_meta
             save(source_latch, submission, exclusive=True)
+        if anniversary_latch is not None:
+            need(not used.exists(), "this reviewed anniversary probe already has a submission")
+            save(anniversary_latch,{**submission,"navigation":"anniversary-return","guest_identity":ident},exclusive=True)
         save(used, submission, exclusive=True)
         save(unresolved(root), submission)
         try:
@@ -985,6 +1035,40 @@ def gesture(root, guest, action, receipt, xy, *, reviewed, navigation, item, aut
             later = guest.capture()
             need(later[0] == ident, "target changed after guest input")
             outcome = record_frame(root,later)
+            if anniversary_latch is not None:
+                from gf2_anniversary import home_verified
+                # One press, then bounded read-only observations. Two home frames
+                # with the original guest identity are necessary for success.
+                home_probes = [outcome["probe"]] if home_verified(later[1]) else []
+                for _ in range(3):
+                    if len(home_probes) >= 2:
+                        break
+                    time.sleep(0.8)
+                    follow = guest.capture()
+                    need(follow[0] == ident and follow[2] > later[2],
+                         "GF2 identity or time changed after anniversary navigation")
+                    later = follow
+                    outcome = record_frame(root,later)
+                    home_probes = [*home_probes,outcome["probe"]] if home_verified(later[1]) else []
+                result_path = anniversary_latch.with_name(anniversary_latch.stem+"-result.json")
+                verified_home = len(home_probes) >= 2
+                result_status = "anniversary_home_verified" if verified_home else "unknown_after_submission"
+                # Keep both sequential probes and durable result separate from
+                # the shared last-input pointer that subsequent navigation updates.
+                result_record = {"status":result_status,"submission_sha256":sha(anniversary_latch.read_bytes()),
+                                 "after_probe":outcome["probe"],"home_probes":home_probes}
+                save(result_path,result_record,exclusive=True)
+                result_ref = rel(root,result_path)
+                if not verified_home:
+                    save(unresolved(root),{**submission,"status":"unknown_after_submission","after_probe":outcome["probe"],
+                                           "anniversary_result":result_ref})
+                    return {**outcome,"status":"unknown_after_submission","game_action_performed":True,
+                            "do_not_retry":True,"reason":"anniversary return sent; two home frames not verified",
+                            "anniversary_result":result_ref}
+                save(unresolved(root),{**submission,"status":"captured_unverified","after_probe":outcome["probe"],
+                                       "anniversary_home_verified":True,"anniversary_result":result_ref})
+                return {**outcome,"status":"anniversary_home_verified","game_action_performed":True,
+                        "do_not_retry":True,"anniversary_result":result_ref}
             save(unresolved(root),{**submission,"status":"captured_unverified","after_probe":outcome["probe"]})
         except (OSError, ValueError, KeyError, TypeError, AttributeError, RuntimeError, Blocked, zlib.error):
             # The durable pre-input latch stays non-replayable even if updating it fails.

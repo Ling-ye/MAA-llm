@@ -257,7 +257,12 @@ def worker(config, taskfile, directory):
     os.chdir(base)
     from asst.asst import Asst
     from asst.utils import InstanceOptionType
-    if not Asst.load(base, user_dir=directory):
+    load_options = {}
+    if (task["type"] == "Infrast" and c.get("operations_stage") == "infrast"
+            and c.get("infrast_entry_policy") == "verified-mumu-overview-v1"):
+        from ark_infrast import base_entry_resource
+        load_options["incremental_path"] = base_entry_resource(base, directory)
+    if not Asst.load(base, user_dir=directory, **load_options):
         raise RuntimeError("MAA resource load failed")
     events = []
     @Asst.CallBackType

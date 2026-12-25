@@ -26,6 +26,8 @@
 
 ## 明日方舟的实际入口
 
+完整基建从审核过的总览启动。固定版 MAA 在每个设施后都会检查是否要返回基建。仅本次基建进程加载独立的增量资源，先匹配原生入口，再于首页基建卡内精确识别「基建」或「BASE」，禁用进入界面设置的回退。资源不符、入口不明、原任务失败时停止并保留回执。不要重新提交整轮换班。
+
 - 收到已授权的执行请求后，公招优先从已核四槽页使用 `ark_operations_v2.py --stage recruit --execute --page-probe <probe JSON>`，遇到首页误入设置按[导航复核](MUMU-DAILY.md#主题首页误入界面配置时)处理。信用可用 `ark_operations_v2.py --stage mall --execute --native-home`。
 - 首次领奖先进入日常任务页，目视核对页签、无弹窗和正确账号，用新鲜完整探针执行 `ark_operations_v2.py --stage final-awards --execute --page-probe <probe JSON>`。主题首页的设置图标可能误导原生导航。已有未知提交保留原回执，独立查看日常、周常及邮箱的实际结果，不重跑整段。
 - **基建从总览进入。** 部分主题下 MAA 把主页入口匹配成界面设置，`Infrast-Entry` 随后失败、贸易站尚未运行。先在专用 MuMu ADB 中打开基建主地图，画面必须可见「进驻总览」入口与「建造模式 OFF」，不点进入进驻名单或建造模式。运行 `python scripts/mumu_guest.py probe --game arknights`，目视复核这张截图后，60 秒内执行 `python scripts/ark_operations_v2.py --stage infrast --execute --infrast-overview-probe <probe JSON>`（选返回的 `probe` 路径，不是 PNG）。脚本重新对同一设备、前台进程和总览控件取证，交给原生 MAA 做后续识别和执行；不使用首页模板启动本阶段。历史失败或未知账本保留，不重跑。

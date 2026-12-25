@@ -216,7 +216,9 @@ class OpsTests(unittest.TestCase):
  def test_timeout_only_exact_child(self):
   ids=[]
   with (self.root/'timeout.log').open('wb') as log:
-   with self.assertRaisesRegex(RuntimeError,'timeout'):a.execute_child([sys.executable,'-c','import time;time.sleep(10)'],log,.01,ids.append)
+   # Windows venv launchers can leave a second interpreter holding timeout.log.
+   interpreter = getattr(sys, "_base_executable", None) or sys.executable
+   with self.assertRaisesRegex(RuntimeError,'timeout'):a.execute_child([interpreter,'-c','import time;time.sleep(10)'],log,.01,ids.append)
   self.assertEqual(len(ids),1);self.assertIsInstance(ids[0],int)
  def test_stop_only_exact_child(self):
   (self.root/'STOP').write_text('test')

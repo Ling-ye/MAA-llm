@@ -324,12 +324,15 @@ def value_pairs(frame,expected=()):
 
 
 def workshop_material(frame):
+    return split_material(frame)
+
+
+def split_material(frame, *, mill_shortage=False):
     """Check the actual diagonal separator before independently reading both numbers."""
     if getattr(frame,"size",None)!=(1280,720):
         return ()
     import cv2
     import numpy as np
-    from azp.ocr_engine import get_ocr
     raw=frame.convert("RGB").crop((822,258,910,279))
     mask=(np.asarray(raw.convert("L")) < 173).astype("uint8")
     boxes=sorted((int(x),int(w)) for x,y,w,h,_ in cv2.connectedComponentsWithStats(mask)[2][1:]
@@ -344,6 +347,28 @@ def workshop_material(frame):
         return ()
     i=indices[0]
     x,w=boxes[i]
+    if mill_shortage:
+        # Only the red 0/3 of a single 派派粉 unit. Never infer positive stock.
+        if i != 1 or len(boxes) != 3:
+            return ()
+        rgb = np.asarray(raw, dtype="int16")
+        red = ((rgb[:,:,0] - rgb[:,:,1] > 45) & (rgb[:,:,0] - rgb[:,:,2] > 45)).astype("uint8")
+        components = cv2.connectedComponentsWithStats(red)[2][1:]
+        if len(components) != 1:
+            return ()
+        left, top, width, height, area = components[0]
+        if not (abs(left-boxes[0][0]) <= 1 and left+width <= x and 3 <= top <= 6
+                and 7 <= width <= 9 and 10 <= height <= 13 and 30 <= area <= 70):
+            return ()
+        holes = cv2.connectedComponentsWithStats(1-red)[2][2:]
+        if len(holes) != 1 or not (2 <= holes[0][2] <= 6 and 4 <= holes[0][3] <= 10):
+            return ()
+        for roi in (MATERIALS, (1230,159,1730,956), (1200,300,1680,512)):
+            tokens = [s for s,(cx,cy) in rows(frame,roi) if 1250 < cx < 1350 and 380 < cy < 425]
+            if tokens != ["073"]:
+                return ()
+        return ((0,3),)
+    from azp.ocr_engine import get_ocr
     bounds=((boxes[0][0]-4,x),(x+w,boxes[-1][0]+boxes[-1][1]+4))
     strips=[np.asarray(raw.crop((l,2,r,19)).resize(((r-l)*4,68))) for l,r in bounds]
     reads,_=get_ocr().text_rec(strips)
@@ -365,6 +390,9 @@ def native_quote(frame,plan,recipe,*,require_start=True,expected_material=()):
     materials=value_pairs(frame,expected_material)
     if not materials and plan.key==WORKSHOP and recipe==PRODUCT:
         materials=workshop_material(frame)
+    if (not materials and plan.key==MILL and recipe=="派派粉" and quantity==1
+            and require_start and not expected_material):
+        materials=split_material(frame,mill_shortage=True)
     start=label(frame,START,"开始生产")
     if not quantity or not materials or (require_start and not start):
         return None
@@ -998,7 +1026,7 @@ def home_checklist(rows):
     for kind,zh in (("building","生产建筑"),("ranch","奇波牧场"),("crop","耕作小屋")):
         status=aggregate.get(kind,{}).get("status") if kind!="crop" else crop
         result[kind]=zh+"："+{"collected":"已收取","verified":"已收取","nothing_available":"确认无可收取产出"}.get(
-            status,"未确认收齐")
+            status,"可收部分已领取，元素微粒满库" if status=="capacity_limited" else "未确认收齐")
     result["mill"]=checklist(rows.get(MILL,{}),"磨坊")
     result["workshop"]=checklist(rows.get(WORKSHOP,{}),"作坊商品")
     return result

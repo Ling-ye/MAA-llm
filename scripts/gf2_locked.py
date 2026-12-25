@@ -253,6 +253,16 @@ def enter_title(guest):
     return enter_fixed_navigation(guest, TITLE_TEXT)
 
 
+def exit_anniversary(guest):
+    from mumu_guest import ANNIVERSARY_BACK
+    return enter_fixed_navigation(guest, ANNIVERSARY_BACK)
+
+
+def enter_shop(guest):
+    from mumu_guest import HOME_SHOP
+    return enter_fixed_navigation(guest, HOME_SHOP)
+
+
 def enter_commission(guest):
     from mumu_guest import COMMISSION_TEXT
     return enter_fixed_navigation(guest, COMMISSION_TEXT)
@@ -282,7 +292,7 @@ def close_idle_manager(guest):
 def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("action", choices=("session","session-guest","start","resume-boot","close",
-                                      "start-guest","resume-guest","enter-title","enter-commission","close-guest"))
+                                      "start-guest","resume-guest","enter-title","exit-anniversary","enter-shop","enter-commission","close-guest"))
     p.add_argument("--close-idle-manager", action="store_true", help="On handoff, also close the manager if every VM is stopped")
     p.add_argument("--probe-proof")
     p.add_argument("--reviewed-frame", action="store_true")
@@ -301,6 +311,10 @@ def main(argv=None):
             check = guest_host_session if a.action.endswith("-guest") else locked_session
             if a.action == "enter-title":
                 result = enter_title(guest)
+            elif a.action == "exit-anniversary":
+                result = exit_anniversary(guest)
+            elif a.action == "enter-shop":
+                result = enter_shop(guest)
             elif a.action == "enter-commission":
                 result = enter_commission(guest)
             elif not closing:

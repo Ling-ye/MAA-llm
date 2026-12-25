@@ -93,6 +93,7 @@ MONITOR_ROUTES = ("ObservantSableChestedFowlbeast", "Waterlamp", "XiraniteNexus"
 # the older six-route recovery contract.
 ROTATING_TELEPORTS = ("PierWaterwheel", "WaterTemperatureController")
 JADE_PILLAR = ("CleansingJade", "SerenityGardenTianshiPillar")
+CISTERN_PEACH = ("CisternOriginiumSlugs", "PeachTreeAtBabblesSHome")
 PILLAR = "CollapsedTianshiPillar"
 DEPOT_WATERFALL = ("EcologyNearTheFieldLogisticsDepot", "AnnularWaterfall")
 DEPOT_ANCHOR = "__ScenePrivateMapWulingWulingCityEnterWorldWulingWulingCityFieldLogisticsDepotWest"
@@ -110,7 +111,7 @@ def monitoring_patch():
             "box_index":3, "action":"Click", "max_hit":1, "post_delay":600,
             "pre_wait_freezes":{"time":150,"target":[1040,638,170,48]}, "next":next_nodes}
     result = {}
-    for route in MONITOR_ROUTES + ROTATING_TELEPORTS + DEPOT_WATERFALL + JADE_PILLAR + (PILLAR,):
+    for route in MONITOR_ROUTES + ROTATING_TELEPORTS + DEPOT_WATERFALL + JADE_PILLAR + CISTERN_PEACH + (PILLAR,):
         native = route + "QuickTeleport"
         fallback = "DotMonitor" + route
         result[native+"Select"] = {"next":[native, fallback]}
@@ -262,8 +263,9 @@ def check_tracked(scope, pid, parent):
         return check_depot_waterfall(scope, parent)
     failed = [(d["name"], d.get("reason"), d.get("parent_task_id")) for _,_,e,d in scope
               if e == "Node.PipelineNode.Failed"]
-    routes = JADE_PILLAR if failed and failed[0][0] == JADE_PILLAR[0]+"QuickTeleportSelect" else ROTATING_TELEPORTS
-    excluded = set(MONITOR_ROUTES + ROTATING_TELEPORTS + JADE_PILLAR + DEPOT_WATERFALL) - set(routes)
+    routes = next((pair for pair in (JADE_PILLAR, CISTERN_PEACH)
+                   if failed and failed[0][0] == pair[0]+"QuickTeleportSelect"), ROTATING_TELEPORTS)
+    excluded = set(MONITOR_ROUTES + ROTATING_TELEPORTS + JADE_PILLAR + CISTERN_PEACH + DEPOT_WATERFALL) - set(routes)
     for _,_,_,detail in scope:
         name = detail.get("name", "")
         if any(part in name for part in (*excluded, "Camera", "Reward", "Collect", "QuickTeleportDone", "TeleportSuccess")):
@@ -286,7 +288,7 @@ def check_tracked(scope, pid, parent):
             order = expected if event.endswith("Starting") else expected[1:] + expected[:1]
             if names != order + [route+"Failed"]:
                 raise ValueError("Unconfirmed route or additional action")
-    if routes == JADE_PILLAR:
+    if routes in (JADE_PILLAR, CISTERN_PEACH):
         return routes
 
 
@@ -347,7 +349,7 @@ def tracked_review(root, original, day, commit):
     before, after = [(run/file).stat().st_mtime for file in ("before.png","after.png")]
     routes = validate_trace(review["trace"], before, after, MONITORING, tracked=True)
     result = {"tracked_trace": digest(proof), "original": digest(original)}
-    if routes in (DEPOT_WATERFALL, JADE_PILLAR, (PILLAR,)):
+    if routes in (DEPOT_WATERFALL, JADE_PILLAR, CISTERN_PEACH, (PILLAR,)):
         result["routes"] = list(routes)
     return result
 
@@ -360,7 +362,7 @@ def tracked_patch(routes=ROTATING_TELEPORTS):
             PILLAR+"Execute": {"next": ["GoTo"+PILLAR+"Mission"]},
             "Accept"+PILLAR: {"enabled": False},
         }
-    if tuple(routes) not in (ROTATING_TELEPORTS, DEPOT_WATERFALL, JADE_PILLAR):
+    if tuple(routes) not in (ROTATING_TELEPORTS, DEPOT_WATERFALL, JADE_PILLAR, CISTERN_PEACH):
         raise ValueError("Unknown terminal pair")
     rules = {}
     for region, route in zip(("Outskirts","MarkerStone"), routes):
@@ -369,6 +371,23 @@ def tracked_patch(routes=ROTATING_TELEPORTS):
         rules[route+"Execute"] = {"next":["GoTo"+route+"Mission"]}
         rules["Accept"+route] = {"enabled": False}
     return rules
+
+
+def reception_capacity_patch():
+    """A full personal clue library is a limit, never an invitation to send clues."""
+    return {
+        "ReceptionRoomCollectClues": {"max_hit": 1},
+        "ReceptionRoomSendCluesClueCollectionOpen": {
+            "next": ["DotCabinCapacityFull", "ReceptionRoomSendCluesClueCollectionCollect"]},
+        "DotCabinCapacityFull": {
+            "recognition": "And", "all_of": [
+                {"recognition":"OCR","roi":[745,48,250,53],"expected":["^收集线索$"]},
+                {"recognition":"OCR","roi":[830,165,416,280],"expected":["自有线索库.*上限"]},
+                {"recognition":"OCR","roi":[990,490,289,68],"expected":["20/20"]}],
+            "action":"DoNothing","max_hit":1,"next":["ReceptionRoomCollectCluesExit"]},
+        "ReceptionRoomSendCluesDirect": {"enabled": False},
+        "ReceptionRoomSendCluesEntry": {"enabled": False},
+    }
 
 
 def maps_file(original):

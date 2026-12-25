@@ -1,5 +1,6 @@
 """Pinned MAA collection and LMD order nodes without another shift."""
 import hashlib
+import json
 from io import BytesIO
 from pathlib import Path
 
@@ -8,6 +9,32 @@ FOLLOWUPS = {"infrast-collect": "InfrastNotification", "infrast-drones": "DroneA
 
 # Source and install resources from the pinned CN v6.22.0 build.
 TASKS_SHA = "6bea94f51815d48b3f9e05f54109fd6e06690a79d759fecd9beb15078d45ae9f"
+ENTRY_SHA = "ab56070dcca5b76fb5ff5fd9a7255b7876c7f9a2b9199cf0f0005d1ff4eca69d"
+
+
+def base_entry_resource(maa_dir, directory):
+    """Keep the stock entry and a narrow OCR fallback. Never open UI settings."""
+    root = Path(maa_dir) / "resource"
+    if (root / "tasks.json").exists():
+        raise RuntimeError("Legacy MAA task override")
+    pinned_bytes(root / "tasks/tasks.json", TASKS_SHA)
+    pinned_bytes(root / "tasks/UiTheme/Infrast.json", ENTRY_SHA)
+    overlay = Path(directory) / "base-navigation"
+    overlay.mkdir(exist_ok=False)
+    tasks = overlay / "resource/tasks"
+    tasks.mkdir(parents=True)
+    # InfrastBegin runs again after each facility, even when started on the overview.
+    nodes = {
+        "Infrast-Entry": {"next": ["InfrastDefault", "ReviewedBaseLabel"], "onErrorNext": []},
+        "ReviewedBaseLabel": {
+            "algorithm": "OcrDetect", "text": ["基建", "BASE"], "fullMatch": True,
+            "roi": [960, 595, 183, 92], "action": "ClickSelf", "postDelay": 5000,
+            "maxTimes": 1, "next": [], "onErrorNext": [],
+        },
+    }
+    (tasks / "base-entry.json").write_text(json.dumps(nodes,ensure_ascii=False),encoding="utf-8")
+    return overlay
+
 MARKERS = {
     "money": ("Product/InfrastTradeMoneyFlag", (900, 500, 1280, 720),
               "75156e65eac44ed5fcd8f03e758ac579ca88746379adec75e9e9ea19c89088cb"),
