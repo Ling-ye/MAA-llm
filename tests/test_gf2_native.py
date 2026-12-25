@@ -10,6 +10,19 @@ import gf2_native as gf
 
 
 class GF2NativeRecognition(unittest.TestCase):
+    def test_natural_tick_needs_independent_progress_not_a_level_up(self):
+        from gf2_study_review import check_natural_tick
+        from supervised_evidence import Blocked
+        before=dict(order_progress="0/2",runs=2,quoted_total=60,stage="定向·测试",stamina=101)
+        after=dict(natural_recovery=1,no_level_up_or_refill_reviewed=True,order_progress="2/2",
+                   runs=2,spend_progress="60/60",spend_before="0/60",reward_experience=60,
+                   refill_or_purchase=False,stage=before["stage"],stamina=42)
+        check_natural_tick(before,after)
+        for changes in (dict(stamina=43),dict(spend_progress="30/60"),dict(natural_recovery=True),
+                        dict(level_up_stamina=30),dict(refill_or_purchase=True),dict(order_progress="1/2")):
+            with self.assertRaises(Blocked):
+                check_natural_tick(before,{**after,**changes})
+
     def test_mail_rollover_rejects_unknown_label_even_when_toast_is_visible(self):
         import io
         from PIL import Image

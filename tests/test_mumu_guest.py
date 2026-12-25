@@ -16,6 +16,15 @@ import mumu_guest as g
 
 
 class DutyDeploymentTests(unittest.TestCase):
+    def test_objective_only_ignores_background_with_identical_bright_text(self):
+        from PIL import Image,ImageDraw
+        original=Image.new("RGB",(1920,1080),(88,68,44))
+        ImageDraw.Draw(original).rectangle((110,155,178,183),fill="white")
+        moved=original.copy()
+        ImageDraw.Draw(moved).rectangle((200,157,208,181),fill=(145,86,44))
+        self.assertTrue(g.unchanged_duty_objective(original,moved))
+        moved.putpixel((157,170),(50,50,50))
+        self.assertFalse(g.unchanged_duty_objective(original,moved))
     def test_daily_supply_only_timer_digits_may_change(self):
         from PIL import Image, ImageDraw
         def frame(box):

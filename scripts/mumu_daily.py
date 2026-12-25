@@ -658,10 +658,20 @@ def specific_review(item, stage, data, record):
         else:
             need(f.get("order_progress") == "2/2", "Targeted study order incomplete")
             if before:
+                recovery = 0
+                if "study_settlement" in data:
+                    if "spent" in data["study_settlement"]:
+                        from gf2_study_review import check_natural_tick
+                        check_natural_tick(before,f)
+                        need(set(data["study_settlement"])=={"tap","reward","balance","spent","primary"}
+                             and "spent" in data["screens"],"Missing natural recovery evidence")
+                        recovery = 1
+                    else:
+                        recovery = 30
                 need({"reward", "balance"} <= data["screens"].keys() and f.get("stage") == before["stage"]
                      and integer(f.get("runs")) and f["runs"] == before["runs"]
                      and integer(f.get("stamina")) and f.get("refill_or_purchase") is False
-                     and before["stamina"] + (30 if "study_settlement" in data else 0)
+                     and before["stamina"] + recovery
                      - f["stamina"] == before["quoted_total"],
                      "Review the same targeted stage, reward, count and stamina debit")
     if item == "reception" and stage in ("verify", "observe"):

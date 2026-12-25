@@ -6,8 +6,21 @@ from endfield_mxu_basic import digest
 from maa_source import PINS
 
 
+def skipped_valley_before_wuling(names):
+    """No purchases in either region. One complete pass per region, in order."""
+    valley = "Main Start ElasticValleyIV".split()
+    enter = "Task GotoElasticGoods SelectMarket EnaureElasticClicked GetQuota GetQuotaAddition".split()
+    skip = "DecisionValleyIV ClearDecisionHitCount RelayNodeDecision Skip ElasticWuling".split()
+    end = ("DecisionWuling ClearDecisionHitCount RelayNodeDecision SelectedGoodsClick "
+           "EnsureDetailFrameStable EnsureCashAnchor ReconcileDecision RelayNodeDecisionReady "
+           "CheckBuy SwipeSpecificQuantity").split()
+    scan = ["FindMarketMark","GetGoods"]
+    return any(names == ["AutoStockpile"+k for k in valley+enter+scan*i+skip+enter+scan*j+end]
+               for i in range(1,13) for j in range(1,13))
+
+
 def quantity_failure(root, day, original):
-    """Only the complete first Valley selection trace can prove no confirmation ran."""
+    """Require a complete first attempted slider with no earlier buy or uncertain transaction."""
     expected = root / "state" / f"endfield-cloud-{day}-elastic-buy.attempt.json"
     if original != expected:
         raise ValueError("Expected original elastic-buy attempt")
@@ -40,18 +53,29 @@ def quantity_failure(root, day, original):
               "CheckBuy SwipeSpecificQuantity")
     scan = ["FindMarketMark", "GetGoods"]
     scans = (len(rows) - len(prefix.split()) - len(suffix.split())) // 2
-    if not 1 <= scans <= 12 or names != [
+    wuling = skipped_valley_before_wuling(names)
+    if any(type(e.get("task_id")) is not int or e["task_id"] <= 0 for e in rows):
+        raise ValueError("Missing or invalid stockpile task ID")
+    reads = {"AutoStockpile"+key for key in ("GetQuota","GetQuotaAddition","FindMarketMark","GetGoods")}
+    ids = [e["task_id"] for e in rows if e["node"] in reads]
+    if wuling and (row.get("node_traces",{}).get(trace.name)!=digest(trace)
+                   or len({e["task_id"] for e in rows if e["node"] not in reads})!=1
+                   or ids!=sorted(set(ids)) or min(ids)<=rows[0]["task_id"]):
+        raise ValueError("Unbound Wuling stockpile trace")
+    if not wuling and (not 1 <= scans <= 12 or names != [
         "AutoStockpile" + name for name in prefix.split() + scan * scans + suffix.split()
-    ]:
+    ]):
         raise ValueError("Incomplete or post-purchase stockpile trace")
-    if (times != sorted(times) or not before - 1 <= times[0] <= times[-1] <= after + 1
-            or any(type(e["task_id"]) is not int or e["task_id"] <= 0 for e in rows)):
+    if times != sorted(times) or not before - (2 if wuling else 1) <= times[0] <= times[-1] <= after + 1:
         raise ValueError("Stockpile events outside the original run")
     errors = [line for line in log.read_text("utf8").splitlines() if " ERR " in line]
     if len(errors) != 1 or not all(token in errors[0] for token in
             ("component=BetterSliding", "subtask_status=failure", "task=BetterSlidingCheckQuantity")):
         raise ValueError("Not the pre-purchase quantity check failure")
-    return dict(original=digest(original), trace=digest(trace), log=digest(log))
+    link=dict(original=digest(original), trace=digest(trace), log=digest(log))
+    if wuling:
+        link["skipped_valley_before_first_wuling_slider"]=True
+    return link
 
 
 def independent_quantity_failure(root, day, candidate, step):

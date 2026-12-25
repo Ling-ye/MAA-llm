@@ -425,17 +425,125 @@ def isolated_price_failure(root, day, other, step):
         if proof != {"attempt": sha(other), "trace": sha(trace), "terminal": "failed_before_trade"}:
             return False
         events = [json.loads(line) for line in trace.read_text("utf8").splitlines()]
-        return price_only(events, (run/"before.png").stat().st_mtime, (run/"after.png").stat().st_mtime)
+        b,a = (run/"before.png").stat().st_mtime, (run/"after.png").stat().st_mtime
+        if price_only(events,b,a):
+            return True
+        slider = other.with_suffix(".slider")
+        if (not slider.is_file() or slider.is_symlink() or slider.stat().st_size > 4_000_000
+                or row.get("node_traces",{}).get(trace.name)!=sha(trace)):
+            return False
+        from supervised_evidence import seal
+        data=json.loads(slider.read_bytes())
+        return (isinstance(data,dict) and data==seal(data) and data.get("original")==sha(other)
+                and data.get("reviewed_before_submit") is True
+                and slider_before_sale(events,data["events"],b,a))
     except (OSError, KeyError, TypeError, ValueError, AttributeError):
         return False
+
+
+def slider_before_sale(nodes, trace, before, after):
+    """Accept only a failed first Valley 1% slider, before any sale action."""
+    from datetime import datetime
+    if not trace or not 0 < after-before < 360:
+        return False
+    _,pid,event,first=trace[0]
+    _,_,last,final=trace[-1]
+    if (event!="Tasker.Task.Starting" or last!="Tasker.Task.Failed" or first.get("entry")!="AutoSellMain"
+            or final.get("reason")!="action_failed"
+            or any(not first.get(k) or first[k]!=final.get(k) for k in ("entry","hash","task_id","uuid"))
+            or any(p!=pid or not before-2<=datetime.fromisoformat(t).timestamp()<=after+.5 for t,p,_,_ in trace)
+            or any(e.startswith("Tasker.") for _,_,e,_ in trace[1:-1])):
+        return False
+    failed=[(d.get("name"),d.get("reason")) for _,_,e,d in trace[1:-1] if e.endswith(".Failed")]
+    if failed!=[("BetterSlidingCheckQuantity","recognition_timeout"),("AutoSellSlideP1","action_failed"),
+                ("AutoSellSellPageStock","action_failed"),("AutoSellExecuteValleyIVMain","action_failed"),
+                ("AutoSellMain","action_failed")]:
+        return False
+    started=[d for _,_,e,d in trace if e=="Node.Action.Starting"]
+    completed=[d for _,_,e,d in trace if e in ("Node.Action.Succeeded","Node.Action.Failed")]
+    def action(row):
+        return row["task_id"],row["action_id"],row["name"]
+    if not started or sorted(map(action,started))!=sorted(map(action,completed)):
+        return False
+    if any(y["action_id"]!=x["action_id"]+1 for x,y in zip(started,started[1:])):
+        return False
+    names=[d["name"] for d in started]
+    business=[n for n in names if n.startswith("AutoSell")]
+    suffix=["AutoSell"+s for s in ("FriendsPricesExpectedBuy","FriendsPricesExpectedBuyBackToSellGoods",
+                                     "FriendsPricesExpectedBuyBackToSellGoodsSuccess",
+                                     "FriendsPricesExpectedNeedSlide","SellPageTicketBalance",
+                                     "SellPagePrice","SellPageStock","SlideP1")]
+    recognition={"AutoSellOwnTicketCountRecognition","AutoSellFriendsPriceRecognition",
+                 "AutoSellStockRedistributionItemText","AutoSellFriendsPriceCurrentRecognition"}
+    # The recognition-only events have no Action.Starting counterpart.
+    return (business==[n["node"] for n in nodes if n["node"] not in recognition] and business[-len(suffix):]==suffix
+            and business[:2]==["AutoSellMain","AutoSellScanValleyIVMain"]
+            and business.count("AutoSellSlideP1")==1
+            and business.count("AutoSellFriendsPricesExpectedBuy")==1
+            and names[-1]=="BetterSlidingCheckQuantity"
+            and all(n in ("","MapNavigatorInteract","MapNavigatorInteractStart","MapNavigatorInteractEnd")
+                    or n.startswith(("AutoSell","Scene","__Scene","CloudSellCapReadyValleyIV","BetterSliding")) for n in names)
+            and not any(any(bad in n for bad in ("BuyClick","SellPageTotal","Reward","FinishTrade","Wuling","ConfirmBuy","ConfirmSell")) for n in names)
+            and all(before-2<=n["at"]<=after+1 for n in nodes))
+
+
+def review_sell_slider(root, day, *, record=False):
+    """Bind a single original log to the failed attempt without running a controller."""
+    from supervised_evidence import save, seal
+    from endfield_extra_audit import within
+    path = attempt_file(root, day, "elastic-sell")
+    if (prior_attempts(root,day,"elastic-sell") != [path] or navigation.retry_file(path).exists()
+            or path.with_suffix(".review").exists()):
+        raise ValueError("Only the first unreviewed sale attempt is eligible")
+    row = json.loads(path.read_bytes())
+    run = within(row["run"], root/"runs")
+    fields = dict(step="elastic-sell", game_day=day, controller="CloudWeb",
+                  commit=PINS["endfield"][2], entry="AutoSellMain")
+    trace = run/"sell-nodes.jsonl"
+    if (row.get("status") != "failed" or (run/"reviewed-form-sale.json").exists()
+            or trace.is_symlink() or trace.stat().st_size > 2_000_000
+            or navigation.digest(trace) != row.get("node_traces",{}).get(trace.name)):
+        raise ValueError("Not an original pinned sale failure")
+    for key,name in (("before","before.png"),("after","after.png"),("request","request.json")):
+        if (run/name).is_symlink() or navigation.digest(run/name) != row[key+"_sha256"]:
+            raise ValueError("Sale evidence changed")
+    request = json.loads((run/"request.json").read_bytes())
+    if any(doc.get(k)!=v for doc in (request,row) for k,v in fields.items()):
+        raise ValueError("Sale request mismatch")
+    nodes = [json.loads(line) for line in trace.read_text("utf8").splitlines()]
+    b,a = [(run/name).stat().st_mtime for name in ("before.png","after.png")]
+    directory = root/"cache/endfield-cloud/debug"
+    slider = path.with_suffix(".slider")
+    if slider.exists():
+        data = json.loads(slider.read_bytes())
+        if (slider.is_symlink() or data != seal(data) or data["original"] != navigation.digest(path)
+                or data.get("reviewed_before_submit") is not True):
+            raise ValueError("Unbound slider receipt")
+        events = data["events"]
+    else:
+        logs = [p for p in directory.glob("maafw.bak.*.log") if p.stat().st_mtime >= a-1 and not p.is_symlink()]
+        events = navigation.events_from_log(min(logs,key=lambda p:p.stat().st_mtime),b,a) if logs else []
+        if not events:
+            events = navigation.tracked_log(directory,b,a)
+    if not slider_before_sale(nodes,events,b,a):
+        raise ValueError("No complete pre-sale slider evidence")
+    if record:
+        if not slider.exists():
+            save(slider,dict(original=navigation.digest(path),events=events,reviewed_before_submit=True),exclusive=True)
+        with path.with_suffix(".review").open("x",encoding="utf8") as stream:
+            json.dump(dict(attempt=navigation.digest(path),trace=navigation.digest(trace),terminal="failed_before_trade"),stream)
+    return dict(status="reviewed" if record else "eligible",game_action_performed=False)
 
 
 def price_failure_proof(root, day):
     original = attempt_file(root, day, "elastic-sell")
     if not isolated_price_failure(root, day, original, "elastic-buy"):
         raise ValueError("No reviewed terminal pre-sale price failure")
-    return {"failed_price_review_sha256": navigation.digest(original.with_suffix(".review")),
-            "original_attempt_sha256": navigation.digest(original)}
+    evidence={"failed_price_review_sha256": navigation.digest(original.with_suffix(".review")),
+              "original_attempt_sha256": navigation.digest(original)}
+    if original.with_suffix(".slider").exists():
+        evidence["slider_trace_sha256"]=navigation.digest(original.with_suffix(".slider"))
+    return evidence
 
 
 def price_only(events, start, end):
@@ -725,8 +833,8 @@ def attach_task_evidence(tasker, ctl, run, stack, step):
               "AutoSellSlideNoRoom", "SceneNoticeRewardsConfirm"}
 
     if step == "dijiang-cabins":
-        prefix = ("RecoveryEmotion", "ReceptionRoom", "MFGCabin", "GrowthChamber", "DotCabin")
-        frames = {"DotCabinCapacityFull", "ControlNexus", "RecoveryEmotionMain", "ReceptionRoomMain", "MFGCabinMain",
+        prefix = ("RecoveryEmotion", "ReceptionRoom", "MFGCabin", "GrowthChamber")
+        frames = {"ReceptionRoomSendCluesClueCollectionFull", "ControlNexus", "RecoveryEmotionMain", "ReceptionRoomMain", "MFGCabinMain",
                   "GrowthChamberMain", "RecoveryEmotionSelectCurrentOperator", "DijiangRewardsEnd"}
     if step == outposts.STEP:
         prefix, frames = outposts.PREFIX, outposts.FRAMES
@@ -1320,6 +1428,8 @@ def run_task(root, src, step, review, transaction=None, *, recover_valley=False,
                         finish_form, recover_valley, resume_credit, transaction))):
             raise ValueError("Only a proven first quantity failure can resume stockpile once")
         recovery = stockpile.recovery_proof(root, today)
+        if recovery.get("skipped_valley_before_first_wuling_slider"):
+            overrides["AutoStockpileStart"]={"next":["[JumpBack]AutoStockpileElasticWuling","AutoStockpileDone"]}
         receipt = navigation.retry_file(original)
         blockers = []
     if resume_tracked:
@@ -1470,7 +1580,7 @@ def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__)
     exploration = ("explore-plan", "explore-status", "explore-audit", "explore-probe",
                    "explore-run", "explore-pause", "explore-resume")
-    p.add_argument("action", choices=(*exploration, "acceptance", "verify-saved", "plan", "describe", "launch", "close", "capture", "inspect", "run", "status", "audit", "verify", "observe", "reconcile-navigation", "reconcile-credit-label", "reconcile-tier-five", "regional-audit", "regional-plan", "regional-tickets", "cultural-buy", "cultural-verify", "regional-recycle-verify", "regional-recycle", "regional-depot-submit", "inspect-cargo", "cargo-check", "credit-plan", "credit-auto", "currency-check", "currency-auto"))
+    p.add_argument("action", choices=(*exploration, "acceptance", "review-sell-slider", "verify-saved", "plan", "describe", "launch", "close", "capture", "inspect", "run", "status", "audit", "verify", "observe", "reconcile-navigation", "reconcile-credit-label", "reconcile-tier-five", "regional-audit", "regional-plan", "regional-tickets", "cultural-buy", "cultural-verify", "regional-recycle-verify", "regional-recycle", "regional-depot-submit", "inspect-cargo", "cargo-check", "credit-plan", "credit-auto", "currency-check", "currency-auto"))
     p.add_argument("--region", help="Exploration only: area ID, area name, WL or VL")
     p.add_argument("--point", help="Explore one area/marker ID, including its prerequisite if present")
     p.add_argument("--limit", type=int, help="Exploration point sample size")
@@ -1518,6 +1628,13 @@ def main(argv=None):
             report = review(runtime_root(),game_day())
             output(report)
             return 0 if report["verified_complete"] else 2
+        if a.action == "review-sell-slider":
+            root = shared_root()
+            if a.execute:
+                require_execution("endfield")
+            with game_lock(root,"endfield") if a.execute else nullcontext():
+                output(review_sell_slider(root,game_day(),record=a.execute))
+            return 0
         if a.action == "verify-saved":
             from endfield_acceptance import verify_saved
             root = shared_root()

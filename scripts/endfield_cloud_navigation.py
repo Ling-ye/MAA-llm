@@ -377,9 +377,7 @@ def reception_capacity_patch():
     """A full personal clue library is a limit, never an invitation to send clues."""
     return {
         "ReceptionRoomCollectClues": {"max_hit": 1},
-        "ReceptionRoomSendCluesClueCollectionOpen": {
-            "next": ["DotCabinCapacityFull", "ReceptionRoomSendCluesClueCollectionCollect"]},
-        "DotCabinCapacityFull": {
+        "ReceptionRoomSendCluesClueCollectionFull": {
             "recognition": "And", "all_of": [
                 {"recognition":"OCR","roi":[745,48,250,53],"expected":["^收集线索$"]},
                 {"recognition":"OCR","roi":[830,165,416,280],"expected":["自有线索库.*上限"]},

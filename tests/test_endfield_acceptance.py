@@ -108,7 +108,8 @@ class AcceptanceTests(unittest.TestCase):
 
     def test_capacity_never_selects_clue_gifting(self):
         rules=nav.reception_capacity_patch()
-        self.assertEqual(rules["DotCabinCapacityFull"]["next"],["ReceptionRoomCollectCluesExit"])
+        self.assertTrue(all(k.startswith("ReceptionRoom") for k in rules))
+        self.assertEqual(rules["ReceptionRoomSendCluesClueCollectionFull"]["next"],["ReceptionRoomCollectCluesExit"])
         self.assertFalse(rules["ReceptionRoomSendCluesDirect"]["enabled"])
         self.assertFalse(rules["ReceptionRoomSendCluesEntry"]["enabled"])
         self.assertEqual(rules["ReceptionRoomCollectClues"]["max_hit"],1)

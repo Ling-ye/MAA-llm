@@ -9,6 +9,61 @@ from endfield_cloud_audit import validate_currency
 
 
 class CloudShopping(unittest.TestCase):
+    def test_stock_slider_only_after_one_valley_skip(self):
+        from endfield_stockpile import skipped_valley_before_wuling
+        scan="Task GotoElasticGoods SelectMarket EnaureElasticClicked GetQuota GetQuotaAddition FindMarketMark GetGoods "
+        path=("Main Start ElasticValleyIV "+scan+"DecisionValleyIV ClearDecisionHitCount RelayNodeDecision Skip ElasticWuling "
+              +scan+"DecisionWuling ClearDecisionHitCount RelayNodeDecision SelectedGoodsClick EnsureDetailFrameStable "
+              "EnsureCashAnchor ReconcileDecision RelayNodeDecisionReady CheckBuy SwipeSpecificQuantity")
+        nodes=["AutoStockpile"+n for n in path.split()]
+        self.assertTrue(skipped_valley_before_wuling(nodes))
+        self.assertFalse(skipped_valley_before_wuling(nodes+["AutoStockpileConfirmBuy"]))
+        self.assertFalse(skipped_valley_before_wuling([n for n in nodes if n!="AutoStockpileSkip"]))
+
+    def test_first_sale_slider_needs_complete_pretrade_trace(self):
+        from endfield_cloud import slider_before_sale
+        from datetime import datetime
+        names=["AutoSell"+k for k in ("Main ScanValleyIVMain ExecuteValleyIVMain FriendsPricesExpectedBuy "
+               "FriendsPricesExpectedBuyBackToSellGoods FriendsPricesExpectedBuyBackToSellGoodsSuccess "
+               "FriendsPricesExpectedNeedSlide SellPageTicketBalance SellPagePrice SellPageStock SlideP1").split()]
+        def validate(actions,omit=False):
+            def event(kind,data):
+                return (datetime.fromtimestamp(1700000000).isoformat(),2,kind,data)
+            header=dict(entry="AutoSellMain",hash="pinned",uuid="job",task_id=1)
+            events=[event("Tasker.Task.Starting",header)]
+            pending=[]
+            for i,name in enumerate(actions+["BetterSlidingCheckQuantity"]):
+                data=dict(task_id=1,action_id=i+1,name=name)
+                events.append(event("Node.Action.Starting",data))
+                if name in ("AutoSellExecuteValleyIVMain","AutoSellSlideP1"):
+                    pending.append(event("Node.Action.Failed",dict(data,reason="action_failed")))
+                else:
+                    events.append(event("Node.Action.Succeeded",data))
+            events.extend([event("Node.PipelineNode.Failed",dict(name="BetterSlidingCheckQuantity",reason="recognition_timeout")),
+                           pending[-1],event("Node.PipelineNode.Failed",dict(name="AutoSellSellPageStock",reason="action_failed")),
+                           pending[0],event("Node.PipelineNode.Failed",dict(name="AutoSellMain",reason="action_failed")),
+                           event("Tasker.Task.Failed",dict(header,reason="action_failed"))])
+            if omit:
+                del events[2]
+            return slider_before_sale([dict(node=n,at=1700000000) for n in actions],events,1699999999,1700000001)
+        self.assertTrue(validate(names))
+        self.assertFalse(validate(names,True))
+        for extra in ("AutoSellFinishTrade","AutoSellSlideP1","UnexpectedTransaction"):
+            self.assertFalse(validate(names[:3]+[extra]+names[3:]))
+
+    def test_first_cell_capsule_requires_a_warehouse_read_and_exact_volume(self):
+        import endfield_cargo_review as cargo
+        from unittest.mock import patch
+        with patch.object(cargo,"read_regions",return_value=["精选荞愈胶囊","80000","仓储80000","50"]):
+            result=cargo.reconcile(cargo.read_detail(None,[1,1],None),8000)
+            self.assertEqual((result["status"],result["quantity"]),("consistent",160))
+        with patch.object(cargo,"read_regions",return_value=["精选荞愈胶囊","80000","仓储347","50"]):
+            self.assertEqual(cargo.reconcile(cargo.read_detail(None,[1,1],None),8000)["status"],"stock_conflict")
+        for name,detail,volume in (("精选荞愈胶囊","携带80000","50"),("精选荞愈胶囊","仓储80000","5"),
+                                  ("高容谷地电池","仓储80000","50")):
+            with patch.object(cargo,"read_regions",return_value=[name,"80000",detail,volume]), self.assertRaises(ValueError):
+                cargo.read_detail(None,[1,1],None)
+
     def test_reviewed_attachment_is_scoped_and_bound_to_originals(self):
         from tempfile import TemporaryDirectory
         from runner import game_day

@@ -532,6 +532,10 @@ def cloud_sell_overrides():
     from maa_source import checkout, definition
 
     rules = copy.deepcopy(daily_policy()["native"]["elastic-sell"]["pipeline_override"])
+    # The sell and stockpile sliders share a yellow digit strip. Keep the independent
+    # price, stock, total and wallet checks before any transaction.
+    from endfield_stockpile import slider_patch
+    rules.update({k:v for k,v in slider_patch().items() if k.startswith("BetterSliding")})
     # A CloudWeb tab animates before the item labels are legible. Upstream's
     # unconditional empty fallback wins immediately and discards genuine holdings.
     # Let the native recognizer retry until it sees the list or times out.

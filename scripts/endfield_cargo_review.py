@@ -50,6 +50,15 @@ def read_detail(frame, cell, recognize):
         boxes = [(415,221,546,253), (346,224,400,243), (482,650,571,674), (355,191,381,211)]
         name = "精选荞愈胶囊"
     elif cell == [1, 1]:
+        # At the Valley hub the capsule may move to column one when stock reaches capacity.
+        try:
+            capsule = read_regions(frame, [(119,220,250,253), (50,224,104,243),
+                                           (192,650,276,674), (59,191,85,211)], recognize)
+        except ValueError:
+            capsule = None
+        if (capsule and capsule[0]=="精选荞愈胶囊" and capsule[3]=="50"
+                and re.fullmatch(r"仓储[0-9]{1,5}",capsule[2])):
+            return [capsule[0],capsule[1],capsule[2][2:],capsule[3]]
         boxes = [(121,220,308,252), (49,224,109,242), (216,623,284,653), (54,192,91,211)]
         name = "灼铜装备原件"
     elif cell in ([2, 1], [4, 1]):

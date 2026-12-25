@@ -61,7 +61,7 @@ def refresh_confirmation(root, prior, obs, now):
 
 
 def review_settlement(root, prior, review, bound, now):
-    """Audit a historical upgrade during a submitted study. Never supplies a live input proof."""
+    """Audit an upgrade or one natural tick. Never supplies a live input proof."""
     from mumu_guest import load, proof
     from mumu_daily import PACKAGES, VERSIONS, evidence, period, specific_review
     from supervised_evidence import integer, seal, sha
@@ -90,8 +90,9 @@ def review_settlement(root, prior, review, bound, now):
          "Incorrect study submission time")
     proof(root, before["guest_proof"]["path"], "gf2", bound, submitted)
     refs = review["probes"]
-    roles = ("level_up", "reward", "balance", "primary")
-    need(set(refs) == set(roles), "Need upgrade, loot, balance and 2/2 order probes")
+    tick = review["facts"].get("natural_recovery") == 1
+    roles = ("reward","balance","spent","primary") if tick else ("level_up","reward","balance","primary")
+    need(set(refs) == set(roles), "Need the exact settlement probe sequence")
     screens, sources = {}, {"tap": {"path": latch.relative_to(root).as_posix(), "sha256": sha(latch.read_bytes())}}
     last = submitted
     for role in roles:
@@ -110,7 +111,10 @@ def review_settlement(root, prior, review, bound, now):
         last = captured
     need(len({s["sha256"] for s in screens.values()}) == len(roles), "Repeated settlement frame")
     facts = review["facts"]
-    need(integer(facts["commander_level"], 2) and facts["commander_level"] == facts["reward_level"]
+    if tick:
+        check_natural_tick(before["facts"],facts)
+    else:
+        need(integer(facts["commander_level"], 2) and facts["commander_level"] == facts["reward_level"]
          and integer(facts["reward_level"]) and integer(facts["level_up_stamina"])
          and facts["level_up_stamina"] == 30 and facts["level_up_visually_confirmed"] is True,
          "Review a single +30 commander upgrade and matching reward level")
@@ -118,3 +122,16 @@ def review_settlement(root, prior, review, bound, now):
             "package": before["package"], "maa_version": before["maa_version"], "desktop_state": "unknown",
             "day": before["day"], "guest_identity": original["identity"], "facts": facts,
             "study_settlement": sources, "screens": {k: evidence(root, v, last) for k,v in screens.items()}}
+
+
+def check_natural_tick(before, facts):
+    from supervised_evidence import integer
+    need(integer(facts.get("natural_recovery")) and facts["natural_recovery"]==1
+         and facts.get("no_level_up_or_refill_reviewed") is True
+         and "level_up_stamina" not in facts and "level_up_visually_confirmed" not in facts
+         and before["order_progress"]=="0/2" and before["runs"]==2 and before["quoted_total"]==60
+         and facts.get("order_progress")=="2/2" and facts.get("runs")==2
+         and facts.get("spend_progress")=="60/60" and facts.get("spend_before")=="0/60"
+         and facts.get("reward_experience")==60 and facts.get("refill_or_purchase") is False
+         and facts.get("stage")==before["stage"] and integer(facts.get("stamina"))
+         and facts["stamina"]==before["stamina"]-59, "Cannot prove a single natural tick")

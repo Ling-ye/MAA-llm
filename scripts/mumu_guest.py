@@ -593,18 +593,24 @@ def acknowledge(root, guest, receipt, reason, reviewed, authorize):
         return {"status":"acknowledged_no_replay","game_action_performed":False}
 
 
-def check_first_daily_supply(original, reviewed, live):
-    """The only mutable region is the first row's countdown, above the claim button."""
+def check_first_daily_supply(original, reviewed, live, xy=(1682,380), *, duty=False):
+    """Exact row variants: only the observed countdown rectangles may vary."""
+    layouts = {(1682,380): (370, (1640,358,1735,403), ((1627,311,1770,345),(1627,553,1770,587),(1627,795,1770,829))), (1688,622): (612,(1640,600,1735,645), ((1627,311,1770,345),(1627,553,1770,587),(1627,795,1770,829))), (1688,588): (578, (1640,566,1735,609), ((1627,278,1770,311), (1627,520,1770,553)))}
+    if duty:
+        layouts = {(1682,380): (370, (1640,358,1735,403), ((1627,311,1770,345),(1627,553,1770,587),(1627,795,1770,829)))}
+    need(tuple(xy) in layouts, "Unknown reviewed individual supply row")
+    red_y, text_box, timer_boxes = layouts[tuple(xy)]
     import io
     from PIL import Image, ImageChops
     def pixels(raw):
         with Image.open(io.BytesIO(raw)) as frame:
             need(frame.size == (1920, 1080), "Unknown supply layout")
             image = frame.convert("RGB")
-        r,g,b = image.getpixel((1610,370))
-        need(r > 115 and r > 1.6 * max(g,b) and image.crop((1640,358,1735,403)).convert("L").getextrema()[1] > 210,
+        r,g,b = image.getpixel((1610,red_y))
+        need(r > 115 and r > 1.6 * max(g,b) and image.crop(text_box).convert("L").getextrema()[1] > 210,
              "Missing individual supply claim")
-        image.paste((0,0,0), (1648,315,1760,345))
+        for timer_box in timer_boxes:
+            image.paste((0,0,0), timer_box)
         return image
     first = pixels(original)
     for frame in (reviewed, live):
@@ -635,10 +641,28 @@ def check_duty_deployment(original, reviewed, live):
         need(max(ImageStat.Stat(diff).mean) < 5, "Different deployment page")
         for box in boxes:
             area = diff.crop(box)
+            if box == boxes[0] and unchanged_duty_objective(images[0],other):
+                continue
             need(max(ImageStat.Stat(area).mean) < 1.5
                  and all(sum(channel[40:]) <= area.width*area.height*0.001
                          for channel in (c.histogram() for c in area.split())),
                  "Deployment team, power, objective or start changed")
+
+
+def unchanged_duty_objective(first, second):
+    """The orange deployment boundary animates behind the white objective label."""
+    from PIL import ImageChops, ImageStat
+    def text_mask(im):
+        crop=im.crop((105,154,250,190))
+        rgb=crop.split()
+        light=ImageChops.darker(ImageChops.darker(rgb[0],rgb[1]),rgb[2])
+        return tuple(light.point(lambda p: 255 if p>threshold else 0) for threshold in (130,180,210))
+    original, live=text_mask(first),text_mask(second)
+    if original[1].histogram()[255] < 1100 or any(a.tobytes()!=b.tobytes() for a,b in zip(original,live)):
+        return False
+    change=ImageChops.difference(first.crop((105,154,250,190)),second.crop((105,154,250,190)))
+    r,g,b=ImageStat.Stat(change).mean
+    return r<6 and g<3 and b<1
 
 
 def gesture(root, guest, action, receipt, xy, *, reviewed, navigation, item, authorize=require_execution):
@@ -726,11 +750,11 @@ def gesture(root, guest, action, receipt, xy, *, reviewed, navigation, item, aut
                      and before["day"] == game_day(utcnow()) and not expected.get("navigation_anchor")
                      and before["guest_proof"]["sha256"] == sha(contained(root,receipt).read_bytes()),
                      "Only the original full-frame reward reservation may be used")
-            if item == "squad-daily-supply":
+            if item in ("squad-daily-supply", "squad-duty-supply"):
                 from mumu_daily import game_day
                 facts = before["facts"]
-                need(action == "tap" and list(xy) == facts.get("confirm_xy") == [1682,380]
-                     and facts.get("product") == "每日补给·五" and facts.get("source") == "每日刷新"
+                need(action == "tap" and list(xy) == facts.get("confirm_xy") and list(xy) in (([1682,380],) if item=="squad-duty-supply" else ([1682,380], [1688,588], [1688,622]))
+                     and (facts.get("product"), facts.get("source")) == (("要务补给·一","委托触发") if item=="squad-duty-supply" else ("每日补给·五","每日刷新"))
                      and facts.get("location") == ["班组","补给","分配中"] and facts.get("claim_all") is False
                      and facts.get("selected_claim_available") is True and before["day"] == game_day(utcnow())
                      and not expected.get("navigation_anchor"), "Review the first daily supply only")
@@ -954,9 +978,9 @@ def gesture(root, guest, action, receipt, xy, *, reviewed, navigation, item, aut
             reserved_frame = contained(root, duty_order["frame"]["path"]).read_bytes()
             check_rest_order(reserved_frame, contained(root, expected["frame"]["path"]).read_bytes(), xy, duty=True)
             check_rest_order(reserved_frame, image, xy, duty=True)
-        elif item == "squad-daily-supply":
+        elif item in ("squad-daily-supply","squad-duty-supply"):
             check_first_daily_supply(contained(root, supply["frame"]["path"]).read_bytes(),
-                                     contained(root, expected["frame"]["path"]).read_bytes(), image)
+                                     contained(root, expected["frame"]["path"]).read_bytes(), image, xy, duty=item=="squad-duty-supply")
         elif item == "squad-duty":
             check_duty_deployment(contained(root, deployment["frame"]["path"]).read_bytes(),
                                   contained(root, expected["frame"]["path"]).read_bytes(), image)
@@ -998,7 +1022,7 @@ def gesture(root, guest, action, receipt, xy, *, reviewed, navigation, item, aut
             key_probe = sweep
         if item == "squad-duty":
             key_probe = deployment
-        elif item == "squad-daily-supply":
+        elif item in ("squad-daily-supply","squad-duty-supply"):
             key_probe = supply
         elif item == "squad-duty-order":
             key_probe = duty_order
