@@ -16,6 +16,27 @@ import mumu_guest as g
 
 
 class DutyDeploymentTests(unittest.TestCase):
+    def test_weekly_dispatch_map_can_pulse_but_reward_cannot_change(self):
+        from PIL import Image, ImageDraw
+        def frame(change=None,badge=True):
+            image=Image.new("RGB",(1920,1080),(25,40,60))
+            draw=ImageDraw.Draw(image)
+            if badge:
+                draw.rectangle((652,783,672,804),fill=(250,119,56))
+            if change:
+                draw.rectangle(change,fill="white")
+            data=io.BytesIO()
+            image.save(data,format="PNG")
+            return data.getvalue()
+        original=frame()
+        g.same_weekly_dispatch(original,frame((435,660,470,679)))
+        for other in (frame((74,748,85,761)),frame((627,815,641,827)),
+                      frame((1650,812,1668,832)),frame(badge=False)):
+            with self.assertRaises(g.Blocked):
+                g.same_weekly_dispatch(original,other)
+        with self.assertRaises(g.Blocked):
+            g.same_weekly_dispatch(frame(badge=False),frame(badge=False))
+
     def test_objective_only_ignores_background_with_identical_bright_text(self):
         from PIL import Image,ImageDraw
         original=Image.new("RGB",(1920,1080),(88,68,44))

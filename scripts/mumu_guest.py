@@ -665,6 +665,27 @@ def unchanged_duty_objective(first, second):
     return r<6 and g<3 and b<1
 
 
+def same_weekly_dispatch(original, current):
+    """The map pulses and timers tick, but the reviewed tier marks must not change."""
+    import io
+    from PIL import Image, ImageChops, ImageStat
+    with Image.open(io.BytesIO(original)) as a, Image.open(io.BytesIO(current)) as b:
+        need(a.size == b.size == (1920,1080), "Unexpected dispatch layout")
+        first,last=a.convert("RGB"),b.convert("RGB")
+        diff=ImageChops.difference(first,last)
+        need(max(ImageStat.Stat(diff).mean)<8,"Dispatch map changed")
+        for box in ((64,732,360,775),(54,778,690,902),(607,787,671,872),(1620,795,1864,856)):
+            area=diff.crop(box)
+            need(max(ImageStat.Stat(area).mean)<9 and max(hi for lo,hi in area.getextrema())<55,
+                 "Dispatch count, tier or control changed")
+        for frame in (first,last):
+            badge=frame.crop((652,783,673,805))
+            pixels=badge.load()
+            colors=(pixels[x,y] for x in range(badge.width) for y in range(badge.height))
+            need(sum(r>215 and 70<g<183 and b<89 for r,g,b in colors)>=200,
+                 "Missing weekly dispatch tier 25 reward marker")
+
+
 def gesture(root, guest, action, receipt, xy, *, reviewed, navigation, item, authorize=require_execution):
     need(guest.game == "gf2" and reviewed, "only explicitly reviewed GF2 guest gestures are enabled")
     need(bool(navigation) != bool(item), "choose non-spending navigation or a reserved daily item")
@@ -924,6 +945,25 @@ def gesture(root, guest, action, receipt, xy, *, reviewed, navigation, item, aut
                  "Meal evidence changed")
             check_meal_invite(raw,reviewed_frame)
             check_meal_invite(raw,image)
+        elif item == "dispatch-weekly-25":
+            from mumu_daily import game_day, period
+            facts=before["facts"]
+            weekly=proof(root,before["guest_proof"]["path"],"gf2",guest.cfg,stamp(before["at"]))
+            need(action=="tap" and list(xy)==facts.get("confirm_xy")==[637,827]
+                 and facts.get("tier")==facts.get("progress")==25 and facts.get("exact_weekly_tier_only") is True
+                 and weekly["identity"]==expected["identity"]==ident
+                 and not weekly.get("navigation_anchor") and not expected.get("navigation_anchor")
+                 and weekly["frame"]["sha256"]==before["screens"]["primary"]["sha256"]
+                 and before["day"]==game_day(utcnow()) and row["period"]==period(item,utcnow())
+                 and stamp(expected["captured_at"])>=stamp(weekly["captured_at"])
+                 and 0<=(utcnow()-stamp(before["at"])).total_seconds()<=600,
+                 "Review the original weekly 25/25 dispatch reward")
+            raw=contained(root,weekly["frame"]["path"]).read_bytes()
+            approved=contained(root,expected["frame"]["path"]).read_bytes()
+            need(sha(raw)==weekly["frame"]["sha256"] and sha(approved)==expected["frame"]["sha256"],
+                 "Dispatch evidence changed")
+            same_weekly_dispatch(raw,approved)
+            same_weekly_dispatch(raw,image)
         elif item == "breakthrough-sweep" and before["facts"].get("stage")=="异维构象VII" and "higher" in before["screens"]:
             from mumu_daily import game_day
             from gf2_study_review import same_breakthrough
@@ -1022,6 +1062,8 @@ def gesture(root, guest, action, receipt, xy, *, reviewed, navigation, item, aut
             key_probe = sweep
         if item == "squad-duty":
             key_probe = deployment
+        elif item == "dispatch-weekly-25":
+            key_probe = weekly
         elif item in ("squad-daily-supply","squad-duty-supply"):
             key_probe = supply
         elif item == "squad-duty-order":
