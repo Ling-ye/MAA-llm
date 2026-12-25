@@ -429,7 +429,7 @@ def cargo_unchanged(before, released):
     return True
 
 
-def inspect_cargo(root, src, node, reference, cell, *, search_blue_iron=False):
+def inspect_cargo(root, src, node, reference, cell, *, search_blue_iron=False, recheck_pack=None):
     """Hold a reviewed icon to capture its tooltip. Never select Fill or Next."""
     from uuid import uuid4
     from endfield_cloud import capture, controller, prior_attempts, window, window_pid
@@ -448,7 +448,14 @@ def inspect_cargo(root, src, node, reference, cell, *, search_blue_iron=False):
             raise ValueError("Only full cells on the initial cargo screen are eligible")
     moment = now()
     legacy_guard(root, node, moment)
-    if path(root, node, moment).exists() or prior_attempts(root,day(moment),"transfer-"+node):
+    journal=path(root,node,moment)
+    pending=prior_attempts(root,day(moment),"transfer-"+node)
+    if recheck_pack:
+        from endfield_valley_transfer import expired_pack
+        expired_pack(root,node,moment,recheck_pack)
+        if pending != [journal]:
+            raise ValueError("Other unsettled operations prevent reinspection")
+    elif journal.exists() or pending:
         raise ValueError("Resolve prior operations before inspecting a new cargo order")
     hwnd = window(src)
     pid = window_pid(hwnd)
@@ -525,6 +532,8 @@ def inspect_cargo(root, src, node, reference, cell, *, search_blue_iron=False):
               "before":str(before), "detail":str(held), "screen":str(after)}
     if search_blue_iron:
         report["layout"]="scrolled_blue_iron"
+    if recheck_pack:
+        report["unsubmitted_pack_sha256"]=recheck_pack
     atomic_json(folder/"inspection.json",report)
     if not unchanged:
         raise RuntimeError(f"Cargo state changed during inspection, inspect without resending: {folder}")

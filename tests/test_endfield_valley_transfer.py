@@ -44,6 +44,44 @@ class ValleyTransferTests(unittest.TestCase):
         return v.record(self.root,self.node,action,frame,self.base,self.root/'Endfield.exe',
                         moment=self.time,inspect=kwargs.pop('inspect',lambda:copy.deepcopy(frame['window'])),**kwargs)
 
+    def test_expired_hold_is_bound_to_one_never_submitted_pack(self):
+        from maa_source import PINS
+        earlier=self.time-dt.timedelta(seconds=330)
+        node=self.node
+        target=v.path(self.root,node,self.time)
+        target.parent.mkdir(parents=True,exist_ok=True)
+        full=self.frame("ready_to_pack",-340)
+        full.update(controller="CloudWeb",version=PINS["endfield"][1],framework="v6.0.0-beta.3",
+                    cargo_check={"hashes_bound_at_capture":True,"status":"consistent"})
+        empty=copy.deepcopy(full)
+        empty.update(order_state="empty_box",control_text="选择要放入的货物",filled_volume=0,
+                     evidence=self.f.evidence(-360))
+        for frame in (empty,full):
+            frame["supporting_evidence"]["node_selection"]=self.f.evidence(-380)
+            image=frame["supporting_evidence"]["item_identity"]
+            copy_to=self.root/"cargo-inspection-test"/"detail.png"
+            copy_to.parent.mkdir(exist_ok=True)
+            copy_to.write_bytes((self.root/image["path"]).read_bytes())
+            image["path"]="cargo-inspection-test/detail.png"
+        day=v.day(self.time)
+        row=dict(game="endfield",node=node,game_day=day,transport="cloud",status="manual_pack_reserved",
+                 before=full,latest=full,events=[dict(action="reserve-fill",evidence=empty),
+                 dict(action="reserve",at=earlier.isoformat(),evidence=full)])
+        v.e.save(target,row)
+        def inspect(moment=self.time, digest=None):
+            return v.expired_pack(self.root,node,moment,digest or v.e.sha(target.read_bytes()))
+        with patch("endfield_cargo_review.check_reservation") as cargo:
+            self.assertEqual(inspect()["quantity"],10)
+            cargo.assert_called_once()
+            with self.assertRaises(v.e.Blocked): inspect(digest="wrong")
+            with self.assertRaises(v.e.Blocked): inspect(moment=self.time-dt.timedelta(seconds=41))
+            receipt=self.root/"state"/f"endfield-cloud-depot-{day}-{node}-manual_pack_reserved.json"
+            receipt.write_text('{"status":"unknown"}')
+            with self.assertRaises(v.e.Blocked): inspect()
+            row["events"].append(dict(action="refresh-fill",evidence=empty))
+            v.e.save(target,row)
+            with self.assertRaises(v.e.Blocked): inspect()
+
     def test_empty_box_hold_cannot_be_an_input_or_reused(self):
         from endfield_cloud_regions import DEPOT_SUBMIT
         self.assertNotIn("manual_fill_reserved", DEPOT_SUBMIT)

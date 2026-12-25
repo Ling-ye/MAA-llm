@@ -124,6 +124,29 @@ def match_fill(recorded, full):
            "different materials or stock after fill")
 
 
+def expired_pack(root, node, moment, expected_hash):
+    """Only re-inspect an expired preview that never reached a native submission."""
+    from endfield_cargo_review import check_reservation
+    target = path(root,node,moment)
+    original = read_record(target,node,moment)
+    e.verify_record_evidence(root,original)
+    events = original["events"]
+    e.need(original.get("transport") == "cloud" and original["status"] == "manual_pack_reserved"
+           and [event["action"] for event in events] == ["reserve-fill","reserve"]
+           and events[-1]["evidence"] == original["latest"] == original["before"]
+           and e.sha(target.read_bytes()) == expected_hash,
+           "Only the original unsubmitted full-box preview may be reviewed once")
+    e.need(not any((root/"state").glob(f"endfield-cloud-depot-{day(moment)}-{node}-*"))
+           and not list(target.parent.glob(target.name+".*")), "Prior depot submission or unresolved sidecar")
+    e.need((moment-e.stamp(events[-1]["at"])).total_seconds()>300, "Reservation is still fresh")
+    empty, full = (check_frame(root,x["evidence"],node,moment,transport="cloud") for x in events)
+    fill_ready(empty)
+    ready(full)
+    match_fill({"status":"manual_fill_reserved","latest":empty},full)
+    check_reservation(root,full)
+    return full
+
+
 def growing_parts(root, before, quote):
     """Two independent post-pack tooltip readings must establish ongoing production."""
     from PIL import Image
@@ -388,7 +411,7 @@ def status(root=ROOT, node=None, moment=None):
 def record(root,node,action,review=None,base=None,game_exe=None,reason=None,moment=None,inspect=e.current_window,transport="pc"):
     moment=moment or now();target=path(root,node,moment)
     with e.pipeline_lock(root):
-        updating=action in ("record-quote","reserve-transfer","verify","mark-unknown")
+        updating=action in ("refresh-fill","record-quote","reserve-transfer","verify","mark-unknown")
         if transport == "cloud" and action == "reserve" and target.exists():
             updating = True
         if updating:
@@ -408,12 +431,28 @@ def record(root,node,action,review=None,base=None,game_exe=None,reason=None,mome
             e.need(isinstance(reason,str) and reason.strip(),"reason required")
             r.update(status="submission_unknown",reason=reason)
         else:
-            reserving = action in ("reserve-fill","reserve","reserve-transfer")
+            reserving = action in ("reserve-fill","refresh-fill","reserve","reserve-transfer")
             frame=check_frame(root,review,node,moment,fresh=reserving,transport=transport)
             if reserving:
-                if action == "reserve-fill":
+                if action in ("reserve-fill","refresh-fill"):
                     e.need(transport == "cloud", "material holds are cloud only")
                     fill_ready(frame)
+                    if action=="refresh-fill":
+                        digest=frame.get("unsubmitted_pack_sha256")
+                        previous=expired_pack(root,node,moment,digest)
+                        same_order(previous,frame,True)
+                        shots=frame["supporting_evidence"]
+                        item=e.contained(root,shots["item_identity"]["path"])
+                        manifest=json.loads(item.with_name("inspection.json").read_bytes())
+                        e.need(manifest.get("unsubmitted_pack_sha256")==digest
+                               and frame.get("no_submission_reviewed") is True
+                               and frame.get("empty_transfer_list_reviewed") is True
+                               and frame.get("renewed_node_authorization") is True
+                               and "transfer_list" in shots
+                               and e.stamp(r["events"][-1]["at"])<e.stamp(shots["transfer_list"]["captured_at"])
+                               <e.stamp(shots["node_selection"]["captured_at"])<e.stamp(shots["item_identity"]["captured_at"])
+                               <e.stamp(frame["evidence"]["captured_at"]),
+                               "Review the empty transfer list, same node, new tooltip and fresh empty box")
                 else:
                     ready(frame)
                 if transport == "cloud" and action == "reserve" and (
@@ -431,7 +470,7 @@ def record(root,node,action,review=None,base=None,game_exe=None,reason=None,mome
                     if frame["order_state"] == "quoted_unpublished" and enabled("quick_transfer"):
                         from endfield_cloud_regions import quick_quote
                         quick_quote(frame, r["latest"] if action == "reserve-transfer" else None)
-                    if action == "reserve-fill" or (action == "reserve" and frame["order_state"] == "ready_to_pack"):
+                    if action in ("reserve-fill","refresh-fill") or (action == "reserve" and frame["order_state"] == "ready_to_pack"):
                         from endfield_cargo_review import check_reservation
                         check_reservation(root,frame)
                     from endfield_cloud import shared_root, verify, controller, capture, cloud_attempts
@@ -457,7 +496,7 @@ def record(root,node,action,review=None,base=None,game_exe=None,reason=None,mome
                     match_review(image, e.contained(root, frame["evidence"]["path"]))
                 else:
                     live_preflight(root,node,frame,moment,base,game_exe,inspect)
-                if action == "reserve-fill":
+                if action in ("reserve-fill","refresh-fill"):
                     r["status"] = "manual_fill_reserved"
                 else:
                     r["status"]="manual_pack_reserved" if frame["order_state"]=="ready_to_pack" else "manual_transfer_reserved"
@@ -513,7 +552,7 @@ def record(root,node,action,review=None,base=None,game_exe=None,reason=None,mome
 def main(argv=None):
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--transport",choices=("pc","cloud"),default="pc");parser.add_argument('--node',choices=tuple(NODES | WULING));m=parser.add_mutually_exclusive_group()
-    actions=('status','reserve-fill','reserve','record-quote','reserve-transfer','verify','observe','observe-blocked','mark-unknown','execute')
+    actions=('status','reserve-fill','refresh-fill','reserve','record-quote','reserve-transfer','verify','observe','observe-blocked','mark-unknown','execute')
     for action in actions:m.add_argument('--'+action,action='store_true')
     parser.add_argument('--review',type=Path);parser.add_argument('--base',type=Path);parser.add_argument('--game-exe',type=Path);parser.add_argument('--reason')
     args=parser.parse_args(argv)
