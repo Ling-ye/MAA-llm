@@ -31,6 +31,17 @@ def reconcile(labels, capacity):
 def read_detail(frame, cell, recognize):
     # The tooltip flips above or below the selected cell. Don't extrapolate
     # from its position or from a similar item icon.
+    # Full capsule stock can occupy either of the first two columns.
+    if cell in ([1, 1], [2, 1]):
+        try:
+            dx=74*(cell[0]-1)
+            capsule = read_regions(frame, [(a+dx,b,c+dx,d) for a,b,c,d in
+               [(119,220,250,253), (50,224,104,243),(192,650,276,674),(59,191,85,211)]], recognize)
+        except ValueError:
+            capsule = None
+        if (capsule and capsule[0]=="精选荞愈胶囊" and capsule[3]=="50"
+                and re.fullmatch(r"仓储[0-9]{1,5}",capsule[2])):
+            return [capsule[0],capsule[1],capsule[2][2:],capsule[3]]
     if cell in ([2, 3], [3, 3], [4, 3], [5, 3]):
         boxes = [(195,10,330,41), (128,449,176,467), (264,414,343,437), (134,415,157,434)]
         if cell == [3, 3]:
@@ -50,15 +61,6 @@ def read_detail(frame, cell, recognize):
         boxes = [(415,221,546,253), (346,224,400,243), (482,650,571,674), (355,191,381,211)]
         name = "精选荞愈胶囊"
     elif cell == [1, 1]:
-        # At the Valley hub the capsule may move to column one when stock reaches capacity.
-        try:
-            capsule = read_regions(frame, [(119,220,250,253), (50,224,104,243),
-                                           (192,650,276,674), (59,191,85,211)], recognize)
-        except ValueError:
-            capsule = None
-        if (capsule and capsule[0]=="精选荞愈胶囊" and capsule[3]=="50"
-                and re.fullmatch(r"仓储[0-9]{1,5}",capsule[2])):
-            return [capsule[0],capsule[1],capsule[2][2:],capsule[3]]
         boxes = [(121,220,308,252), (49,224,109,242), (216,623,284,653), (54,192,91,211)]
         name = "灼铜装备原件"
     elif cell in ([2, 1], [4, 1]):

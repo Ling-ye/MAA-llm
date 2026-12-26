@@ -267,17 +267,24 @@ def refill_seeds(client,journal):
     old_counts=warehouse_counts(frame) if warehouse(frame) else {}
     if warehouse(frame):
         from time import sleep
-        sleep(.45)
-        fresh = client.frame()
-        latest = warehouse_counts(fresh) if warehouse(fresh) else {}
-        if not old_counts or latest.keys() != old_counts.keys() or any(
-                new > old_counts[slot] or (new < old_counts[slot] and
-                not matching_slot_icon(frame, fresh, slot)) for slot,new in latest.items()):
+        # Background sowing can shift every slot between two frames.
+        for _ in range(5):
+            sleep(.45)
+            fresh = client.frame()
+            if not warehouse(fresh):
+                raise RuntimeError("Seed warehouse closed before refill")
+            if refill_view(fresh) != ready:
+                raise RuntimeError("One-touch seed control changed before refill")
+            latest = warehouse_counts(fresh)
+            if old_counts and latest.keys() == old_counts.keys():
+                if any(new > old_counts[slot] or (new < old_counts[slot] and
+                        not matching_slot_icon(frame, fresh, slot)) for slot,new in latest.items()):
+                    raise RuntimeError("Seed warehouse changed before refill")
+                break
+            frame, old_counts = fresh, latest
+        else:
             raise RuntimeError("Seed warehouse still loading or changing; review before refill")
         old_counts = latest
-        live = refill_view(fresh)
-        if live != ready:
-            raise RuntimeError("One-touch seed control changed before refill")
         frame = fresh
 
     def increase(image):

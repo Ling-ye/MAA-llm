@@ -1,5 +1,7 @@
 # 日常中断和活动空档处理
 
+遇到并行启动、动态货位或补领问题，先看[补跑核对](DAILY-RECOVERY-NOTES.md)。
+
 先读 [调度规则](SCHEDULED-DAILY.md)。保留原游戏日、派发权和全部回执，已提交、未知、部分完成都不可按空白日重跑。下面的命令仅说明已授权阶段的用法。读数、预约、提交、验收分开记录。
 
 ## 明日方舟芯片组周计划
@@ -38,4 +40,4 @@ A 为 PR-A-2 重装、医疗。B 为 PR-B-2 狙击、术师。C 为 PR-C-2 先�
 
 ## 蓝原
 
-按 `ledger_review.seed_route` 单独列出受保护品种。已授权的家园批次使用 `daily --stage home-shop --stage home-refill-seeds --stage home-seed-priority` 预览。历史未决只冻结可确定的同品种，其他品种可按原预算执行。货架完整且仅旧品种受保护时，退出商店后独立验收入仓和播种优先级，保留采购部分完成状态。发现当日未知交易、未识别品种、未清购物篮或不安全页面时停手。保持原有 STOP 和探索暂停。
+按 `ledger_review.seed_route` 单独列出受保护品种。已授权的家园批次使用 `daily --stage home-shop --stage home-refill-seeds --stage home-seed-priority` 预览。同日、跨日未决都冻结对应品种，直至原单可靠核清。货架完整且仅已知品种受保护时，安全退出商店后独立验收入仓和播种优先级，保留采购部分完成状态。无法识别品种时按 `pause_purchases` 暂停采购。其他日常须双帧确认安全页面后继续。新提交结果不明、存在其他未决或未清购物篮时保留现场，不重放。保持原有 STOP 和探索暂停。

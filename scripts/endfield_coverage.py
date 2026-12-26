@@ -164,7 +164,12 @@ def quick_quote(f):
     r,g,b=f.image.getpixel((1112,658))
     need(min(r,g)>200 and b<70,"Self-delivery control changed")
     value=f.one(r"[1-9]\d{3,6}",(1090,594,1256,646),.90)
-    need(f.read((1100,605,1247,638),r"[1-9]\d{3,6}",threshold=.96)==value.text,"Deposit OCR mismatch")
+    # The ticket icon intrudes into the recognition strip for five-digit deposits.
+    if len(value.text) == 5:
+        exact=f.read((1141,604,1247,638),r"[1-9]\d{4}",scales=(3,4,5),threshold=.96)
+    else:
+        exact=f.read((1100,605,1247,638),r"[1-9]\d{3,6}",threshold=.96)
+    need(exact==value.text,"Deposit OCR mismatch")
     deposit=int(value.text)
     bid,remainder=divmod(deposit*10,3)
     shown=f.one(r"\d+(?:\.\d)?万",(1181,146,1279,201),.75).text

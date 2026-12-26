@@ -20,6 +20,8 @@ description: 管理 MAA-llm 的四款游戏日常编排、共享运行目录、�
 
 ## 05:00 四款游戏定时批次
 
+本机若启用[并行开场](../../../docs/DAILY-RECOVERY-NOTES.md#并行开场)，先核对 `open_clients` 的进程与独立日志。每款启动结束后立即接续本款已授权阶段，不等待其余窗口。禁止重复发起已请求的启动。
+
 按 [定时入口与中断接续](../../../docs/SCHEDULED-DAILY.md#定时入口与中断接续) 先核对触发时间、实际目录和同步版本。
 各进程绑定同一私有配置及共享账本。运行 `python scripts/scheduled_daily.py audit` 和 `preflight`，先检查已交付、未决项与原窗口。
 启用 `single_dispatch` 时，以本次 `next` 或 `wait` 返回的 `dispatch_claimed` 为准。遇到 `dispatch_in_progress` 时只核对原进程和原回执，不重复启动或提交。预检不分派。

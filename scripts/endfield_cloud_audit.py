@@ -226,6 +226,16 @@ def checked_step(root, day, step, *, include_post_fight=True, receipt=None):
             submitted = json.loads((run / "request.json").read_text("utf8"))
             if any(submitted.get(k) != report[k] for k in ("step", "game_day", "controller", "commit", "entry")):
                 raise ValueError("Saved request does not match this task receipt")
+    if step == "recover-activity-rewards":
+        from endfield_cloud_vision import recovered_activity, frame
+        if report["entry"]!="CloudClaimOneReviewedDaily" or "request_sha256" not in report:
+            return "partial_activity"
+        final = within(proof["path"], root)
+        if final.stat().st_mtime < (run/"before.png").stat().st_mtime:
+            raise ValueError("Recovery evidence predates submission")
+        facts = dict(recovered_activity(frame(final)), evidence_sha256=proof["sha256"])
+        if report.get("result_review",facts)!=facts or not validate_activity(facts):
+            raise ValueError("Changed recovery evidence")
     if step in ("claim-daily-rewards", "claim-daily-rewards-post-fight"):
         facts = report.get("result_review", {})
         if facts.get("evidence_sha256") != proof["sha256"] or not validate_activity(facts):
@@ -330,9 +340,12 @@ def audit(root, day):
                 state = missing_step_status(root, day, step)
             except (OSError, ValueError, RuntimeError, TypeError, KeyError) as exc:
                 state = "invalid previous route: " + str(exc)
-        except (OSError, ValueError, RuntimeError, TypeError, KeyError) as exc:
+        except (OSError, ValueError, RuntimeError, TypeError, KeyError, ImportError) as exc:
             state = "invalid: " + str(exc)
         checks[step] = state
+    if (checks.get("claim-daily-rewards")=="partial_activity"
+            and checks.get("recover-activity-rewards")=="verified"):
+        checks["claim-daily-rewards"]="verified"
     complete = (regional["verified_complete"] and bool(checks) and
                 all(value in {"verified","verified_supervised"} for value in checks.values()))
     return {"game_day": day, "transport": "cloud", "verified_complete": complete,

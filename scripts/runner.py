@@ -267,6 +267,9 @@ def worker(config, taskfile, directory):
     from asst.asst import Asst
     from asst.utils import InstanceOptionType
     load_options = {}
+    if task["type"] == "Fight" and c.get("fallback_review"):
+        from ark_fallback import terminal_resource
+        load_options["incremental_path"] = terminal_resource(base, directory)
     if (task["type"] == "Infrast" and c.get("operations_stage") == "infrast"
             and c.get("infrast_entry_policy") == "verified-mumu-overview-v1"):
         from ark_infrast import base_entry_resource

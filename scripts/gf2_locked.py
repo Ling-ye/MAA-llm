@@ -269,6 +269,14 @@ def enter_commission(guest):
 
 
 def close_idle_manager(guest):
+    """Manager cleanup is optional. Never mask a verified guest shutdown."""
+    try:
+        return _close_idle_manager(guest)
+    except (Blocked, OSError, RuntimeError, ValueError, KeyError, TypeError) as exc:
+        return {"closed":False, "reason":"manager_close_unconfirmed", "detail":str(exc)}
+
+
+def _close_idle_manager(guest):
     cli = guest.cfg["mumu_cli"]
     with exclusive_lock(guest.root/"state/pipeline.lock"):
         stop(guest.root)

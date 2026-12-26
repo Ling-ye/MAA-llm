@@ -246,6 +246,9 @@ def verify_visual(root, step, image, note, result=None, *, locked=False, receipt
             if any(Path(shot["path"]).stat().st_mtime < (run / "before.png").stat().st_mtime for shot in result["screens"].values()):
                 raise ValueError("A scope screenshot predates this task")
             report["result_review"] = result
+        if step == "recover-activity-rewards":
+            from endfield_cloud_vision import recovered_activity, frame
+            report["result_review"] = dict(recovered_activity(frame(image)), evidence_sha256=proof["sha256"])
         if step in ("claim-daily-rewards", "claim-daily-rewards-post-fight"):
             from endfield_cloud_audit import validate_activity
             validate_activity(result)
@@ -663,7 +666,7 @@ def prior_attempts(root, day, step):
             from endfield_cloud_audit import checked_step
             if checked_step(root, day, outposts.STEP) == "verified":
                 resolved.add(parent_trade)
-    if step in ("currency-highest", "claim-daily-rewards", "claim-daily-rewards-post-fight"):
+    if step in ("currency-highest", "claim-daily-rewards", "claim-daily-rewards-post-fight", "recover-activity-rewards"):
         from endfield_cloud_audit import checked_step
         for phase in ("elastic-sell", navigation.MONITORING):
             parent = attempt_file(root, day, phase)

@@ -1,6 +1,7 @@
 """CN chip-pack rotation, limited to the reviewed MAA supplies stages."""
 from datetime import date,timedelta
 import json
+from pathlib import Path
 
 from ark_rerun import rerun_plan
 from project_paths import config_path,install_path
@@ -17,6 +18,29 @@ CHIPS={
 }
 OPEN=("AB","BD","CD","AC","AB","BCD","ACD")
 COST=36
+TERMINAL_SHA="2d9622694845951922c319690e221d0cf0912135305cc6d4b2c84a1eca8c609d"
+
+
+def terminal_resource(maa_dir, directory):
+    """Keep chip navigation in Terminal even when the home theme differs."""
+    from ark_infrast import TASKS_SHA, pinned_bytes
+    root = Path(maa_dir) / "resource"
+    need(not (root / "tasks.json").exists(), "Legacy MAA task override")
+    pinned_bytes(root / "tasks/tasks.json", TASKS_SHA)
+    pinned_bytes(root / "tasks/UiTheme/Terminal.json", TERMINAL_SHA)
+    overlay = Path(directory) / "chip-navigation"
+    tasks = overlay / "resource/tasks"
+    tasks.mkdir(parents=True, exist_ok=False)
+    nodes = {
+        "Terminal-Entry": {"next":["TerminalDefault","ReviewedTerminalLabel"], "onErrorNext":[]},
+        "ReviewedTerminalLabel": {
+            "algorithm":"OcrDetect", "text":["终端","TERMINAL","TERMiNAL"], "fullMatch":True,
+            "roi":[850,70,394,135], "action":"ClickSelf", "postDelay":3000,
+            "maxTimes":1, "next":["Stop"], "onErrorNext":[],
+        },
+    }
+    (tasks / "chip-entry.json").write_text(json.dumps(nodes, ensure_ascii=False), encoding="utf8")
+    return overlay
 
 
 def rotation(day):
@@ -44,12 +68,13 @@ def plan(now=None):
 
 def home_sanity(frame):
     frame.reject_prompt()
-    frame.one("TERMINAL",(850,70,1244,205))
-    frame.one("OPERATOR",(975,288,1266,415))
+    frame.one("(?i)TERMINAL",(850,70,1244,205))
+    frame.one("(?i)OPERATOR",(975,288,1266,415))
     frame.one("采购中心",(730,383,981,485))
     frame.one(r"理智/[1-9]\d{1,2}",(695,208,944,289))
-    value=frame.one(r"[0-9]{1,3}",(700,112,885,221),.95)
-    need(frame.read(value.box,r"[0-9]{1,3}")==value.text,"Sanity readings disagree")
+    value=frame.one(r"[0-9]{1,3}",(700,112,885,221),.93)
+    box=(746,131,872,222) if len(value.text)==3 else value.box
+    need(frame.read(box,r"[0-9]{1,3}")==value.text,"Sanity readings disagree")
     return int(value.text)
 
 

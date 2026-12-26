@@ -298,8 +298,22 @@ def check_tracked(scope, pid, parent):
 def tracked_log(directory, before, after):
     """Read a single bounded log. Never splice partial events from different processes."""
     import gzip
+    def lines(stream):
+        remaining = 256 * 1024 * 1024
+        for raw in stream:
+            remaining -= len(raw)
+            if remaining < 0:
+                raise ValueError("Oversized monitoring log")
+            if b"[msg=" in raw:
+                yield raw.decode("utf8", errors="replace").rstrip()
+
     active = directory/"maafw.log"
-    events = events_from_log(active, before, after) if active.exists() else []
+    events = []
+    if active.exists():
+        if active.resolve(strict=True).parent != directory.resolve() or active.stat().st_size > 256*1024**2:
+            raise ValueError("Unexpected active monitoring log")
+        with active.open("rb") as stream:
+            events = parse_events(lines(stream), before, after)
     if events:
         return events
     candidates = sorted((p for p in directory.glob("maafw.bak.*.log.gz")
@@ -309,14 +323,6 @@ def tracked_log(directory, before, after):
     log = candidates[0]
     if log.resolve(strict=True).parent != directory.resolve() or log.stat().st_size > 32_000_000:
         raise ValueError("Unexpected monitoring archive")
-    def lines(stream):
-        remaining = 256 * 1024 * 1024
-        for raw in stream:
-            remaining -= len(raw)
-            if remaining < 0:
-                raise ValueError("Oversized monitoring archive")
-            if b"[msg=" in raw:
-                yield raw.decode("utf8",errors="replace").rstrip()
     with gzip.open(log, "rb") as stream:
         return parse_events(lines(stream), before, after)
 

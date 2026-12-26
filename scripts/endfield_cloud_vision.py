@@ -131,6 +131,31 @@ def tail(report, run):
     return result
 
 
+def recovered_activity(image):
+    """Verify the five checkmarks, independently of the textual claim summary."""
+    import cv2
+    import numpy as np
+    lines = words(image)
+    if not (any("行动手册" in t and x < 100 and y < 50 for x,y,t in lines)
+            and any(t=="日常" and 125<=y<=170 for _,y,t in lines)):
+        raise ValueError("未识别行动手册日常页")
+    boxes = [(228,550,298,579)] + [(251,223+64*i,302,249+64*i) for i in range(5)]
+    crops = [cv2.resize(image[y:b,x:r],None,fx=scale,fy=scale)
+             for x,y,r,b in boxes for scale in (3,4)]
+    values,_ = engine().text_rec(crops)
+    expected = [str(n) for n in (100,100,80,60,40,20) for _ in range(2)]
+    if len(values)!=len(expected) or any(v!=want or not c>=.90 for (v,c),want in zip(values,expected)):
+        raise ValueError("未核实满活跃及五档数值")
+    white = np.min(image,axis=2)>190
+    for y in range(236,493,64):
+        # Both arms of the white tick plus the dark interior, never the gift icon.
+        if not (all(white[y+dy-1:y+dy+2,x-1:x+2].mean()>.45
+                    for x,dy in ((197,0),(202,5),(208,1),(214,-5)))
+                and white[y-7:y-3,199:205].mean()<.25):
+            raise ValueError("未核实五档领取勾选")
+    return {"activity":100,"claimed_tiers":[20,40,60,80,100]}
+
+
 def activity(image):
     lines = words(image)
     title, confidence = engine().text_rec([image[15:45,52:139].copy()])[0][0]

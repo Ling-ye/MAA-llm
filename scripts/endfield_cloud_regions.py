@@ -567,7 +567,7 @@ def search_material(root,src,node,reference):
     from endfield_valley_transfer import NODES,WULING
     from endfield_cargo_review import inspect_saved
     if node in NODES:
-        expected,cells="精选荞愈胶囊",((1,1),(5,1))
+        expected,cells="精选荞愈胶囊",((1,1),(2,1),(5,1))
     elif node in WULING:
         expected,cells="赤铜耐压罐（惰气）",((1,3),(2,3),(3,3))
     else:

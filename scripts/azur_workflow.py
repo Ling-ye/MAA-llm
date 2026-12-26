@@ -16,6 +16,28 @@ ACTIVITY_REWARDS = ("daily-activity", "weekly-activity")
 # Known isolated transaction: already-submitted one-click reseeding. Do not
 # generalize this exception to unknown purchases, battles or reward claims.
 SEPARATE_ACTIVITY_PENDING = frozenset({"home-refill-seeds"})
+SEED_INDEPENDENT = frozenset({
+    "weapon-dungeon", "harvest", "home-crop-harvest", "home-mill", "home-workshop",
+    "free-gift", "home-refill-seeds", "home-seed-priority", "home-feed-bobo",
+    "travelogue", *ACTIVITY_REWARDS,
+})
+
+
+def seed_recovery_ready(client, stage):
+    from azur.daily_tasks import activity_recovery_surface
+    from azur.seeds import shop_open, quote, single_item_mode, close_receipt_point
+
+    def surface(frame):
+        if shop_open(frame):
+            if (stage == "home-shop" and not close_receipt_point(frame)
+                    and (single_item_mode(frame) or (False,))[0] and not quote(frame)["button"]):
+                return "shop"
+            return None
+        page = activity_recovery_surface(frame)
+        return page if page == "field" or stage in ACTIVITY_REWARDS else None
+
+    first = surface(client.frame())
+    return bool(first and surface(client.frame()) == first)
 
 
 def unresolved_daily(journal):
@@ -33,8 +55,11 @@ def run_daily(client, stages, *, startup=None, definitions=None, activity_only=F
     journal = Journal("daily-" + game_day())
     results = {}
     halted = None  # Hard stop for unverified surfaces after a failed navigation.
+    shop_blocked = False
+    if any(row.get("mutation_open") for row in journal.rows.values()):
+        halted = "奇波因子突变界面待处理，保留现场"
     if startup is not None:
-        if activity_only or unresolved_daily(journal):
+        if halted or activity_only or unresolved_daily(journal):
             startup["stow_companion"] = {
                 "status": "skipped",
                 "reason": "activity_only" if activity_only else "earlier_transaction_unresolved",
@@ -45,10 +70,16 @@ def run_daily(client, stages, *, startup=None, definitions=None, activity_only=F
     for capability in selected:
         stage = capability.name
         pending = unresolved_daily(journal)
+        prior_pending = pending
+        seed_only = bool(pending) and all(
+            k=="home-shop" or (k.startswith("seed/") and len(k.split("/")) >= 4)
+            for k in pending)
+        separate_seed = (seed_only and (stage in SEED_INDEPENDENT or stage=="home-shop")
+                         or shop_blocked and not pending and stage in SEED_INDEPENDENT)
         recover_activity = stage in ACTIVITY_REWARDS and (activity_only or bool(pending))
         shop_after_refill = stage == "home-shop" and pending == {"home-refill-seeds"}
         independent_home = stage in ("home-workshop", "home-feed-bobo") and pending == {"home-refill-seeds"}
-        if halted or (pending and not (shop_after_refill or independent_home or
+        if halted or (pending and not (separate_seed or shop_after_refill or independent_home or
                 recover_activity and pending <= SEPARATE_ACTIVITY_PENDING)):
             results[stage] = {
                 **(journal.rows[stage] if stage in pending else {}),
@@ -57,6 +88,17 @@ def run_daily(client, stages, *, startup=None, definitions=None, activity_only=F
             }
             continue
         try:
+            if separate_seed:
+                if stage == "home-shop":
+                    from azur.seeds import seed_route
+                    route = seed_route(journal)
+                    if route["strategy"] == "pause_purchases":
+                        results[stage] = {"status":"skipped","reason":route["reason"],"input_sent":False}
+                        continue
+                if not seed_recovery_ready(client, stage):
+                    results[stage] = {"status":"blocked","reason":"Unsettled seed shop or unsafe recovery page",
+                                      "input_sent":False}
+                    continue
             if independent_home:
                 from azur.daily_tasks import activity_recovery_surface
                 if not all(activity_recovery_surface(client.frame()) == "field" for _ in range(2)):
@@ -71,11 +113,13 @@ def run_daily(client, stages, *, startup=None, definitions=None, activity_only=F
                 if surface not in ("field", "shop") or shop_surface(client.frame()) != surface:
                     results[stage] = {"status":"blocked","reason":"Seed purchase needs a stable field or seed shop outside the pending warehouse"}
                     continue
-            if recover_activity and not activity_recovery_ready(client):
+            if recover_activity and not separate_seed and not activity_recovery_ready(client):
                 halted = "Activity recovery needs a stable safe field or a verified activity tab; no input sent"
                 results[stage] = {"status": "blocked", "reason": halted}
                 continue
             results[stage] = capability.run(client, journal)
+            if stage=="home-shop" and results[stage]["status"]=="blocked":
+                shop_blocked = True
             if stage=="home-shop" and results[stage]["status"]=="partial" and not results[stage].get("shelf_closed"):
                 halted="Seed shelf unresolved. Do not navigate into the warehouse from a basket."
             if results[stage].get("mutation_open"):
@@ -88,8 +132,9 @@ def run_daily(client, stages, *, startup=None, definitions=None, activity_only=F
                               "reason": str(exc)}
             pending = unresolved_daily(journal)
             if pending:
-                # Preserve every pending record. Only the next iteration may
-                # consider isolated activity, with its own positive page gate.
+                if any(k.startswith("seed/") for k in pending - prior_pending):
+                    halted = "New seed transaction unresolved. Review the original order and page."
+                # Preserve pending receipts. Independent actions have their own page gate.
                 continue
             if recover_activity:
                 halted = "Activity navigation did not settle; no further input"
@@ -135,6 +180,7 @@ def main(argv=None):
     assets.add_argument("--exploration", action="store_true", help="include the pinned rhythm detector")
     assets.add_argument("--download", action="store_true")
     daily = sub.add_parser("daily")
+    daily.add_argument("--login-only", action="store_true", help="enter the daily session without playing any stage")
     daily.add_argument("--stage", choices=tuple(catalog()), action="append", help="select daily stages in order; repeat to compose")
     daily.add_argument("--finish-activity", action="store_true",
                        help="recheck daily and weekly rewards after selected home stages")
@@ -309,9 +355,14 @@ def main(argv=None):
         stages = [args.stage] if args.stage else list(WORLD[:-1])
     else:
         from azur.daily_return import STAGE as FINAL_RETURN
+        if args.login_only and (not args.start or args.stage or args.close_on_finish
+                                or args.finish_activity or args.activity_only_recovery):
+            parser.error("--login-only requires --start without daily stages or closing")
         if args.activity_only_recovery and (args.stage or args.start or args.close_on_finish or args.finish_activity):
             parser.error("Activity recovery uses the existing window only; no --stage, --start or --close-on-finish")
         stages = list(ACTIVITY_REWARDS) if args.activity_only_recovery else (args.stage or list(DAILY))
+        if args.login_only:
+            stages = []
         if args.finish_activity:
             if not args.stage or not any(name.startswith("home-") or name == "harvest" for name in stages):
                 parser.error("--finish-activity needs an explicit home stage")
@@ -355,9 +406,15 @@ def main(argv=None):
     try:
         closing = None
         startup = None
+        if not is_world and args.start:
+            current = Journal("daily-"+game_day())
+            if unresolved_daily(current) or any(row.get("mutation_open") for row in current.rows.values()):
+                raise RuntimeError("Review pending daily actions before entering the session")
         with connect(is_world, start=args.start,
                      verify_patrol_area=is_world and args.stage == "rare",
                      allow_daily_under_exploration_pause=getattr(args, "while_exploration_paused", False)) as client:
+            if not is_world and args.login_only:
+                return {"status":"session_open","stages":{},"tasks_executed":False}, 0
             if is_world:
                 from azur.world import explore
                 results = {}

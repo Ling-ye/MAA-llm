@@ -195,7 +195,25 @@ def review(root,day,*,audited=None):
         batch = record.get("currency_batch",{})
         remaining = record["result_review"]["sanity_remaining"]
         detail = f'{batch["count"]} 场，{batch["sanity_start"]}→{remaining}' if batch else f'剩余 {remaining}'
-        row("理智","五级金币之祝，单倍",detail)
+        from endfield_cloud_audit import checked_step
+        repeats = sorted((root/"state").glob(f"endfield-cloud-{day}-currency-highest-repeat-*.attempt.json"),
+                         key=lambda p:p.stat().st_mtime)
+        unresolved = []
+        seen = {record["run"]}
+        for path in repeats:
+            try:
+                if checked_step(root,day,step,receipt=path) != "verified":
+                    raise ValueError("未完成验收")
+                extra = read(path)
+                if extra["run"] in seen:
+                    raise ValueError("重复批次")
+                seen.add(extra["run"])
+                batch = extra["currency_batch"]
+                detail += f'，补跑{batch["count"]}场，{batch["sanity_start"]}→{extra["result_review"]["sanity_remaining"]}'
+            except ERRORS:
+                unresolved.append(path.name)
+        row("理智","五级金币之祝，单倍",detail,"补跑结果" if unresolved else "",
+            "补跑回执不完整或未核实，禁止重放" if unresolved else "")
     else:
         group("理智","五级金币之祝",{step:"单倍结算"})
 

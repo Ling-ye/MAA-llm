@@ -154,6 +154,8 @@ def enter_shop(client):
     from azp.vision import is_confirm_dialog
     frame=client.frame()
     if shop_open(frame):
+        if close_receipt_point(frame) or quote(frame)["button"]:
+            raise RuntimeError("Review the open seed basket or reward first")
         if (single_item_mode(frame) or (False,))[0] and not quote(frame)["button"]:
             return
         client.key("esc")
@@ -310,23 +312,36 @@ def verify_purchase(quoted, remaining, counts, units, cost, stock_verified=False
         raise RuntimeError("No seed quantity or matching stock change on the purchase receipt")
 
 
-def held_seed_names(journal):
-    """An older pending purchase protects its item even after the daily stock resets."""
+def pending_product(key, row):
+    """Only a complete order title matching the recorded SKU identifies a hold."""
+    intent = row.get("intent")
+    item = intent.get("item") if isinstance(intent, dict) else None
+    match = re.fullmatch(r"([\u4e00-\u9fff]+种子)(?:[*×xX]?[1-9]\d*)?", item) if isinstance(item,str) else None
+    if not match or not key.startswith("seed/" + match[1] + "/"):
+        raise RuntimeError("Cannot identify unresolved seed order: " + key)
+    return match[1]
+
+
+def held_seed_names(journal, *, reserved=None):
+    """Read every earlier game day plus the current in-memory journal under the game lock."""
     from .state import unresolved_keys
     held = set()
-    for path in journal.path.parent.glob("daily-????-??-??.json"):
-        if path.name >= journal.path.name:
-            continue
-        rows = json.loads(path.read_text("utf-8-sig"))
+
+    def collect(rows, exclude=None):
+        if not isinstance(rows,dict) or any(not isinstance(row,dict) for row in rows.values()):
+            raise RuntimeError("Invalid seed order ledger")
         for key in unresolved_keys(rows):
+            if key == exclude:
+                continue
             if key == "home-shop":
                 raise RuntimeError("Unresolved seed shop submission without a single product")
-            if not key.startswith("seed/"):
-                continue
-            name = seed_name(rows[key].get("intent", {}).get("item", ""))
-            if not name or name != key.split("/")[1]:
-                raise RuntimeError("Cannot identify a previous unresolved seed order")
-            held.add(name)
+            if key.startswith("seed/"):
+                held.add(pending_product(key, rows[key]))
+
+    collect(journal.rows, reserved)
+    for path in journal.path.parent.glob("daily-????-??-??.json"):
+        if path.name < journal.path.name:
+            collect(json.loads(path.read_text("utf-8-sig")))
     return held
 
 
@@ -336,6 +351,8 @@ def buy_offer(client,journal,frame,offer,quantity):
     from .state import frame_file
     price, stock = offer["price"], offer["stock"]
     key=f"seed/{offer['name']}/{offer['limit']}/{price}"
+    if offer["name"] in held_seed_names(journal):
+        raise RuntimeError("Unresolved purchase for this seed")
     while key in journal.rows:
         journal.require_resolved(key)
         prior=journal.rows[key]
@@ -374,16 +391,25 @@ def buy_offer(client,journal,frame,offer,quantity):
     def purchase():
         if journal.path.stem != "daily-"+game_day():
             raise RuntimeError("Game day changed before seed checkout")
-        if seed_name(q["name"]) in held_seed_names(journal):
-            raise RuntimeError("Older unresolved purchase for this seed")
+        # submit() has now reserved this exact order. Reject any concurrent ledger change.
+        if (json.loads(journal.path.read_bytes()) != journal.rows
+                or journal.rows[key].get("status") != "pending"
+                or journal.rows[key].get("intent") != intent
+                or offer["name"] in held_seed_names(journal, reserved=key)):
+            raise RuntimeError("Seed ledger changed during reservation")
         client.click(q["button"])
-        reward=client.wait(close_receipt_point,description="seed purchase reward")
+        reward=client.wait(close_receipt_point,timeout=25,description="seed purchase reward")
         frame_file(reward,Path(journal.rows[key]["evidence"])/"reward.png")
         counts=[int(m[1].replace(",","")) for v,_ in texts(reward,(235,541,1695,658))
                 if (m:=re.fullmatch(r"[*×xX]?(\d[\d,]*)",v))]
-        client.click(close_receipt_point(reward))
+        time.sleep(1.6)
+        live_reward=client.wait(close_receipt_point,timeout=12,description="stable reward")
+        first, last = close_receipt_point(reward), close_receipt_point(live_reward)
+        if not first or not last or math.dist(first,last)>3:
+            raise RuntimeError("Seed reward control changed before dismissal")
+        client.click(last)
         listing=client.wait(lambda im: shop_open(im) and not close_receipt_point(im),
-                            description="seed shelf after reward")
+                            timeout=24,description="seed shelf after reward")
         after=balance_reading(listing)
         stock_verified = False
         if not counts:
@@ -401,17 +427,22 @@ def buy_offer(client,journal,frame,offer,quantity):
 
 def seed_route(journal):
     from .state import unresolved_keys
-    held=sorted(held_seed_names(journal))
     pending=sorted(unresolved_keys(journal.rows))
+    try:
+        held=sorted(held_seed_names(journal))
+    except (OSError, ValueError, RuntimeError) as exc:
+        return {"held_products":[], "unresolved_today":pending, "stages_to_review":[],
+                "strategy":"pause_purchases", "reason":str(exc)}
+    other = [key for key in pending if not key.startswith("seed/")]
     stages=["home-shop","home-refill-seeds","home-seed-priority"]
     return {"held_products":held, "unresolved_today":pending,
-            "stages_to_review":[] if pending else [k for k in stages if
+            "stages_to_review":[] if other else [k for k in stages if
                 journal.rows.get(k,{}).get("status")!="verified"],
             "strategy":"hold_named_products_only" if held else "normal"}
 
 
 def can_leave_shelf(issues, continuous, pages):
-    # A historic item hold is not an open basket in the current session.
+    # A held product does not prove that today's basket is empty.
     return bool(continuous and pages and issues and all(
         issue.get("reason")=="older unresolved purchase" for issue in issues))
 
@@ -420,15 +451,15 @@ def buy_seeds(client, journal):
     from uuid import uuid4
     from .seed_shelf import clipped_row_below, merge_catalog, move_shelf, shelf_cards
     from .state import frame_file
-    for key in journal.rows:
-        if key.startswith("seed/"):
-            journal.require_resolved(key)
     previous = journal.rows.get("home-shop", {})
     if (previous.get("status") == "verified" and previous.get("catalog")
             and not previous.get("unread_cards") and not previous.get("unaffordable")
             and all(card["state"] in ("sold","locked","other") for card in previous["catalog"])):
         return {**previous, "already_recorded": True}
-    held = held_seed_names(journal)
+    try:
+        held = held_seed_names(journal)
+    except (OSError, ValueError, RuntimeError) as exc:
+        return {"status":"blocked","reason":str(exc),"input_sent":False}
     enter_shop(client)
     frame=ensure_shop_mode(client)
     if quote(frame)["button"]:
@@ -455,6 +486,9 @@ def buy_seeds(client, journal):
         for offer in cards:
             title=offer["name"] or offer["label"]
             if offer["state"] in ("sold","locked"):
+                continue
+            if offer["name"] in held:
+                issues.append({"title":title, "reason":"older unresolved purchase", "stock":offer["stock"]})
                 continue
             detail=None
             if offer["state"] == "inspect" or (offer["state"]=="available" and not offer["name"]):
@@ -528,7 +562,7 @@ def buy_seeds(client, journal):
         leaving=exit_home_ranch()
         if not leaving["ok"]:
             client.wait(world,timeout=12,description="outdoor HUD after the first home exit")
-    return {**result,"shelf_closed":True}
+    return journal.save("home-shop", **{**result, "shelf_closed":True})
 
 
 def reconcile_shelf(journal, *, execute=False):

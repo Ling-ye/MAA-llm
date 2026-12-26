@@ -219,7 +219,7 @@ def capped_valley_capsules(before, quote, review):
             and review.get("capped_inventory_reviewed") is True
             and review.get("same_material_reviewed") is True
             and review.get("same_quote_reopened") is True
-            and review.get("box_value")==size and review.get("cell")==[1,1])
+            and review.get("box_value")==size and review.get("cell") in ([1,1],[2,1]))
 
 
 def confirmed_capped_quote(root, target, before, quote, *, growing=False, canisters=False):
@@ -269,7 +269,7 @@ def confirmed_capped_quote(root, target, before, quote, *, growing=False, canist
                 or e.stamp(images["item_identity"]["captured_at"]).timestamp() <= (run/"after.png").stat().st_mtime):
             return False
         manifest=e.contained(root,before["supporting_evidence"]["item_identity"]["path"]).with_name("inspection.json")
-        if json.loads(manifest.read_bytes()).get("cell") != [1,1]:
+        if json.loads(manifest.read_bytes()).get("cell") != review["cell"]:
             return False
     if growing and not growing_parts(root, before, quote):
         return False
@@ -290,12 +290,34 @@ def confirmed_capped_quote(root, target, before, quote, *, growing=False, canist
                 return False
             regions = [(40,125,143,250),(86,593,385,682)] if src=="before" else [(0,70,135,134),(1100,608,1210,630),(692,125,1252,361)]
             if valley and src=="before":
-                # The first card has an animated outline. Match the selected count,
+                # The selected card has an animated outline. Match the selected count,
                 # capsule, stock, full gauge and slider independently inside it.
-                regions=[(53,146,109,171),(53,168,106,208),(55,225,101,241),
+                dx=74*(review["cell"][0]-1)
+                regions=[(53+dx,146,109+dx,171),(53+dx,168,106+dx,208),(55+dx,225,101+dx,241),
                          (1100,94,1254,137),(86,593,385,682),(133,608,316,676)]
             elif valley:
-                regions.extend([(1100,590,1258,634),(692,361,1252,454)])
+                regions.append((1100,590,1258,634))
+                fourth=(692,361,1252,454)
+                if max(ImageStat.Stat(diff.crop(fourth)).mean)>2:
+                    from daily_vision import Frame
+                    from endfield_coverage import quick_quote
+                    import numpy as np
+                    a,b=[Frame(p.read_bytes(),"endfield") for p in (run/"after.png",e.contained(root,dst["evidence"]["path"]))]
+                    for pic in (a,b):
+                        if (len(pic.find("查看位置",(1050,135,1160,460)))!=2
+                                or pic.find(".+",(770,283,1260,455),.74)
+                                or pic.one(str(quote["quick_quote"]["deposit"]),(1110,598,1249,641)).score<.97):
+                            return False
+                    # First capture is during the button animation. Both deposits
+                    # must match above, only the reopened quote can authorize input.
+                    if quick_quote(b)["deposit"]!=quote["quick_quote"]["deposit"]:
+                        return False
+                    # Inactive empty rows show moving diagonal stripes. Require
+                    # the same blank placeholder and both bid rows above.
+                    left,right=[np.asarray(pic.image.crop(fourth),float) for pic in (a,b)]
+                    if (np.mean(abs(left-right))>4 or min(left.std(),right.std())<5 or
+                            np.corrcoef(left.flatten(),right.flatten())[0,1]<.96):
+                        return False
             if any(max(ImageStat.Stat(diff.crop(box)).mean)>2 for box in regions):
                 return False
     return True
