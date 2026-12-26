@@ -8,7 +8,7 @@
   "expected_version": "v6.22.0",
   "task_timeout_seconds": 3600,
   "fight": {
-    "enabled": true,
+    "enabled": false,
     "stage": "TL-9",
     "times": 100
   },

@@ -1,5 +1,7 @@
 # 运行说明
 
+活动结束、回响自选、监测传送失败或跨日种子订单，请先看[恢复入口与芯片组轮换](DAILY-RECOVERY.md)。
+
 查看[三款游戏的补充任务](DAILY-COVERAGE.md)，按页面核验方舟周剿灭和会客室、少前 2 周期与活动、终末地周常和调度券余量。补充项与基础日常分开汇报。
 
 终末地按需[大世界探索与锁屏实测](ENDFIELD-EXPLORATION.md)使用独立点位账本。探索与每日任务互斥，不修改定时清单。
@@ -54,7 +56,7 @@ python scripts/ark_operations_v2.py
 python scripts/ark_operations_v2.py --stage recruit --execute --page-probe <刚核验的四槽页探针JSON>
 ~~~
 
-启动模拟器需要另外添加 --launch-emulator。runner 仅做基础任务、TL-9、允许的好友访问和奖励；公招、换班、信用购物使用 v2。逐槽核对是公招必做环节，禁止加急；无并行公招操作时，按方舟 Skill 核对当前空槽后即可执行。禁止把旧 operations、accelerated、补打战斗拼成另一次日常。
+启动模拟器需要另外添加 --launch-emulator。runner 仅做基础任务、已授权的芯片组、允许的好友访问和奖励；公招、换班、信用购物使用 v2。逐槽核对是公招必做环节，禁止加急；无并行公招操作时，按方舟 Skill 核对当前空槽后即可执行。禁止把旧 operations、accelerated、补打战斗拼成另一次日常。
 
 v2 固定顺序：Recruit → Infrast(mode=0 全设施集合) → Mall → Award。整批入口只预览；实机分阶段执行，基建在 [已核对的基建总览](MAA-NATIVE-DAILY.md#明日方舟的实际入口) 用 `--infrast-overview-probe` 交给 MAA，不再从主题首页启动。
 公招先核四槽及待聘标签。普通招募至多补 4 槽，3/4/5 星九小时，只用免费联络，跳过高级资深槽，不加急。首页误入设置按[导航复核](MUMU-DAILY.md#主题首页误入界面配置时)处理。执行后以四槽倒计时和许可差额验收。
@@ -127,7 +129,7 @@ python scripts/endfield_safe.py --transport pc --record-verification scripts/run
 - games.gf2.receipt 引用已验证的基础/每日总结，包含 day、verified、daily_reward_verified、daily_activity、daily_goal 与 PNG。supplemental attempt 还需 cooking_completed、tea_completed、watering_completed、partial_verified 和当日证据；games.gf2.breakthrough_receipt 或突破 attempt 必须绑定最高突破扫荡 summary，包含 verified=true、highest_sweepable_breakthrough_verified=true、natural_or_levelup_stamina_only=true 与实际 PNG，不能重复扫荡。
 - games.endfield.receipt 引用 daily summary；regional_supplement.environment_monitoring / stock_sell / stock_buy 的 receipt 指向对应阶段 summary，包含正确 phase、automation_succeeded=true、verified=true 和 PNG。
 
-daily_pipeline prepared 对方舟还须 --stage-reviewed --stage-evidence <TL-9图>，run 会传递对应的阶段/画面证据；prepared/run/collect/verified/closed 只管理各游戏的基础生命周期，补充阶段由监督者调用并补充明确链接；它不是自动串联所有步骤的全自动入口。不要为了推进状态而把未观察的值填成 true。
+方舟关闭战斗时，daily_pipeline prepared 仅需新鲜首页证据。芯片组走独立入口。prepared/run/collect/verified/closed 只管理各游戏的基础生命周期，补充阶段由监督者调用并补充明确链接；它不是自动串联所有步骤的全自动入口。不要为了推进状态而把未观察的值填成 true。
 
 ## 收尾
 
@@ -156,7 +158,7 @@ Windows 锁屏不作为明日方舟的统一否决条件。仅官方服 MuMu 的
 - 冷启动命令返回 0 仅表示请求已接受，不是 Android 或游戏就绪。已有实例必须复用，启动后有界等待真实 Android 状态。
 - 核对实例实际 ADB host/port 与配置的 loopback serial 完全一致，再检查 get-state=device、官方包存在、通过二进制 exec-out screencap -p 得到新鲜可解码 guest PNG。不得改选其他在线设备。
 - 监督者须实际看到已登录主页；标题页、加载页、黑白屏、卡死、缺失/过期画面或身份不明都不能开始消费型日常。静态主页可能正常，不能仅因两个 PNG 哈希相同就断言卡死；结合加载进展、响应及观察时间判断，无法判断则停止。
-- 锁屏时 TL-9 审核与 v2 主页证据也必须来自 guest；PNG 格式、窗口/进程存在或 MAA 回调不代替视觉验收。
+- 锁屏时芯片组审核与 v2 主页证据也必须来自 guest；PNG 格式、窗口/进程存在或 MAA 回调不代替视觉验收。
 - 少前 2 与终末地的显式旧 Win32 路径仍须实时验证桌面和前台窗口；其默认 MuMu 路径用新鲜 guest 证据，不自动回退 PC。少前 2 的 MuMu ADB 锁屏需当前 [guest 证据](MUMU-ADB.md)，真实整链路锁屏日常尚未验收；终末地 MuMu 登录后的任务尚未验收。
 
 `scripts/session_readiness.py` 是无 I/O 的监督决策函数，调用方传入独立实时观察；不是系统探针，不会启动、点击、截图或自动验收，也没有替代现有执行入口的门禁。它按游戏返回缺少的条件，仅所有条件通过后才能继续原阶段审核。离线测试不证明锁屏下整套日常已实测成功。

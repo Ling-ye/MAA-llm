@@ -5,6 +5,8 @@ description: 在官方云蓝原窗口监督家园种子采购与收获、活跃�
 
 # 云蓝原
 
+先看[种子订单隔离](../../../docs/DAILY-RECOVERY.md)和 seed_route。不能把单一旧品种未决当成整日采购和入仓均不可执行。
+
 两图探索中断先看[恢复步骤](../../../docs/AZUR-EXPLORATION.md#从中断恢复)。已复核仍无法归因的单个旧挑战可用 `world --full-explore --defer-challenge MAP/ID` 预览，核对原回执与当次授权。保留未决状态、暂缓同类挑战。`remaining_blockers` 非空时不得启动。人工接管或重复登录时停手，待交还控制权。远程桌面断开后的静帧等待与锁屏验收分别报告。
 
 汇报时按运行编号核对[本轮统计](../../../docs/AZUR-EXPLORATION.md#区分本轮和当天累计)，区分点位 `run_sites`、补扫 `run_scan` 与当天累计 `visited`。扫描未发现目标不算开箱。

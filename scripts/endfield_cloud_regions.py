@@ -143,6 +143,22 @@ def inspection_overrides(page):
     return {"ResourceRecycleClickCollectPrompt" + recycle[page]: {"next": []}} if page in recycle else {}
 
 
+def recycle_navigation(page):
+    # The upstream reminder matches both maps. Check the region before
+    # selecting a tab so a Wuling HUD cannot finish a Valley inspection.
+    suffix,title={"recycle-valley":("ValleyIV","四号谷地"),"recycle-wuling":("Wuling","武陵")}[page]
+    area={"recognition":"OCR","roi":[15,6,316,44],"expected":[title]}
+    reminder="ResourceRecycleClickReminder"+suffix
+    tab="ResourceRecycleClickCollectPrompt"+suffix
+    target="SceneEnterMapValleyIVValleyPass" if suffix=="ValleyIV" else "SceneEnterMapWulingQingboStockade"
+    result={"ResourceRecycleStation"+suffix+"Start":{"next":[tab,reminder,"[JumpBack]"+target]}}
+    for key,text,roi,successor in ((reminder,"事务提醒",[14,32,137,62],[tab]),
+                                  (tab,"采集提示",[168,28,124,71],[])):
+        result[key]={"recognition":"And","all_of":[area,{"recognition":"OCR","roi":roi,"expected":["^"+text+"$"]}],
+                     "action":"Click","box_index":1,"next":successor,"post_delay":900,"on_error":[],"max_hit":1}
+    return result
+
+
 def leave_ticket_menu():
     # A region switch can leave this overlay open above the native navigation menu.
     name = "DotLeaveVerifiedRegionalPage"
@@ -265,7 +281,7 @@ def read_recycle_reminder(region, frame, ocr):
             or frame[55:70,180:278,:3].mean() < 140):
         raise ValueError("Exact regional map and selected gathering tab required")
     rows = []
-    for y in (83, 116, 149, 182, 215):
+    for y in (83, 116, 149, 182, 215, 248):
         name = ocr([53,y,225,24], r"^有.+达到储存上限$")
         if name:
             rows.append(name)
@@ -380,6 +396,11 @@ def recycle_once(root, src, step, reviewed_frame):
         return rows,empty
     _, (rows,empty) = native_read(root,src,parse,saved_screen=before)
     available = RECYCLE_MARKER in rows
+    if empty and rows:
+        raise ValueError("Contradictory reminder screen")
+    if not available and rows and all(v=="有稀有采集物达到储存上限" for v in rows):
+        return {"status":"partial","reason":"rare_only_station_unconfirmed","step":step,
+                "visible_rows":len(rows),"screen":str(before),"collection_submitted":False}
     if not available and (not empty or rows):
         raise ValueError("No positive recycle reminder or explicit empty list; do not submit")
     review = {"game_day":day,"phase":"recycle","region":region,"unit":None,"cycle":0,
@@ -542,6 +563,34 @@ def inspect_cargo(root, src, node, reference, cell, *, search_blue_iron=False, r
     return report
 
 
+def search_material(root,src,node,reference):
+    from endfield_valley_transfer import NODES,WULING
+    from endfield_cargo_review import inspect_saved
+    if node in NODES:
+        expected,cells="精选荞愈胶囊",((1,1),(5,1))
+    elif node in WULING:
+        expected,cells="赤铜耐压罐（惰气）",((1,3),(2,3),(3,3))
+    else:
+        raise ValueError("Unknown depot")
+    checks=[]
+    for cell in cells:
+        # inspect_cargo stops on a changed empty gauge, payment or submission control.
+        record=inspect_cargo(root,src,node,reference,cell)
+        receipt=Path(record["screen"]).with_name("inspection.json")
+        try:
+            result=inspect_saved(root,receipt)
+        except ValueError as exc:
+            checks.append({"cell":cell,"reason":str(exc),"review":str(receipt)})
+            continue
+        checks.append(dict(result,cell=cell,review=str(receipt)))
+        if result["status"]=="stock_conflict":
+            break
+        if result["status"]=="consistent" and result["item_name"]==expected and result["item_volume"]==50:
+            return dict(status="material_review_required",node=node,checks=checks,review=str(receipt),
+                        packing_submitted=False)
+    return dict(status="partial",node=node,checks=checks,packing_submitted=False)
+
+
 def capture_cargo_detail(ctl, x, y, check, capture):
     check()
     try:
@@ -651,6 +700,15 @@ def submit_depot(root, src, node, frame):
             raise ValueError("Pinned MaaEnd depot action unavailable")
         before = capture(ctl,run/"before.png")
         match_review(before,frame)
+        if stage=="manual_transfer_reserved" and enabled("quick_transfer"):
+            from daily_vision import Frame
+            from endfield_coverage import quick_quote as read_quote
+            observed=read_quote(Frame(before.read_bytes(),"endfield"))
+            quoted=review["quick_quote"]
+            if observed["region"]!=review["region"] or any(observed[k]!=quoted.get(k)
+                    for k in ("nominal_bid","bid_display","deposit") if k=="deposit" or quoted.get("tail") is None):
+                raise ValueError("Live quick quote differs from the reserved order")
+            match_review(capture(ctl,run/"quote-check.png"),before)
         if (root/"STOP").exists() or window(src)!=hwnd or day()!=day(moment):
             raise RuntimeError("CloudWeb window or current game day changed")
         # Use an explicit start so MaaEnd must positively recognize rather than

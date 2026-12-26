@@ -358,6 +358,11 @@ def facts(root, record, game, day, timestamp, max_attempts):
                     gaps.append("活动页缺独立证据 " + "、".join(missing))
             if plan["status"] == "review_required":
                 required["sanity-event-stage"] = plan["stage"]
+            elif review.get("natural_sanity_fallback",{}).get("enabled"):
+                chip=stable["chip_receipt"]=review["chip_receipt"]
+                if chip["status"]!="drops_verified" and (chip["status"]!="unattempted"
+                        or stamina_value is None or stamina_value>=36):
+                    gaps.append("芯片组未见完整三星掉落记录，先核原账本")
             for key, label in required.items():
                 if key in review["check_before_input"]:
                     continue
@@ -475,13 +480,19 @@ def route_plan(game, hits, policy, day=None, now=None):
         result["opening_command"] = ("python scripts/azur_workflow.py daily --stage weapon-dungeon"
                                      + ("" if hits else " --start"))
         result["opening_review"] = "核验武备回执或体力跳过回执，不能仅用收尾体力推断未开战"
+        result["seed_command"]="azur_workflow.py daily --stage home-shop --stage home-refill-seeds --stage home-seed-priority"
+        result["seed_review"]="读取 ledger_review.seed_route。跨日未决只冻结对应品种，仍按原授权执行其他种子采购、入仓、优先级三步。当天未决或货架未退出时停手。"
     if game in MANUAL_CHECKLIST:
         result["manual_checklist"] = list(MANUAL_CHECKLIST[game])
     if game == "arknights":
         result["weekly_review"] = ark_events.weekly_checks(now)
+        from ark_fallback import plan as fallback_plan
+        fallback=result["natural_sanity_fallback"]=fallback_plan(now)
         events = result["event_review"] = ark_events.agenda(now)
         plan = result["rerun"] = rerun_plan(now)
         battle = "没有开放的已配置复刻关，跳过战斗，不换关。"
+        if fallback["enabled"]:
+            battle=f"活动空档按本周计划刷芯片组 {fallback['stage']}。用新鲜首页探针，按 36 理智一场，不吃药、不碎石。"
         if plan["status"] == "review_required":
             mode = ("逐批单独预约至不足 21 理智，下一批 prior_batch 使用上批已验收的 last_batch"
                     if plan.get("repeat_until_low") else "按实测上限原生代理一批")
@@ -495,6 +506,10 @@ def route_plan(game, hits, policy, day=None, now=None):
             lines.insert(0, battle)
     if game == "endfield":
         from endfield_daily_scope import enabled
+        result["manual_checklist"].extend([
+            "监测失败先读 acceptance 和原始六卡，已接且传送超时的室内作物、彩虹按 --resume-tracked 复核，不重接。只在原回执允许时继续独立信用任务。",
+            "领取尾款后重读谷地券；只对超额部分按当场雅各布的遗产卡名、库存、单价和精确余额执行原授权。禁止使用昨天的格号。",
+            "用 inspect --page weekly 查看每周事务。邮箱只核今天森空岛签到，按开关和授权用 signin-mail。五仓先逐仓核准，inspect-cargo --search-material 只验空箱材料，再读 quick-quote，白色转交独立核价。"])
         for option, instruction in (
                 ("all_cultural", "谷地人文物产先折扣后原价。逐单核对报价、奖励、余额，原价和折扣分账。"),
                 ("quick_transfer", "按 docs/ENDFIELD-DAILY-SIX.md 核对五仓 quick_quote。库存、材料或报价不明则跳过该仓，已发布只等尾款。"),
@@ -516,6 +531,9 @@ def route_plan(game, hits, policy, day=None, now=None):
         from mumu_daily import route
         daily = route("gf2", now)
         result["supervised_review"] = daily["supervised_review"]
+        result["manual_checklist"].append(
+            "回响第8格留给本人，不预约；已有预约停在自选框时按 ledger_review.echo_recovery 核对取消及原行。"
+            "自主循环结算后留存要务订单绿勾和班组已完成页，用 verify-duty 核对。邮箱无可领或容量提示须单列，禁止重试。")
         result["manual_checklist"].append(
             "查委托 → 周期订单及 ledger_review.event_review.periodic_review。先查可领档和临近重置项，"
             "分别核对峰值推定、首领常规和歧路、扩编与激化、逸趣导算。缺记录或已过期时先看游戏，不自动重打。")

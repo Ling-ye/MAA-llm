@@ -78,6 +78,8 @@ def command(game,hwnd=None,instance=None,stage_evidence=None,screen_evidence=Non
  if game!='arknights' and transport=='mumu':raise ValueError(supervised_mumu_handoff(game))
  py=sys.executable
  if game=='arknights':
+  if screen_evidence and not read_json(config_path('arknights.json')).get('fight',{}).get('enabled'):
+   return [py,str(SCRIPTS/'runner.py'),'--config',str(config_path('arknights.json')),'--execute','--launch-emulator']
   if not stage_evidence:raise ValueError('Current TL-9 review evidence required')
   return [py,str(SCRIPTS/'runner.py'),'--config',str(config_path('arknights.json')),'--execute','--launch-emulator','--stage-reviewed','--stage-evidence',str(stage_evidence)]
  if game=='gf2':
@@ -111,7 +113,7 @@ def main(argv=None):
    ev=validate_evidence(a.evidence)
    if not 0<=time.time()-Path(ev).stat().st_mtime<=300:raise ValueError('Home screenshot stale')
    stage_evidence=None
-   if game=='arknights':
+   if game=='arknights' and read_json(config_path('arknights.json')).get('fight',{}).get('enabled'):
     if not a.stage_reviewed:raise ValueError('Current TL-9 review required')
     stage_evidence=validate_evidence(a.stage_evidence)
     if not 0<=time.time()-Path(stage_evidence).stat().st_mtime<=300:raise ValueError('Stage screenshot stale')

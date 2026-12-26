@@ -428,7 +428,12 @@ def gf2_daily_completion(root, now, *, bind=None):
                         else:
                             follow_up.append(item)
                     else:
-                        all_true(facts, item_checks("gf2", item)[1])
+                        if item=="squad-duty" and status=="observed_already_done" and "cycle_duty" in view:
+                            from gf2_recovery import check_duty_receipt
+                            check_duty_receipt(root,view,day)
+                            row["cycle_duty"]=view["cycle_duty"]
+                        else:
+                            all_true(facts, item_checks("gf2", item)[1])
                         if item == "targeted-study":
                             need(facts.get("order_progress") == "2/2", "Targeted study order incomplete")
                         if item == "daily-rewards":
@@ -1054,6 +1059,9 @@ def mutate(root, game, item, action, review, reason, now, *, authorize=require_e
                      and facts["price"] == 0 and isinstance(xy, list) and len(xy) == 2
                      and all(integer(v, 1) for v in xy) and 1640 <= xy[0] <= 1810 and 190 <= xy[1] <= 865,
                      "Review the current free Echo Plan slot and its exact control")
+                if facts["slot"]==8:
+                    return {"status":"choice_required","slot":8,"claimed":False,
+                            "game_action_performed":False,"reservation_created":False}
             if item == "prewar-signin" and (recovery or "confirm_xy" in facts):
                 xy = facts.get("confirm_xy")
                 need(obs.get("guest_proof") and integer(facts.get("slot"), 1)
@@ -1136,7 +1144,13 @@ def mutate(root, game, item, action, review, reason, now, *, authorize=require_e
                 need(not previous or previous.get("reason") == "no_permit",
                      "protected or already running recruitment slot is terminal for this day")
             if outcome == "already_done":
-                all_true(facts, scope + " " + result_checks + " prior_completion_visually_confirmed")
+                if game=="gf2" and item=="squad-duty" and review.get("cycle_order_probe"):
+                    from gf2_recovery import verify_duty,check_duty_receipt
+                    all_true(facts,"prior_completion_visually_confirmed")
+                    obs["cycle_duty"]=verify_duty(root,[review["cycle_order_probe"],review["probe_proof"]],now)
+                    check_duty_receipt(root,obs,game_day(now))
+                else:
+                    all_true(facts, scope + " " + result_checks + " prior_completion_visually_confirmed")
                 if item == "dispatch-production" and facts.get("native_reward_and_empty_reviewed") is True:
                     obs["production_proof"] = reviewed_production(root, obs)
                 specific_review(item, action, obs, None)

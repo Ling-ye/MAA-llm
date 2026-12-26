@@ -324,5 +324,7 @@ def echo(f):
         labels=f.find("领取|已领取|未达成|明日可领",(1056,y-15,1250,y+49))
         if len(labels)==1:
             slots[int(row.text)]=labels[0].text
-    need(slots and list(sorted(slots))==list(range(min(slots),max(slots)+1)),"Unclear Echo rows")
-    return dict(slots=slots,unclaimed=[k for k,v in slots.items() if v=="领取"],auto_select=False)
+    need(slots,"Unclear Echo rows")
+    missing=sorted(set(range(min(slots),max(slots)+1))-slots.keys())
+    return dict(slots=slots,unread_slots=missing,unclaimed=[k for k,v in slots.items() if v=="领取"],
+                hold_choice=slots.get(8)=="领取",auto_select=False)

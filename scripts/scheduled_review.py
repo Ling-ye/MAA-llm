@@ -30,6 +30,11 @@ def mumu_review(root, game, now):
         result["weekly_review"] = weekly_checks(now)
         result["event_review"] = agenda(now)
         result["rerun"] = state["rerun"]
+        from ark_fallback import plan as chip_plan, audit as chip_audit
+        result["natural_sanity_fallback"]=chip_plan(now)
+        result["chip_receipt"]=chip_audit(root,now)
+        if result["chip_receipt"].get("do_not_replay"):
+            result["do_not_repeat"].append("chip-packs")
         # Re-read sealed receipts independently of the first report, which may predate recovery.
         verified = {}
         for key in ("friend-visit", "sanity-event-stage", "daily-rewards"):
@@ -57,6 +62,8 @@ def mumu_review(root, game, now):
             result["review_order"].append("检修单与蚀刻章缺项")
         if state["rerun"]["status"] == "review_required":
             result["review_order"].append("sanity-event-stage")
+        elif result["natural_sanity_fallback"]["enabled"] and not result["chip_receipt"].get("do_not_replay"):
+            result["review_order"].append("chip-packs")
         for event in result["event_review"]:
             result["review_order"].extend([event["tasks"], event["shop"]])
         result["review_order"].extend(["event-pages-review", "daily-rewards", "weekly-rewards"])
@@ -68,6 +75,10 @@ def mumu_review(root, game, now):
         result["unreviewed"] = [key for key in required if key not in result["do_not_repeat"]]
         result["order_routes"] = {"watering": "commission-rest-rewards", "rest_room": "rest-room-order"}
         result["tea_status"] = next((r["status"] for r in rows if r["id"] == "tea"), "unreviewed")
+        result["echo_recovery"] = {
+            "hold_before_reservation":[8],
+            "pending_command":("mumu_guest.py cancel-echo-choice --game gf2 --probe-proof <probe> "
+                               "--reviewed-frame --execute") if "echo-plan-signin" in result["check_before_input"] else None}
         result["optional_claims_to_review"] = [
             key for key in state.get("supervised_review", {}).get("optional_claims", [])
             if key not in result["do_not_repeat"] and not result["check_before_input"]]
@@ -98,6 +109,9 @@ def cloud_review(root, game, day):
     from azur.state import read, stops, exploration_pause_id, refill_review
     from azur.weapons import checklist, STAGE, LEGACY, legacy_spent
     rows = read(root / "state" / "azur" / f"daily-{day}.json", {})
+    from azur.state import Journal
+    from azur.seeds import seed_route
+    seeds=seed_route(Journal("daily-"+day,root))
     pause = stops(root)[1]
     tracks = activity_checks(rows)
     daily = tracks["daily-activity"]
@@ -109,6 +123,7 @@ def cloud_review(root, game, day):
                        and not any(r.get("status") in {"pending", "unknown"} or r.get("mutation_open")
                                    for r in rows.values()))
     return {"exploration_paused": pause.exists(),
+            "seed_route": seeds,
             "refill_review": refill_review(day, rows),
             "weapon_record_exists": STAGE in rows or legacy_spent(rows.get(LEGACY, {})),
             "daily_only_pause": bool(exploration_pause_id(pause)),

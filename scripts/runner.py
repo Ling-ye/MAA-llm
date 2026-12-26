@@ -68,7 +68,9 @@ def make_plan(c):
     plan = [{"type": "StartUp", "params": {"client_type": "Official", "start_game_enabled": True}}]
     f = c.get("fight", {})
     if f.get("enabled"):
-        if f.get("stage") != "TL-9":
+        if f.get("stage") != "TL-9" and not (f.get("stage") in ("PR-A-2","PR-B-2","PR-C-2","PR-D-2")
+                                             and c.get("fallback_review") and f["stage"]==c["fallback_review"]["stage"]
+                                             and f["times"]==c["fallback_review"]["runs"]):
             raise ValueError("Fight requires an explicit verified stage")
         plan.append({"type": "Fight", "params": {
             "stage": f["stage"], "times": bounded_int(f["times"], 1, 100, "fight times"),
@@ -101,6 +103,10 @@ def make_plan(c):
             "award": True, "mail": a.get("mail") is True, "recruit": False,
             "orundum": False, "mining": False, "specialaccess": False,
             "signinevent": False}})
+    if c.get("fallback_review"):
+        if [v["type"] for v in plan].count("Fight")!=1 or f["stage"]=="TL-9":
+            raise ValueError("Fallback must be one isolated Fight")
+        return [v for v in plan if v["type"]=="Fight"]
     return plan
 
 
@@ -251,6 +257,9 @@ def worker(config, taskfile, directory):
     if c.get("ready") is not True or task not in plan:
         raise RuntimeError("Worker readiness or task allowlist rejected")
     require_execution("arknights")
+    if c.get("fallback_review"):
+        from ark_fallback import check_live
+        check_live(ROOT,c["fallback_review"])
     base = Path(c["maa_dir"])
     directory = Path(directory)
     sys.path.insert(0, str(base / "Python"))
@@ -289,8 +298,8 @@ def worker(config, taskfile, directory):
             raise RuntimeError("MAA failed to start")
         deadline = time.monotonic() + c["task_timeout_seconds"] - 15
         while asst.running():
-            if (ROOT / "STOP").exists():
-                raise RuntimeError("STOP requested")
+            if (ROOT / "STOP").exists() or (c.get("fallback_review") and game_day()!=c["fallback_review"]["game_day"]):
+                raise RuntimeError("STOP requested or game day changed")
             if time.monotonic() > deadline:
                 raise TimeoutError("task exceeded time budget")
             if any(e.get("msg") in (0, 1, 10000) for e in events):
@@ -305,6 +314,15 @@ def worker(config, taskfile, directory):
 
 def run(args):
     c = load_config(args.config)
+    ref=getattr(args,"chip_home_probe",None)
+    if "fallback_review" in c:
+        raise ValueError("Fallback evidence cannot be supplied by config")
+    if ref:
+        from ark_fallback import prepare
+        if Path(args.config).resolve()!=config_path("arknights.json").resolve() or args.launch_emulator:
+            raise ValueError("Use the active reviewed Arknights instance only")
+        proof=prepare(ROOT,c,ref,dt.datetime.now(TZ))
+        c.update(fallback_review=proof,fight=dict(enabled=True,stage=proof["stage"],times=proof["runs"]))
     plan = make_plan(c)
     if not args.execute:
         print(json.dumps({"mode": "plan_only", "game": c["game"], "ready": c.get("ready", False), "tasks": plan}, ensure_ascii=False, indent=2))
@@ -314,13 +332,17 @@ def run(args):
     stage_proof = None
     if c.get("fight", {}).get("enabled"):
         if not getattr(args, "stage_reviewed", False):
-            raise RuntimeError("Verify TL-9 is open and auto-deployable this game day; --stage-reviewed required")
+            raise RuntimeError("Verify the current normal auto-deploy stage; --stage-reviewed required")
+        if not ref:
+            raise RuntimeError("TL-9 closed. Use the authorized chip rotation or an active event")
         from ark_operations_v2 import home_proof
-        stage_proof = home_proof(getattr(args, "stage_evidence", None))
+        stage_proof = c["fallback_review"] if ref else home_proof(getattr(args, "stage_evidence", None))
     with game_lock(ROOT, "arknights"):
         if (ROOT / "STOP").exists():
             raise RuntimeError("STOP file exists; inspect reason before removing it")
         day = game_day()
+        if ref and prepare(ROOT,load_config(args.config),ref,dt.datetime.now(TZ))!=stage_proof:
+            raise RuntimeError("Fallback changed before reservation")
         journal = ROOT / "state" / f'arknights-{day}.json'
         if journal.exists():
             old = read_json(journal)
@@ -356,6 +378,12 @@ def run(args):
                     item["status"] = "failed_or_uncertain"
                     raise RuntimeError(f'{task["type"]} did not positively complete; no automatic replay')
                 item.update(status="maa_completed", ended=now())
+                if ref:
+                    from ark_fallback import chip_results
+                    raw=(directory/"events.jsonl").read_bytes()
+                    record["chip_events_sha256"]=hashlib.sha256(raw).hexdigest()
+                    record["chip_result"]=chip_results([json.loads(line) for line in raw.splitlines()],
+                                                       proof["group"],proof["runs"])
                 screenshot(c, directory / "after.png")
                 atomic_json(journal, record)
             record["status"] = "automation_completed_unverified"
@@ -372,7 +400,7 @@ def run(args):
             atomic_json(journal, record)
             atomic_json(run_dir / "summary.json", record)
             print(json.dumps(record, ensure_ascii=False, indent=2))
-        return 0
+        return 3 if ref and record["chip_result"]["status"]!="drops_verified" else 0
 
 
 if __name__ == "__main__":
@@ -382,6 +410,7 @@ if __name__ == "__main__":
     parser.add_argument("--launch-emulator", action="store_true")
     parser.add_argument("--stage-reviewed", action="store_true")
     parser.add_argument("--stage-evidence")
+    parser.add_argument("--chip-home-probe",help="Fresh full MuMu home proof for today's chip-pack stage")
     parser.add_argument("--worker", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--taskfile", help=argparse.SUPPRESS)
     parser.add_argument("--directory", help=argparse.SUPPRESS)

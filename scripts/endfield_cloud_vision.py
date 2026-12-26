@@ -204,7 +204,7 @@ def reward_page(page, image):
     if page == "mail":
         title = any(x < 260 and y < 92 and ("邮件" in t or "收件箱" in t) for x,y,t in lines)
         empty = any(t in {"暂无附件","暂无邮件","没有可领取的附件"} for _,_,t in lines)
-        pending = any("收取邮件" in t or "全部领取" in t for _,_,t in lines)
+        pending = any(t in {"收取邮件","收取附件","全部领取","全部收取"} for _,_,t in lines)
     elif page == "pass":
         title = any("通行证" in t and y < 120 for _,y,t in lines)
         empty = any(t in {"暂无可领取奖励","奖励已全部领取","暂无可领取的奖励"} for _,_,t in lines)

@@ -203,7 +203,7 @@ def request(step, index, review=None):
 
 
 def verify_visual(root, step, image, note, result=None, *, locked=False, receipt=None, recycle_effect_verified=False):
-    if step in ("expiring-medication","weekly-rewards"):
+    if step in ("expiring-medication","weekly-rewards","signin-mail"):
         raise ValueError("Use the independent weekly or sanity evidence check")
     from endfield_mxu_basic import digest
     day = game_day()
@@ -669,12 +669,13 @@ def prior_attempts(root, day, step):
             parent = attempt_file(root, day, phase)
             if navigation.retry_file(parent).exists() and checked_step(root, day, phase) == "verified":
                 resolved.add(parent)
-    if credit_step(step) or step == "safe-maintenance":
+    if credit_step(step) or step in ("safe-maintenance","weekly-rewards","signin-mail"):
         from endfield_cloud_audit import checked_step
         monitor = attempt_file(root, day, navigation.MONITORING)
         if monitor.with_suffix(".tracked").is_file() and not navigation.retry_file(monitor).exists():
             proof = navigation.tracked_review(root, monitor, day, PINS["endfield"][2])
-            if proof.get("routes") == [navigation.PILLAR]:
+            if proof.get("routes") == [navigation.PILLAR] or (
+                    step!="safe-maintenance" and proof.get("routes")==list(navigation.INDOOR_RAINBOW)):
                 resolved.add(monitor)
         if (navigation.retry_file(monitor).exists() and
                 checked_step(root, day, navigation.MONITORING) == "verified"):
@@ -853,12 +854,12 @@ def attach_task_evidence(tasker, ctl, run, stack, step):
         frames = {"AutoStockBuyItemValleyIVTaskCultural","AutoStockStapleQuantityControl",
                   "AutoStockStapleQuantityControlConfirmBuy","DotGiftReceipt"}
     if step == navigation.MONITORING:
-        prefix = ("EnvironmentMonitoring", "DotMonitor", navigation.PILLAR, *navigation.MONITOR_ROUTES, *navigation.ROTATING_TELEPORTS, *navigation.DEPOT_WATERFALL, *navigation.JADE_PILLAR, *navigation.CISTERN_PEACH)
+        prefix = ("EnvironmentMonitoring", "DotMonitor", navigation.PILLAR, *navigation.MONITOR_ROUTES, *navigation.ROTATING_TELEPORTS, *navigation.DEPOT_WATERFALL, *navigation.JADE_PILLAR, *navigation.CISTERN_PEACH, *navigation.INDOOR_RAINBOW)
         frames = {navigation.PILLAR+"Failed", "EnvironmentMonitoringInOutskirtsMonitoringTerminal",
                   "EnvironmentMonitoringInMarkerStoneMonitoringTerminal", "EnvironmentMonitoringTerminalFinish",
                   *(k for k in navigation.monitoring_patch() if k.startswith("DotMonitor")),
-                  *(r+"Failed" for r in navigation.MONITOR_ROUTES + navigation.ROTATING_TELEPORTS + navigation.DEPOT_WATERFALL + navigation.JADE_PILLAR + navigation.CISTERN_PEACH),
-                  *(r+"TakePhoto" for r in navigation.JADE_PILLAR + navigation.CISTERN_PEACH)}
+                  *(r+"Failed" for r in navigation.MONITOR_ROUTES + navigation.ROTATING_TELEPORTS + navigation.DEPOT_WATERFALL + navigation.JADE_PILLAR + navigation.CISTERN_PEACH + navigation.INDOOR_RAINBOW),
+                  *(r+"TakePhoto" for r in navigation.JADE_PILLAR + navigation.CISTERN_PEACH + navigation.INDOOR_RAINBOW)}
     if tail:
         prefix = "ClaimDeliveryJobs"
         frames = {"ClaimDeliveryJobsClaimButton", "SceneNoticeRewardsConfirm", "SceneNoticeRewardsConfirmClick"}
@@ -1134,6 +1135,9 @@ INSPECTION_ENTRIES = {
     "friends": "SceneEnterMenuFriendsList",
     "daily-orders": "SceneEnterMenuOperationalManualDaily",
     "mail": "DailyEmailStart",
+    "signin": "DailyEmailStart",
+    "valley-cultural": "SceneEnterMenuRegionalDevelopmentValleyIVStockRedistribution",
+    "weekly": "DailyEventStart",
     "pass": "SceneEnterMenuProtocolPass",
     "valley-hub": "SceneEnterWorldValleyIVTheHubHubBase",
     "wuling-depot": "SceneEnterWorldWulingWulingCityFieldLogisticsDepotWest",
@@ -1190,13 +1194,23 @@ def queue_reconnect(overrides):
     portal["next"].insert(0, "[JumpBack]"+name)
 
 
+def weekly_navigation():
+    # Do not follow DailyEvent's generic red-dot / claim chain.
+    return {"DailyEventEnterMenu":{"next":["DotWeeklyTab","[JumpBack]DailyEventSwipe"]},
+            "DailyEventSwipe":{"max_hit":1,"next":[]},
+            "DotWeeklyTab":{"recognition":"And","all_of":["InEventCenter",
+                {"recognition":"OCR","roi":[13,124,228,494],"expected":["^每周事务$"]}],
+                "box_index":1,"action":"Click","max_hit":1,"post_delay":1600,"next":[],"on_error":[]}}
+
+
 def inspect_page(root, src, page, review=None, *, expected_window=None):
     """Use a navigation entry ending at the requested page, without invoking its daily task."""
     from endfield_mxu_basic import match_review
     run = root / "runs" / ("endfield-cloud-view-" + uuid.uuid4().hex)
     run.mkdir(parents=True)
-    ticket_page = page in {"tickets-valley", "tickets-wuling"}
-    if ticket_page and expected_window is None:
+    ticket_page = page in {"tickets-valley", "tickets-wuling","valley-cultural"}
+    panels={"signin","valley-cultural","recycle-valley","recycle-wuling"}
+    if (ticket_page or page in panels or page=="weekly") and expected_window is None:
         hwnd = window(src)
         expected_window = (hwnd, window_pid(hwnd))
     with ExitStack() as stack:
@@ -1204,7 +1218,7 @@ def inspect_page(root, src, page, review=None, *, expected_window=None):
         ctl, res, tasker = bind_source_tasker(src,root,run,catalog("endfield")["controller"],stack,**options)
         before = capture(ctl, run / "before.png")
         if review is not None:
-            if page in REGIONAL_PAGES or page in ("outskirts", "marker-stone"):
+            if page in REGIONAL_PAGES or page in ("outskirts", "marker-stone","valley-cultural"):
                 match_regional_navigation(before, review)
             else:
                 match_review(before, review)
@@ -1213,7 +1227,12 @@ def inspect_page(root, src, page, review=None, *, expected_window=None):
             raise ValueError("Missing source navigation entry: " + entry)
         overrides = free_cloud_start(src)
         overrides.update(inspection_overrides(page))
-        if page in REGIONAL_PAGES or page in ("outskirts", "marker-stone"):
+        if page=="weekly":
+            overrides.update(weekly_navigation())
+        if page in ("recycle-valley","recycle-wuling"):
+            from endfield_cloud_regions import recycle_navigation
+            overrides.update(recycle_navigation(page))
+        if page in REGIONAL_PAGES or page in ("outskirts", "marker-stone","valley-cultural"):
             from endfield_cloud_regions import region_switch_patch
             overrides.update(region_switch_patch())
         if page == "world":
@@ -1233,7 +1252,7 @@ def inspect_page(root, src, page, review=None, *, expected_window=None):
         if page == "credit":
             # Use only the official shop tab navigation; never claim or buy during inspection.
             overrides["CreditShoppingInShop"] = {"next": []}
-        if page == "mail":
+        if page in ("mail","signin"):
             overrides["DailyEmailAlreadyInEmail"] = {"next": []}
             overrides["DailyEmailNoUnreadMessage"] = {"enabled": False}
         watch = None
@@ -1316,8 +1335,29 @@ def inspect_page(root, src, page, review=None, *, expected_window=None):
             node, back = leave_ticket_menu()
             if navigate(node, back, 12):
                 reached = navigate(entry, overrides, 180)
+        if reached and page in panels:
+            from daily_vision import Frame
+            from endfield_coverage import panel_action
+            first=Frame(capture(ctl,run/"panel.png").read_bytes(),"endfield")
+            action=panel_action(page,first)
+            if action:
+                reached=navigate("DotFindPanel",{"DotFindPanel":{"next":["DotOpenPanel"],"timeout":2500,
+                                 "on_error":[]},"DotOpenPanel":action},12)
         screen = capture(ctl, run / "after.png")
-        if reached and page in {"mail", "pass", "daily-orders", "outskirts", "marker-stone"}:
+        if reached and page in ("signin","valley-cultural"):
+            from endfield_coverage import signin_mail,gift_shelf
+            target=Frame(screen.read_bytes(),"endfield")
+            if page=="signin":
+                import datetime as dt
+                if game_day(dt.datetime.fromisoformat(signin_mail(target)["issued"]))!=game_day():
+                    raise ValueError("Wrong sign-in day")
+            else:
+                gift_shelf(target)
+        if reached and page=="weekly":
+            from daily_vision import Frame
+            from endfield_coverage import weekly
+            weekly(Frame(screen.read_bytes(),"endfield"))
+        if reached and page in {"mail","signin","valley-cultural","pass","daily-orders","outskirts","marker-stone","weekly"}:
             day = game_day()
             atomic_json(root / "evidence" / f"endfield-inspect-{day}-{page}-{run.name}.json", {
                 "page": page, "entry": entry, "game_day": day, "controller": "CloudWeb",
@@ -1582,7 +1622,7 @@ def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__)
     exploration = ("explore-plan", "explore-status", "explore-audit", "explore-probe",
                    "explore-run", "explore-pause", "explore-resume")
-    p.add_argument("action", choices=(*exploration, "acceptance", "review-sell-slider", "verify-saved", "plan", "describe", "launch", "close", "capture", "inspect", "run", "status", "audit", "verify", "observe", "reconcile-navigation", "reconcile-credit-label", "reconcile-tier-five", "regional-audit", "regional-plan", "regional-tickets", "cultural-buy", "cultural-verify", "regional-recycle-verify", "regional-recycle", "regional-depot-submit", "inspect-cargo", "cargo-check", "credit-plan", "credit-auto", "currency-check", "currency-auto", "weekly-rewards", "expiring-medication", "verify-medication"))
+    p.add_argument("action", choices=(*exploration, "acceptance", "review-sell-slider", "verify-saved", "plan", "describe", "launch", "close", "capture", "inspect", "run", "status", "audit", "verify", "observe", "reconcile-navigation", "reconcile-credit-label", "reconcile-tier-five", "regional-audit", "regional-plan", "regional-tickets", "cultural-buy", "cultural-verify", "regional-recycle-verify", "regional-recycle", "regional-depot-submit", "inspect-cargo", "cargo-check", "credit-plan", "credit-auto", "currency-check", "currency-auto", "weekly-rewards", "signin-mail", "expiring-medication", "verify-medication"))
     p.add_argument("--region", help="Exploration only: area ID, area name, WL or VL")
     p.add_argument("--point", help="Explore one area/marker ID, including its prerequisite if present")
     p.add_argument("--limit", type=int, help="Exploration point sample size")
@@ -1595,6 +1635,7 @@ def main(argv=None):
     p.add_argument("--observation")
     p.add_argument("--page", choices=INSPECTION_ENTRIES)
     p.add_argument("--cell", nargs=2, type=int, metavar=("COLUMN","ROW"))
+    p.add_argument("--search-material",action="store_true",help="Inspect calibrated cargo cells, never pack")
     p.add_argument("--search-blue-iron", action="store_true", help="Valley empty box only: bounded read-only search for a full volume-20 card")
     p.add_argument("--recheck-pack",help="inspect-cargo only, original unsubmitted reservation file SHA-256")
     p.add_argument("--currency-count", type=int, choices=(1, 2, 3, 4))
@@ -1622,6 +1663,8 @@ def main(argv=None):
         if a.action not in exploration and (a.region is not None or a.point is not None or
                 a.limit is not None or a.locked or a.revisit or a.hazards_only):
             raise ValueError("Exploration options require an explore-* command")
+        if a.search_material and (a.action!="inspect-cargo" or a.cell or a.search_blue_iron or a.recheck_pack):
+            raise ValueError("Material search needs an unreserved empty cargo list")
         if a.recheck_pack is not None and (a.action != "inspect-cargo" or not a.recheck_pack):
             raise ValueError("--recheck-pack requires inspect-cargo and the original journal digest")
         if a.search_blue_iron and (a.action != "inspect-cargo" or a.cell is not None):
@@ -1752,12 +1795,12 @@ def main(argv=None):
                     if a.enter_game:
                         active_window = wait_launch_frame(root,src)
                         report.update(inspect_page(root,src,"world",expected_window=active_window))
-                elif a.action in ("expiring-medication","verify-medication","weekly-rewards"):
-                    from endfield_extras import run_medication, verify_medication, run_weekly
+                elif a.action in ("expiring-medication","verify-medication","weekly-rewards","signin-mail"):
+                    from endfield_extras import run_medication, verify_medication, run_weekly, run_mail
                     if not a.home_evidence or a.review:
                         raise ValueError("A fresh reviewed page is required")
                     action={"expiring-medication":run_medication,"verify-medication":verify_medication,
-                            "weekly-rewards":run_weekly}[a.action]
+                            "weekly-rewards":run_weekly,"signin-mail":run_mail}[a.action]
                     report=action(root,src,a.home_evidence)
                 elif a.action in ("currency-auto", "currency-check"):
                     from endfield_cloud_shopping import native_read, read_currency
@@ -1816,6 +1859,9 @@ def main(argv=None):
                     report = {"status":"planned", "screen":str(path), "shelf":shelf,
                               "decision":decide(shelf, max(0, policy()["limits"]["credit_daily_spend"]-spent)),
                               "game_action_performed":False}
+                elif a.action=="inspect-cargo" and a.search_material:
+                    from endfield_cloud_regions import search_material
+                    report=search_material(root,src,a.step.removeprefix("transfer-"),a.home_evidence)
                 elif a.action == "inspect-cargo":
                     from endfield_cloud_regions import inspect_cargo
                     report = inspect_cargo(root, src, a.step.removeprefix("transfer-"), a.home_evidence, a.cell,

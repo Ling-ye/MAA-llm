@@ -76,6 +76,8 @@ def run_daily(client, stages, *, startup=None, definitions=None, activity_only=F
                 results[stage] = {"status": "blocked", "reason": halted}
                 continue
             results[stage] = capability.run(client, journal)
+            if stage=="home-shop" and results[stage]["status"]=="partial" and not results[stage].get("shelf_closed"):
+                halted="Seed shelf unresolved. Do not navigate into the warehouse from a basket."
             if results[stage].get("mutation_open"):
                 halted = "奇波因子突变界面待处理，保留现场"
         except (InputPaused, Sighting, CloudDisconnected):
@@ -343,6 +345,9 @@ def main(argv=None):
             if "home-refill-seeds" in stages:
                 day = game_day()
                 result["refill_review"] = refill_review(day, Journal("daily-" + day).rows)
+            if any(s in stages for s in ("home-shop","home-refill-seeds","home-seed-priority")):
+                from azur.seeds import seed_route
+                result["seed_route"]=seed_route(Journal("daily-"+game_day()))
             result["stage_plans"] = {name:definitions[name].describe() for name in stages if definitions[name].describe}
         return result, 0
     from azur.session import connect, Sighting

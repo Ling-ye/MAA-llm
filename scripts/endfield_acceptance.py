@@ -52,12 +52,13 @@ def navigation_case(root, day, step):
     before,after = [(run/name).stat().st_mtime for name in ("before.png","after.png")]
     trace = nav.tracked_log(root/"cache/endfield-cloud/debug",before,after)
     routes = nav.validate_trace(trace,before,after,step,tracked=step==nav.MONITORING)
-    if step == nav.MONITORING and routes != (nav.PILLAR,):
+    if step == nav.MONITORING and routes not in ((nav.PILLAR,),nav.INDOOR_RAINBOW):
         raise ValueError("另按原监测恢复入口核对")
     return {"step":step,"review_frame":str(run/"after.png"),"original_sha256":sha(original),
             "routes":list(routes or []), "events":len(trace),
             "next":"reconcile-navigation" + (" --resume-tracked" if routes else ""),
-            "description":"仅续办已接的倒塌的天师桩" if routes else "仅导航失败，未进入舱室操作"}
+            "description":("仅续办已追踪的室内作物和彩虹" if routes==nav.INDOOR_RAINBOW else
+                           "仅续办已接的倒塌的天师桩" if routes else "仅导航失败，未进入舱室操作")}
 
 
 def inspection(root,day,page):
@@ -236,7 +237,12 @@ def review(root,day,*,audited=None):
             if missing == ["倒塌的天师桩"] and nav.MONITORING in recoveries:
                 why = "已接取，传送选择超时"
             row(label,"三卡核对","、".join(done),"、".join(missing),why)
-    if nav.MONITORING in recoveries and not any(c=={"name":"倒塌的天师桩","outcome":"pending"}
+    if recoveries.get(nav.MONITORING,{}).get("routes")==list(nav.INDOOR_RAINBOW):
+        try:
+            nav.check_pending_pair(terminals)
+        except ERRORS:
+            recoveries.pop(nav.MONITORING)
+    elif nav.MONITORING in recoveries and not any(c=={"name":"倒塌的天师桩","outcome":"pending"}
             for c in terminals.get("outskirts",{}).get("cards",[])):
         recoveries.pop(nav.MONITORING)
 
@@ -296,11 +302,30 @@ def review(root,day,*,audited=None):
             row("信用购物",label,f"已核对 {n}/{len(subset)}" if n else "",f"{len(subset)-n} 项" if n<len(subset) else "",
                 "、".join(dict.fromkeys(reason(v) for v in subset if v not in GOOD)))
     for page,label in (("mail","邮件"),("pass","通行证")):
+        if page=="mail" and attempt_file(root,day,"signin-mail").exists():
+            from endfield_extras import audit_extra
+            from maa_source import checkout
+            result_mail=probe("signin-mail",lambda:audit_extra(root,checkout("endfield"),day,"signin-mail"))
+            if result_mail and result_mail.get("status")=="visually_verified":
+                row(label,"仅当日签到附件","已领取，数量未核实")
+            else:
+                row(label,"当日签到附件","","到账未核实","复核原始提交，勿重领")
+            continue
         state = probe(page,lambda:free_result(root,day,page))
         if state and not state.startswith("出现领取入口"):
             row(label,"免费奖励",state)
         else:
             row(label,"免费奖励","","领取状态",state or errors[page])
+    if attempt_file(root,day,"weekly-rewards").exists():
+        from endfield_extras import audit_extra
+        from maa_source import checkout
+        weekly=probe("weekly-rewards",lambda:audit_extra(root,checkout("endfield"),day,"weekly-rewards"))
+        if weekly and weekly["status"]=="visually_verified":
+            effect=weekly["result"]
+            row("每周事务","当前可领项目",f"积分增加 {effect.get('points_gained',0)}"
+                + ("，已领取档位" if effect.get("milestone_collected") else ""))
+        else:
+            row("每周事务","当前可领项目","","领取未确认","复核原始画面，不重放")
     if checks.get("exclusion-zone-rewards")=="verified":
         status = read(active_attempt_file(root,day,"exclusion-zone-rewards"))["result_review"]["outcome"]
         row("重建禁区","维护奖励",{"nothing_claimable":"暂无可领","claimed":"已领取"}[status])

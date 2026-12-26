@@ -10,6 +10,75 @@ from supervised_evidence import need
 CN=timezone(timedelta(hours=8))
 
 
+def signin_row(f):
+    f.reject_prompt()
+    f.one("收件箱",(0,40,197,86))
+    y=f.one("NEW",(353,75,411,581)).center[1]
+    return f.one("「每日签到」?奖励发放",(79,y+5,342,y+39),.88).center[1]
+
+
+def gift_shelf(f):
+    from endfield_extras import policy
+    f.reject_prompt()
+    f.one(".*地区建设/四号谷地物资调度",(19,6,344,54))
+    f.one("稳定需求物资",(32,45,265,115))
+    names={labels[0]:key for key,labels in policy()["gifts"].items()}
+    columns={}
+    for title in f.find("|".join(map(re.escape,names)),(56,343,1156,380)):
+        col=round((title.center[0]-138)/154)
+        need(0<=col<7 and col not in columns and abs(title.center[0]-138-154*col)<18,
+             "Uncertain gift column")
+        columns[col]=names[title.text]
+    need(len(set(columns.values()))==7,"Incomplete Valley gift row")
+    info=dict(columns={i+1:k for i,k in sorted(columns.items())},purchase_authorized=False)
+    if f.find("已售[罄馨]",(39,131,241,183)):
+        from endfield_cloud_vision import sold_out_cultural
+        import numpy as np
+        offers=sold_out_cultural(np.asarray(f.image)[:,:,::-1].copy())
+        need(len(offers)==14,"Incomplete sold-out check")
+        return dict(info,status="sold_out",offers=offers)
+    return dict(info,status="require_individual_quotes")
+
+
+def panel_action(page,first):
+    def ocr(box,name):
+        return dict(recognition="OCR",roi=box,expected=[name])
+    if page=="signin":
+        y=signin_row(first)
+        action=dict(recognition="And",all_of=[
+            ocr([1,38,194,46],"^收件箱$"),ocr([346,y-41,69,43],"^NEW$"),
+            ocr([80,y-18,257,37],"^「每日签到」?奖励发放$")],box_index=2,action="Click")
+    elif page=="valley-cultural":
+        action=dict(recognition="And",all_of=[
+            ocr([12,7,337,44],"四号谷地物资调度"),ocr([22,49,242,66],"^稳定需求物资$"),
+            ocr([50,132,212,52],"^日用消耗$")],action="Click",target=[29,317,7,7])
+    else:
+        region={"recycle-valley":"四号谷地","recycle-wuling":"武陵"}[page]
+        first.one(".*"+region+".*",(1,4,341,46))
+        first.one("采集提示",(168,39,295,82))
+        labels=first.find("有.+达到储存上限",(26,79,311,278))
+        if len(labels)!=6 or not all(h.text=="有稀有采集物达到储存上限" for h in labels):
+            return None
+        action=dict(recognition="And",all_of=[ocr([18,5,327,42],region),
+            ocr([165,45,130,39],"^采集提示$"),
+            ocr([29,82,264,191],"^有稀有采集物达到储存上限$")],
+            action="Swipe",begin=[165,222],end=[165,124])
+    return dict(action,next=[],on_error=[],max_hit=1,timeout=2000,post_delay=1200)
+
+
+def signin_mail(f):
+    f.reject_prompt()
+    f.one("收件箱",(0,40,197,86))
+    f.one("「每日签到」?奖励发放",(421,81,891,120))
+    f.one("终末地工业",(430,116,709,142))
+    f.one("森空岛「每日签到」奖励已发放,请在附件中查收。",(425,175,1085,224))
+    f.one("邮件附件",(425,577,676,630))
+    issued=f.one(r"\d{4}/\d{2}/\d{2}\d{2}:\d{2}",(428,136,711,164)).text
+    sent=datetime.strptime(issued,"%Y/%m/%d%H:%M").replace(tzinfo=CN)
+    button=f.one("收取附件|删除邮件",(1101,634,1250,686)).text
+    return dict(issued=sent.isoformat(),claimable=button=="收取附件")
+
+
 def weekly(f):
     f.reject_prompt()
     f.one("每周事务",(1076,77,1260,147))
@@ -78,6 +147,34 @@ def clue_storage(f):
     need(bool(full)==(owned==cap),"Conflicting clue capacity")
     return dict(status="storage_full" if full else "check_available",owned=owned,cap=cap,
                 free_slots=cap-owned,claimed=False,allow_gift=False)
+
+
+def quick_quote(f):
+    """The deposit is exact. The bid text is truncated and the final tail is still unknown."""
+    f.reject_prompt()
+    f.one(".+地区建设/仓储节点/调度申请",(15,7,361,62))
+    f.one("大型精密制品货箱",(23,65,282,112))
+    f.one("报价列表",(655,55,813,102))
+    f.one("运送或转交都会立刻获得30%定金",(647,584,1030,648))
+    f.one("快速转交",(884,636,1044,696))
+    f.one("开始运送",(1067,636,1265,696))
+    for point in ((900,658),(1031,669)):
+        color=f.image.getpixel(point)
+        need(min(color)>208 and max(color)-min(color)<16,"White transfer button missing")
+    r,g,b=f.image.getpixel((1112,658))
+    need(min(r,g)>200 and b<70,"Self-delivery control changed")
+    value=f.one(r"[1-9]\d{3,6}",(1090,594,1256,646),.90)
+    need(f.read((1100,605,1247,638),r"[1-9]\d{3,6}",threshold=.96)==value.text,"Deposit OCR mismatch")
+    deposit=int(value.text)
+    bid,remainder=divmod(deposit*10,3)
+    shown=f.one(r"\d+(?:\.\d)?万",(1181,146,1279,201),.75).text
+    need(not remainder and shown==f"{bid//1000/10:g}万","Bid and exact deposit disagree")
+    wallet=f.one(r"[\d,]+万?/[\d,]+万?",(1050,0,1260,56)).text
+    cap=parse_ticket_display("region",wallet)["cap"]
+    need(cap in (30000000,56000000),"Unknown regional wallet")
+    return dict(region="valleyiv" if cap==30000000 else "wuling",bid_display=shown,
+                nominal_bid=bid,deposit=deposit,tail=None,tail_shown_after_publication=True,
+                screen_sha256=f.digest)
 
 
 def transfers(f):

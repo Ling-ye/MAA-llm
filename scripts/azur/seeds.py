@@ -399,6 +399,23 @@ def buy_offer(client,journal,frame,offer,quantity):
     return journal.submit(key,frame,purchase,intent=intent)
 
 
+def seed_route(journal):
+    from .state import unresolved_keys
+    held=sorted(held_seed_names(journal))
+    pending=sorted(unresolved_keys(journal.rows))
+    stages=["home-shop","home-refill-seeds","home-seed-priority"]
+    return {"held_products":held, "unresolved_today":pending,
+            "stages_to_review":[] if pending else [k for k in stages if
+                journal.rows.get(k,{}).get("status")!="verified"],
+            "strategy":"hold_named_products_only" if held else "normal"}
+
+
+def can_leave_shelf(issues, continuous, pages):
+    # A historic item hold is not an open basket in the current session.
+    return bool(continuous and pages and issues and all(
+        issue.get("reason")=="older unresolved purchase" for issue in issues))
+
+
 def buy_seeds(client, journal):
     from uuid import uuid4
     from .seed_shelf import clipped_row_below, merge_catalog, move_shelf, shelf_cards
@@ -495,10 +512,14 @@ def buy_seeds(client, journal):
     result=journal.save("home-shop",status="partial" if issues or missing else "verified",purchases=purchases,
                         spent=sum(v.get("spent",0) for v in purchases),
                         packages=sum(v.get("packages",0) for v in purchases),units=sum(v.get("units",0) for v in purchases),
-                        unaffordable=missing,unread_cards=issues,pages=len(pages),shelf_pages=pages,
+                        held_products=sorted(held),unaffordable=missing,unread_cards=issues,pages=len(pages),shelf_pages=pages,
                         catalog=catalogue,balance_display=wallet["display"])
     if result["status"] == "partial":
-        return result  # Keep the shelf available for inspection.
+        if not can_leave_shelf(issues,continuous,pages):
+            return result
+        live=client.frame()
+        if not shop_open(live) or quote(live)["button"] or close_receipt_point(live):
+            raise RuntimeError("Seed shelf or basket not settled; review before leaving")
     client.key("esc")
     from .daily_tasks import daily_field
     after=client.wait(daily_field,timeout=12,description="live field after shopping")
@@ -507,7 +528,7 @@ def buy_seeds(client, journal):
         leaving=exit_home_ranch()
         if not leaving["ok"]:
             client.wait(world,timeout=12,description="outdoor HUD after the first home exit")
-    return result
+    return {**result,"shelf_closed":True}
 
 
 def reconcile_shelf(journal, *, execute=False):

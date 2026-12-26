@@ -22,6 +22,33 @@ def budget(balance, cap, stock, price, *, display_quantum=1):
     return min(stock, max(0, balance - (display_quantum - 1) - cap) // price)
 
 
+def locate_card(frame):
+    """Use the current row rather than the previous day's shelf order."""
+    from endfield_cloud_regions import parse_ticket_display
+    frame.reject_prompt()
+    frame.one(".*地区建设/四号谷地物资调度",(15,4,326,53))
+    frame.one("稳定需求物资",(18,54,315,113))
+    header=frame.one(r"[\d,]+万?/[\d,]+万?",(1060,5,1240,57))
+    wallet=parse_ticket_display("valleyiv",header.text)
+    if wallet["cap"]!=30_000_000 or wallet["risk"]!="over_cap":
+        raise ValueError("Need a Valley overflow balance")
+    name=frame.one("雅各布的遗产",(57,342,1164,383),.96)
+    x=name.center[0]
+    column=round((x-138)/154)
+    center=138+154*column
+    if not 0<=column<7 or abs(x-center)>20:
+        raise ValueError("Unrecognized shelf geometry")
+    stock=frame.one(r"库存[1-9]\d?",(center-73,197,center+60,230),.96)
+    frame.one("20万",(center-61,308,center+75,341),.96)
+    return dict(column=column+1,target=[center,262],stock=int(stock.text[2:]),price=200000,
+                display=wallet["display"])
+
+
+def read_card(path):
+    from daily_vision import Frame
+    return locate_card(Frame(path.read_bytes(),"endfield"))
+
+
 def read_form(frame, ocr):
     if not ocr([472,178,148,35], r"^雅各布的遗产$"):
         raise ValueError("Jacob's Legacy is not the current purchase dialog")
@@ -41,7 +68,7 @@ def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("action", choices=("open", "quantity", "buy", "verify"))
     p.add_argument("--frame", type=Path, required=True)
-    p.add_argument("--xy", type=int, nargs=2, required=True)
+    p.add_argument("--xy", type=int, nargs=2, help="Optional for open; must match the identified card")
     p.add_argument("--balance", type=int)
     p.add_argument("--cap", type=int)
     p.add_argument("--stock", type=int)
@@ -64,7 +91,9 @@ def main():
             raise ValueError("An overflow checkout already has a receipt; do not re-submit")
         frame = a.frame.resolve(strict=True)
         frame.relative_to(root.resolve())
-        x,y = a.xy
+        if not a.xy and a.action!="open":
+            raise ValueError("Reviewed control required")
+        x,y = a.xy or (None,None)
         run = root/"runs"/("endfield-valley-overflow-"+uuid.uuid4().hex)
         ctl = controller(checkout("endfield"))
         before = capture(ctl,run/"before.png")
@@ -86,8 +115,12 @@ def main():
             row.update(status="visually_verified",expected_balance_after=row["before_balance"]-row["total"],
                        verification_evidence={"path":str(frame),"sha256":digest(frame)})
             atomic_json(receipt,row)
-        if a.action == "open" and not (376 <= x <= 515 and 190 <= y <= 305):
-            raise ValueError("Outside the reviewed Jacob item card")
+        if a.action == "open":
+            card=read_card(frame)
+            cx,cy=card["target"]
+            if read_card(before)!=card or (a.xy and not (abs(x-cx)<=60 and 221<=y<=305)):
+                raise ValueError("Shelf changed or wrong card")
+            x,y=cx,cy
         if a.action == "quantity" and not (516 <= x <= 724 and 510 <= y <= 541):
             raise ValueError("Only the reviewed quantity controls may be used")
         if a.action == "buy":
@@ -101,6 +134,9 @@ def main():
             _, facts = native_read(root, checkout("endfield"), read_form, saved_screen=before)
             if facts != {key:getattr(a,key) for key in ("balance","stock","price","count","total")}:
                 raise ValueError(f"Live native OCR does not confirm the reviewed form: {facts}")
+            card=read_card(shelf)
+            if (a.price,a.stock)!=(card["price"],card["stock"]):
+                raise ValueError("Quote and source card differ")
             if a.cap != 30_000_000:
                 raise ValueError("This checkout only supports the reviewed 30 million Valley cap")
             count = budget(a.balance,a.cap,a.stock,a.price)
@@ -113,6 +149,8 @@ def main():
                  "before_sha256":digest(before),"shelf_sha256":digest(shelf),"run":str(run)}
             with receipt.open("x",encoding="utf8") as file:
                 json.dump(row,file,ensure_ascii=False)
+        if game_day()!=day or (root/"STOP").exists():
+            raise RuntimeError("STOP or game day changed")
         clicked=ctl.post_click(x,y).wait().succeeded
         time.sleep(1.4)
         after=capture(ctl,run/"after.png")

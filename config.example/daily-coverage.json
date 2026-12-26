@@ -1,5 +1,6 @@
 {
   "arknights": {
+    "chip_packs": false,
     "annihilation": false,
     "stage": "",
     "weekly_tickets": 0,
@@ -25,6 +26,7 @@
   },
   "endfield": {
     "weekly_rewards": false,
+    "signin_mail": false,
     "expiring_medication": {
       "enabled": false,
       "days": 1,

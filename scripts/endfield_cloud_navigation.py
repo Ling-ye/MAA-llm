@@ -94,6 +94,8 @@ MONITOR_ROUTES = ("ObservantSableChestedFowlbeast", "Waterlamp", "XiraniteNexus"
 ROTATING_TELEPORTS = ("PierWaterwheel", "WaterTemperatureController")
 JADE_PILLAR = ("CleansingJade", "SerenityGardenTianshiPillar")
 CISTERN_PEACH = ("CisternOriginiumSlugs", "PeachTreeAtBabblesSHome")
+INDOOR_RAINBOW = ("IndoorCrops", "Rainbow")
+TRACKED_PAIRS = (JADE_PILLAR, CISTERN_PEACH, INDOOR_RAINBOW)
 PILLAR = "CollapsedTianshiPillar"
 DEPOT_WATERFALL = ("EcologyNearTheFieldLogisticsDepot", "AnnularWaterfall")
 DEPOT_ANCHOR = "__ScenePrivateMapWulingWulingCityEnterWorldWulingWulingCityFieldLogisticsDepotWest"
@@ -111,7 +113,7 @@ def monitoring_patch():
             "box_index":3, "action":"Click", "max_hit":1, "post_delay":600,
             "pre_wait_freezes":{"time":150,"target":[1040,638,170,48]}, "next":next_nodes}
     result = {}
-    for route in MONITOR_ROUTES + ROTATING_TELEPORTS + DEPOT_WATERFALL + JADE_PILLAR + CISTERN_PEACH + (PILLAR,):
+    for route in MONITOR_ROUTES + ROTATING_TELEPORTS + DEPOT_WATERFALL + JADE_PILLAR + CISTERN_PEACH + INDOOR_RAINBOW + (PILLAR,):
         native = route + "QuickTeleport"
         fallback = "DotMonitor" + route
         result[native+"Select"] = {"next":[native, fallback]}
@@ -263,12 +265,13 @@ def check_tracked(scope, pid, parent):
         return check_depot_waterfall(scope, parent)
     failed = [(d["name"], d.get("reason"), d.get("parent_task_id")) for _,_,e,d in scope
               if e == "Node.PipelineNode.Failed"]
-    routes = next((pair for pair in (JADE_PILLAR, CISTERN_PEACH)
+    routes = next((pair for pair in TRACKED_PAIRS
                    if failed and failed[0][0] == pair[0]+"QuickTeleportSelect"), ROTATING_TELEPORTS)
-    excluded = set(MONITOR_ROUTES + ROTATING_TELEPORTS + JADE_PILLAR + CISTERN_PEACH + DEPOT_WATERFALL) - set(routes)
+    excluded = set(MONITOR_ROUTES + ROTATING_TELEPORTS + JADE_PILLAR + CISTERN_PEACH + DEPOT_WATERFALL + INDOOR_RAINBOW) - set(routes)
     for _,_,_,detail in scope:
         name = detail.get("name", "")
-        if any(part in name for part in (*excluded, "Camera", "Reward", "Collect", "QuickTeleportDone", "TeleportSuccess")):
+        if any(part in name for part in (*excluded, "Camera", "Reward", "Collect", "QuickTeleportDone", "TeleportSuccess")) or (
+                routes == INDOOR_RAINBOW and ("RainbowFin" in name or name.startswith("DotMonitor"))):
             raise ValueError("Unrelated card, recording or reward in tracked task")
     if failed != [(r+"QuickTeleportSelect", "recognition_timeout", parent) for r in routes] + [
             ("EnvironmentMonitoringLoop", "action_failed", 0)]:
@@ -288,7 +291,7 @@ def check_tracked(scope, pid, parent):
             order = expected if event.endswith("Starting") else expected[1:] + expected[:1]
             if names != order + [route+"Failed"]:
                 raise ValueError("Unconfirmed route or additional action")
-    if routes in (JADE_PILLAR, CISTERN_PEACH):
+    if routes in TRACKED_PAIRS:
         return routes
 
 
@@ -318,6 +321,14 @@ def tracked_log(directory, before, after):
         return parse_events(lines(stream), before, after)
 
 
+def check_pending_pair(cards):
+    for region, expected in (("outskirts","室内作物"),("marker_stone","彩虹")):
+        rows=cards[region]["cards"]
+        if (len(rows)!=3 or sum(row["outcome"]=="already_recorded" for row in rows)!=2
+                or {"name":expected,"outcome":"pending"} not in rows):
+            raise ValueError("Two matching pending cards and four recorded cards required")
+
+
 def persist_tracked(root, original, day, commit, reviewed_after):
     run = artifacts(root, original, day, commit, MONITORING)
     if not reviewed_after or reviewed_after.resolve(strict=True) != run / "after.png":
@@ -329,6 +340,9 @@ def persist_tracked(root, original, day, commit, reviewed_after):
         before, after = [(run/file).stat().st_mtime for file in ("before.png","after.png")]
         trace = tracked_log(root / "cache/endfield-cloud/debug", before, after)
         routes = validate_trace(trace, before, after, MONITORING, tracked=True)
+        if routes == INDOOR_RAINBOW:
+            from endfield_cloud_vision import monitor
+            check_pending_pair(monitor(run,json.loads(original.read_bytes())))
         if routes == (PILLAR,):
             from endfield_cloud_vision import monitor
             observed = monitor(run, json.loads(original.read_text("utf8")))
@@ -349,7 +363,10 @@ def tracked_review(root, original, day, commit):
     before, after = [(run/file).stat().st_mtime for file in ("before.png","after.png")]
     routes = validate_trace(review["trace"], before, after, MONITORING, tracked=True)
     result = {"tracked_trace": digest(proof), "original": digest(original)}
-    if routes in (DEPOT_WATERFALL, JADE_PILLAR, CISTERN_PEACH, (PILLAR,)):
+    if routes == INDOOR_RAINBOW:
+        from endfield_cloud_vision import monitor
+        check_pending_pair(monitor(run,json.loads(original.read_bytes())))
+    if routes in (DEPOT_WATERFALL, *TRACKED_PAIRS, (PILLAR,)):
         result["routes"] = list(routes)
     return result
 
@@ -362,7 +379,7 @@ def tracked_patch(routes=ROTATING_TELEPORTS):
             PILLAR+"Execute": {"next": ["GoTo"+PILLAR+"Mission"]},
             "Accept"+PILLAR: {"enabled": False},
         }
-    if tuple(routes) not in (ROTATING_TELEPORTS, DEPOT_WATERFALL, JADE_PILLAR, CISTERN_PEACH):
+    if tuple(routes) not in (ROTATING_TELEPORTS, DEPOT_WATERFALL, *TRACKED_PAIRS):
         raise ValueError("Unknown terminal pair")
     rules = {}
     for region, route in zip(("Outskirts","MarkerStone"), routes):

@@ -168,7 +168,9 @@ class WorkflowTest(unittest.TestCase):
              patch("builtins.print"):
             self.assertEqual(w.main(["step", "--game", "gf2", "--step", "autonomous-cycle", "--mode", "execute",
                                      "--reviewed-settings", "--config", str(self.path)]), 0)
-        self.assertEqual(Path(invoke.call_args.args[0][4]).name, "gf2_cycle.py")
+        argv=invoke.call_args.args[0]
+        self.assertEqual(argv[1:5],["-E","-B","-X","utf8"])
+        self.assertEqual(Path(argv[5]).name,"gf2_cycle.py")
 
     def test_wrong_shell_cannot_treat_empty_process_list_as_clear(self):
         def enumerate_processes(session, shell_pid):

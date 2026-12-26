@@ -10,9 +10,9 @@ from runner import game_day
 from supervised_evidence import Blocked, contained, need, stamp
 
 PAGES={
-    "arknights":("annihilation","reception"),
+    "arknights":("annihilation","reception","chip-home"),
     "gf2":("orders","periodic","drill","boss","peak","exercise","exercise-progress","frontier","cake","frontline","echo"),
-    "endfield":("medicine-notice","clue-storage","transfers","wallet","site","activity","weekly"),
+    "endfield":("medicine-notice","clue-storage","transfers","wallet","site","activity","weekly","overflow-card","signin-mail","quick-quote","gift-shelf"),
 }
 
 
@@ -28,7 +28,12 @@ def plan(game):
     if game=="arknights":
         commands=[dict(item=k,enabled=p.get(k) is True,
                        command=f"ark_operations_v2.py --weekly-action {k} --page-probe <probe>")
-                  for k in PAGES[game]]
+                  for k in ("annihilation","reception")]
+        import ark_fallback
+        chips=ark_fallback.plan()
+        commands.append(dict(item="chip-packs",enabled=p.get("chip_packs") is True and chips["enabled"],
+                             stage=chips["stage"],schedule=chips["schedule"],cost=chips["cost"],
+                             command="runner.py --chip-home-probe <probe> --stage-reviewed"))
     if game=="gf2":
         from gf2_bonus import PHASES,enabled
         commands=[dict(item=k,enabled=enabled(k,p),
@@ -36,7 +41,9 @@ def plan(game):
         commands.append(dict(item="frontline",enabled=p.get("frontline_claims") is True,
                              command="mumu_guest.py frontline-claim --game gf2 --probe-proof <probe> --reviewed-frame --reviewed-account-and-history"))
     if game=="endfield":
-        commands=[dict(item="weekly-rewards",enabled=p.get("weekly_rewards") is True,
+        commands=[dict(item="signin-mail",enabled=p.get("signin_mail") is True,
+                       command="endfield_cloud.py signin-mail --home-evidence <frame>"),
+                  dict(item="weekly-rewards",enabled=p.get("weekly_rewards") is True,
                        command="endfield_cloud.py weekly-rewards --home-evidence <frame>"),
                   dict(item="expiring-medication",enabled=p.get("expiring_medication",{}).get("enabled") is True,
                        command="endfield_cloud.py expiring-medication --home-evidence <frame>")]
@@ -78,7 +85,9 @@ def audit(root,game,now):
     items={}
     if game=="arknights":
         from ark_weekly import history
-        for action in PAGES[game]:
+        import ark_fallback
+        items["chip-packs"]=ark_fallback.audit(root,now)
+        for action in ("annihilation","reception"):
             _,rows=history(root,now,action)
             pending=any(r["status"]!="verified" for r in rows)
             items[action]=dict(status="unresolved_no_replay" if pending else "verified" if rows else "unattempted",
@@ -92,8 +101,8 @@ def audit(root,game,now):
     if game=="endfield":
         from endfield_extras import audit_extra
         from maa_source import checkout
-        items={k:audit_extra(root,checkout("endfield"),day,k) for k in ("weekly-rewards","expiring-medication")}
-    hold=[k for k,v in items.items() if v["status"] in ("unresolved_no_replay","battle_failed")]
+        items={k:audit_extra(root,checkout("endfield"),day,k) for k in ("weekly-rewards","expiring-medication","signin-mail")}
+    hold=[k for k,v in items.items() if v["status"] in ("unresolved_no_replay","battle_failed","partial")]
     return dict(status="hold" if hold else "audit",game_day=day,items=items,do_not_replay=hold,
                 daily_gate_updated=False,ledger_updated=False)
 
@@ -103,12 +112,20 @@ def analyse(frame,page,now):
     need(page in PAGES[game],"Wrong game for this screen")
     if game=="arknights":
         import ark_weekly as a
+        if page=="chip-home":
+            import ark_fallback
+            current=ark_fallback.plan(now)
+            sanity=ark_fallback.home_sanity(frame)
+            return dict(current,sanity=sanity,affordable_runs=ark_fallback.runs_for(sanity))
         return (a.commission if page=="annihilation" else a.reception)(frame)
     if game=="gf2":
         import gf2_coverage as g
         frame.reject_prompt()
         return getattr(g,page.replace("-","_"))(frame)
     import endfield_coverage as e
+    if page=="overflow-card":
+        from endfield_valley_overflow import locate_card
+        return locate_card(frame)
     if page=="medicine-notice":
         return e.medicine_notice(frame,now)
     if page=="activity":
@@ -194,7 +211,7 @@ def trade_review(root,refs,now):
 
 def main(argv=None):
     parser=argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action",choices=("plan","read","probe","verify-reward","trade-review","audit"))
+    parser.add_argument("action",choices=("plan","read","probe","verify-reward","trade-review","audit","verify-duty"))
     parser.add_argument("--game",required=True,choices=PAGES)
     parser.add_argument("--page")
     parser.add_argument("--frame",type=Path)
@@ -208,6 +225,10 @@ def main(argv=None):
             out=plan(game)
         elif args.action=="audit":
             out=audit(root,game,now)
+        elif args.action=="verify-duty":
+            from gf2_recovery import verify_duty
+            need(game=="gf2" and args.evidence and not args.frame,"Two original GF2 probes required")
+            out=dict(status="verified_effect",result=verify_duty(root,args.evidence,now),ledger_updated=False)
         elif args.action=="trade-review":
             need(game=="endfield" and not args.frame and args.evidence,"Eight original receipts required")
             out=trade_review(root,args.evidence,now)

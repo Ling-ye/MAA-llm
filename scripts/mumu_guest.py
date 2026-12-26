@@ -1210,9 +1210,9 @@ def frontline_once(root,guest,ref,authorize):
 
 def main(argv=None, *, root=ROOT, load_config=config, command=run, authorize=require_execution):
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument("action", choices=("probe","tap","swipe","ark-friend-step","acknowledge","source-daily-reward","source-free-claim","source-material-sweep","frontline-claim"))
+    p.add_argument("action", choices=("probe","tap","swipe","ark-friend-step","acknowledge","source-daily-reward","source-free-claim","source-material-sweep","frontline-claim","cancel-echo-choice"))
     p.add_argument("--reviewed-account-and-history",action="store_true")
-    p.add_argument("--execute",action="store_true",help="Required only for frontline-claim")
+    p.add_argument("--execute",action="store_true",help="Required for frontline-claim and cancel-echo-choice")
     p.add_argument("--game", choices=(*PACKAGES,"endfield"), required=True)
     p.add_argument("--probe-proof")
     p.add_argument("--reviewed-frame", action="store_true")
@@ -1233,9 +1233,15 @@ def main(argv=None, *, root=ROOT, load_config=config, command=run, authorize=req
         stop(root)
         guest=Guest(root,a.game,load_config(a.game),command=command)
         need(not a.friend_stage or a.action == "ark-friend-step", "Friend stage requires ark-friend-step")
-        need(a.action=="frontline-claim" or not (a.execute or a.reviewed_account_and_history),
-             "Frontline flags require frontline-claim")
-        if a.action=="frontline-claim":
+        need(a.action in ("frontline-claim","cancel-echo-choice") or not (a.execute or a.reviewed_account_and_history),
+             "Unexpected command flags")
+        if a.action=="cancel-echo-choice":
+            need(a.execute and a.game=="gf2" and a.probe_proof and a.reviewed_frame
+                 and not (a.item or a.navigation or a.xy or a.reason or a.anchor or a.reviewed_account_and_history)
+                 and a.anchor_profile=="exact","Use a fresh reviewed Echo choice probe only")
+            from gf2_recovery import cancel_echo
+            result=cancel_echo(root,guest,a.probe_proof,authorize)
+        elif a.action=="frontline-claim":
             need(a.execute and a.game=="gf2" and a.probe_proof and a.reviewed_frame and a.reviewed_account_and_history
                  and not (a.item or a.navigation or a.xy or a.reason or a.anchor) and a.anchor_profile=="exact",
                  "Review account, history, and the entire Frontline page before claiming its first row")

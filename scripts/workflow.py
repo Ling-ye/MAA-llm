@@ -541,7 +541,8 @@ def main(argv=None):
                     if cmd[0] in {"endfield_cloud.py", "gf2_native.py","gf2_cycle.py"}:
                         cmd.append("--workflow-output")
                     flags = ["-B","-X","utf8"]
-                    if cmd[:2] == ["mumu_guest.py","source-free-claim"]:
+                    if cmd[0] in {"gf2_native.py","gf2_cycle.py"} or (cmd[0]=="mumu_guest.py" and
+                            cmd[1] in {"source-daily-reward","source-free-claim"}):
                         flags.insert(0, "-E")  # The cloud clients may supply an incompatible NumPy on PYTHONPATH.
                     code,result = invoke([python,*flags,str(PROJECT/"scripts"/cmd[0]),*cmd[1:]],
                                          data["retry"],read_only)

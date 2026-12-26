@@ -76,40 +76,77 @@ def weekly_effect(views, actions):
     return result
 
 
+def mail_nodes(src):
+    from maa_source import definition
+    file=src/"assets/resource/pipeline/DailyRewards/Emails.json"
+    if digest(file)!="32d9282d5d51374966c850d592af0224900fbc2dc87d82bbf043ee0f5c0384c0":
+        raise ValueError("Changed mail pipeline")
+    close="DailyEmailConfirmEmail"
+    def ocr(roi,text):
+        return dict(recognition="OCR",roi=roi,expected=["^"+text+"$"])
+    return {"DotSigninOnly":dict(recognition="And",all_of=[
+        ocr([416,78,461,45],"「每日签到」?奖励发放"),ocr([419,111,265,32],"终末地工业"),
+        ocr([423,574,228,60],"邮件附件"),ocr([1095,632,163,58],"收取附件")],
+        box_index=3,action="Click",max_hit=1,timeout=1800,next=[],on_error=[],post_delay=1600),
+        close:{**definition(file)[close],"max_hit":1,"next":[],"on_error":[],"timeout":2000,"post_delay":1500}}
+
+
+def mail_effect(views,actions,today):
+    from runner import game_day
+    before,after=views["before"],views["after"]
+    views["reward"].one("邮箱奖励",(480,64,808,136))
+    if (not before["claimable"] or after!=dict(before,claimable=False)
+            or game_day(dt.datetime.fromisoformat(before["issued"]))!=today
+            or [a["node"] for a in actions]!=["DotSigninOnly","DailyEmailConfirmEmail"]
+            or not all(type(a["id"]) is int and a["id"]>0 for a in actions)):
+        raise ValueError("Unconfirmed sign-in attachment")
+    return dict(signin_attachment_received=True,quantity_verified=False)
+
+
+def run_mail(root,src,reference):
+    return run_free_reward(root,src,reference,"signin-mail")
+
+
 def run_weekly(root,src,reference):
+    return run_free_reward(root,src,reference,"weekly-rewards")
+
+
+def run_free_reward(root,src,reference,step):
     from contextlib import ExitStack
     from daily_coverage import profile
     from daily_vision import Frame
     from endfield_cloud import (attempt_file, prior_attempts, bind_source_tasker, capture as snap,
                                 window, window_pid, game_day)
-    from endfield_coverage import weekly, weekly_reward
+    from endfield_coverage import weekly, weekly_reward, signin_mail
     from endfield_mxu_basic import match_review
     from maa_source import catalog,PINS
     from supervised_evidence import contained, save
-    step="weekly-rewards"
+    mail=step=="signin-mail"
+    key=step.replace("-","_")
+    reader=signin_mail if mail else weekly
     today=game_day()
     path=attempt_file(root,today,step)
     reference=contained(root,reference)
-    if (profile("endfield").get("weekly_rewards") is not True or prior_attempts(root,today,step)
+    if (profile("endfield").get(key) is not True or prior_attempts(root,today,step)
             or reference.suffix.lower()!=".png" or not 0<=time.time()-reference.stat().st_mtime<120):
-        raise ValueError("Review weekly scope, prior attempts and current page")
-    nodes=weekly_nodes(src)
+        raise ValueError("Review free reward scope, prior attempts and current page")
+    nodes=mail_nodes(src) if mail else weekly_nodes(src)
     hwnd=window(src)
     owner=(hwnd,window_pid(hwnd))
-    run=root/"runs"/("endfield-weekly-"+uuid.uuid4().hex)
+    run=root/"runs"/("endfield-"+step+"-"+uuid.uuid4().hex)
     run.mkdir()
     row=dict(game_day=today,step=step,status="reserved_no_replay",controller="CloudWeb",pid=owner[1],
              commit=PINS["endfield"][2],run=str(run),frames={},actions=[])
     views={}
     def check():
         if (game_day()!=today or (root/"STOP").exists() or window(src)!=hwnd or window_pid(hwnd)!=owner[1]
-                or profile("endfield").get("weekly_rewards") is not True):
+                or profile("endfield").get(key) is not True):
             raise RuntimeError("Changed day, STOP, approval or CloudWeb window")
     def capture_view(name):
         check()
         img=snap(ctl,run/(name+".png"))
         picture=Frame(img.read_bytes(),"endfield")
-        views[name]=picture if name=="reward" else weekly(picture)
+        views[name]=picture if name=="reward" else reader(picture)
         row["frames"][name]=digest(img)
         check()
         return views[name]
@@ -123,14 +160,25 @@ def run_weekly(root,src,reference):
         check()
         ctl,res,tasker=bind_source_tasker(src,root,run,catalog("endfield")["controller"],stack,
                                          use_agents=False,expected_window=owner)
-        if not set(nodes)<=set(res.node_list):
-            raise ValueError("Required weekly nodes unavailable")
+        if set(nodes)-{"DotSigninOnly"}-set(res.node_list):
+            raise ValueError("Required reward nodes unavailable")
         first=capture_view("before")
         match_review(run/"before.png",reference)
-        if not first["claimable"] and not first["milestone"]:
+        if mail and game_day(dt.datetime.fromisoformat(first["issued"]))!=today:
+            raise ValueError("Select today's daily sign-in letter")
+        if not first["claimable"] and not first.get("milestone"):
             return dict(status="no_visible_claim",game_action_performed=False)
         save(path,row,exclusive=True)
         try:
+            if mail:
+                take("DotSigninOnly","before")
+                reward=capture_view("reward")
+                reward.reject_prompt()
+                reward.one("邮箱奖励",(480,64,808,136))
+                take("DailyEmailConfirmEmail","reward")
+                capture_view("after")
+                row.update(result=mail_effect(views,row["actions"],today),status="visually_verified")
+                return row
             current=first
             if first["claimable"]:
                 take(WEEKLY+"PickOne","before")
@@ -233,7 +281,7 @@ def audit_extra(root,src,today,step):
     from endfield_coverage import weekly
     from maa_source import PINS
     from supervised_evidence import contained,seal,need
-    need(step in ("expiring-medication","weekly-rewards"),"Unsupported extra")
+    need(step in ("expiring-medication","weekly-rewards","signin-mail"),"Unsupported extra")
     path=attempt_file(root,today,step)
     if not path.exists():
         return dict(status="unattempted")
@@ -243,15 +291,18 @@ def audit_extra(root,src,today,step):
     if row["status"]!="visually_verified":
         return dict(status="unresolved_no_replay",attempt=row["status"])
     run=contained(root/"runs",row["run"])
-    if step=="weekly-rewards":
-        weekly_nodes(src)
+    if step in ("weekly-rewards","signin-mail"):
+        from endfield_coverage import signin_mail
+        mail=step=="signin-mail"
+        (mail_nodes if mail else weekly_nodes)(src)
+        reader=signin_mail if mail else weekly
         views={}
         for name,value in row["frames"].items():
             file=contained(run,name+".png")
             need(name in ("before","points","reward","after") and digest(file)==value,"Weekly image changed")
             picture=Frame(file.read_bytes(),"endfield")
-            views[name]=picture if name=="reward" else weekly(picture)
-        result=weekly_effect(views,row["actions"])
+            views[name]=picture if name=="reward" else reader(picture)
+        result=mail_effect(views,row["actions"],today) if mail else weekly_effect(views,row["actions"])
     else:
         plan=row["plan"]
         need(row["selection_graph"]==medication_nodes(src,plan) and row["selection_id"]
