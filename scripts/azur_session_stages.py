@@ -35,9 +35,21 @@ def record_blocker(state: dict, stage: str, reason: str, observed: datetime):
     state.update(blocked_stage=stage, blocker=reason, blocked_at=observed.isoformat())
 
 
+def quest_text(text):
+    # Limit substitutions to observed proper names, never a verb or quantity.
+    text = re.sub(r"[票栗]{2}花", "栗栗花", "".join(text.split()).replace("源干代", "源千代"))
+    return re.sub(r"招揽观众[-—]?(?:（|\()?([01])[/／]2[）)]?", r"招揽观众\1/2", text)
+
+
+def cooking_action(text):
+    # Quest actions cannot submit production. Only the dedicated cookie stages
+    # verify a recipe, quantity, material quote and the shared daily allowance.
+    return bool(re.search(r"烹饪|料理铺|料理台|料理锅|做菜|做饭|开始生产|制作|烹调", "".join(text.split())))
+
+
 def match_quest_step(steps, tracker):
     def clean(text):
-        return "".join(text.split()).translate(str.maketrans("（）／","()/"))
+        return quest_text(text).translate(str.maketrans("（）／","()/"))
     shown=clean(tracker)
     matches=[(key,goal) for key,goal in steps if clean(goal) in shown]
     if not matches:return None
@@ -58,6 +70,19 @@ def match_journal_hud_goal(goal, tracker):
     return match_quest_step([(None,goal)],tracker)
 
 
+def known_field_goal(title, tracker):
+    """Some live quests lack a catalog. Never infer a next step by order."""
+    goals = {
+        "斩尽妖影": ("和源千代交谈", "招揽观众0/2", "招揽观众1/2", "回去表演", "带驮驮龙吃大餐"),
+        "骑士之宴·二": ("前往夏恩糖果屋", "前往丰饶平原上的农场寻找玛茜玛", "与夏儿交谈",
+                     "向栗栗花交付菜肴", "安慰夏儿"),
+        "修行之道·一": ("陪源千代买书", "买下书本", "把书送给源千代", "找个地方看书",
+                       "陪源千代修行", "寻找对手", "击败凶兽"),
+    }
+    matches = [g for g in goals.get(title, ()) if g in quest_text(tracker)]
+    return (None, matches[0]) if len(matches)==1 else None
+
+
 def combat_subject(goal):
     m=re.fullmatch(r"与(.+?)作战|(?:击败|打败|赶走|阻止|制服)(.+?)",goal)
     return next((s for s in m.groups() if s),None) if m else None
@@ -74,17 +99,32 @@ def journal_instruction(rows,title):
     if len(lines)!=1:return None
     raw=lines[0].strip().lstrip("Oo〇○●·）) ")
     timed=re.search(r"[（(]在(\d{1,2})点到(\d{1,2})点继续[）)]",raw)
-    goal=raw[:timed.start()] if timed else raw
+    goal=quest_text(raw[:timed.start()] if timed else raw)
     if not goal:return None
     return {"goal":goal,"display":raw,"hours":[int(timed[1]),int(timed[2])] if timed else None}
 
 
-def quest_handover(rows, titles):
+def quest_handover(rows, titles, *, pending=None):
     """Recognize the named quest material panel, including its selected/required quantity."""
-    if any(re.search("支付|付费|充值|购买|兑换|补充|放弃任务|重置任务", t) for t,_ in rows):
+    if any(re.search("支付|付费|充值|购买|兑换|补充|消耗|放弃任务|重置任务", t) for t,_ in rows):
         return None
     if sum(t in titles and x>900 and 100<y<160 for t,(x,y) in rows) != 1:return None
-    if not any(re.search("提交|交给|交付|展示", t) and x>895 and 165<y<240 for t,(x,y) in rows):return None
+    instructions=[quest_text(t) for t,(x,y) in rows if x>895 and 165<y<240]
+    if any(cooking_action(t) for t,_ in rows):return None
+    if pending and pending.get("label") in ("赠送书本", "请栗栗花品尝美食"):
+        required = 1
+        if pending.get("quest") not in titles:return None
+        if pending["label"] == "赠送书本":
+            if pending["quest"] != "修行之道·一" or pending.get("goal") != "把书送给源千代":return None
+            if instructions != ["把《剑刃与爪牙，决战祈云群山之巅！》送给源千代"]:return None
+        else:
+            if pending["quest"] != "骑士之宴·二" or not feast_delivery(pending.get("goal","")):return None
+            if instructions != ["请栗栗花品尝美食"]:return None
+            required = 3
+        slots = sorted(x for t,(x,y) in rows if 900<x<1230 and 520<y<560 and t=="1/1")
+        if len(slots)!=required or any(abs(x-(1065+69*(i-(required-1)/2)))>14 for i,x in enumerate(slots)):
+            return None
+    elif not any(re.search("提交|交给|交付|展示", t) for t in instructions):return None
     counts=[re.fullmatch(r"(\d+)\s*[/／]\s*(\d+)",t) for t,(x,y) in rows
             if x>900 and 485<y<570 and re.search(r"[0-9/／]",t)]
     if not counts or not all(m and int(m[1]) == int(m[2]) > 0 for m in counts):return None
@@ -95,7 +135,11 @@ def quest_handover(rows, titles):
 def similar_quest_title(text, candidate):
     punctuation=str.maketrans("","","，,、·！？!?")
     shown=text.translate(punctuation)
+    if shown=="新尽妖影" and candidate=="斩尽妖影":
+        return True
     expected=candidate.translate(punctuation)
+    if re.search(r"·[一二三四五六七八九十]+$",candidate) and shown!=expected:
+        return shown==candidate.rsplit("·",1)[0]
     changed_one=len(shown)==len(expected) and sum(a!=b for a,b in zip(shown,expected))==1
     return shown==expected or (len(expected)>=5 and (shown==expected[:-1] or changed_one))
 
@@ -119,10 +163,29 @@ def hud_confirms_quest(rows,title,goal,known_titles):
     return matches=={title}
 
 
+def feast_delivery(goal):
+    return bool(re.fullmatch(r"向栗栗花交付菜肴(?:[（(]?0[/／]3[）)]?)?",quest_text(goal)))
+
+
 def quest_interaction(goal,label,at_pin=False):
     """Match the actual focused F prompt to the instruction on the HUD."""
     if not label or len(label)<2 or not goal:return False
+    goal,label=quest_text(goal),quest_text(label)
+    if cooking_action(goal) or cooking_action(label):return False
     if re.search("购买|付费|支付|充值|兑换|放弃任务|重置任务|出售|消耗", label):return False
+    if feast_delivery(goal):
+        return at_pin and label=="请栗栗花品尝美食"
+    prompts = {
+        "把书送给源千代": "赠送书本", "陪源千代买书": "柳德米拉",
+        "回去表演": "开始表演", "带驮驮龙吃大餐": "交谈",
+        "前往夏恩糖果屋": "夏恩", "招揽观众0/2": "招揽顾客", "招揽观众1/2": "招揽顾客",
+    }
+    if goal in prompts:
+        return at_pin and label == prompts[goal]
+    if goal=="安慰夏儿" and label=="夏儿":
+        return at_pin
+    if goal=="和源千代交谈" and label=="交谈":
+        return at_pin
     if label in ("浇灌", "商量办法"):
         return at_pin and label in goal
     for verb in ("展示", "交付", "安慰"):
@@ -247,7 +310,7 @@ def journal_tabs(image, rows):
 
 def journal_entries(rows, known=()):
     """Read only the quest list column; region subtitles identify unindexed titles."""
-    regions={"新芽山谷","弗利斯城邦","夏露露村","家园海岛"}
+    regions={"新芽山谷","弗利斯城邦","夏露露村","家园海岛","家园"}
     left=sorted(((t,p) for t,p in rows if 130<p[0]<471 and 68<p[1]<575),key=lambda r:r[1][1])
     found=[]
     def index_text(text):

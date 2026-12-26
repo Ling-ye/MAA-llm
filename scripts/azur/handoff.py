@@ -77,6 +77,10 @@ def close_daily_idle(client, journal):
 
 def close_bound_window(receipt, client, *, retained_orders=None):
     client.check()
+    stop_monitor = getattr(client, "stop_monitor", None)
+    if stop_monitor is not None:
+        stop_monitor()
+        client.check()
     client.release()
     window = window_identity(client.bound.hwnd, client.bound.pid)
     request = {"time": timestamp(), "window": window}

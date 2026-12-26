@@ -657,7 +657,17 @@ def after_materials(before, rates, batch):
     return tuple((n, shown) for n, rate in remaining for shown in {rate, rate * displayed})
 
 
+def validate_station(plan):
+    stations = {COOK_KEY: ("烹饪锅", (SMALL_COOKIE,)), MILL: ("磨坊", MILL_NAMES), WORKSHOP: ("工作室", (PRODUCT,))}
+    if (plan.key not in stations or plan.building != stations[plan.key][0]
+            or not plan.priority or not set(plan.priority).issubset(stations[plan.key][1])):
+        raise ValueError("Unapproved production station or recipe. Cooking is limited to Bobo cookies")
+
+
 def native_jobs(client,journal,key,plan,frame,initial):
+    validate_station(plan)
+    if key != plan.key or initial.recipe not in plan.priority:
+        raise ValueError("Selected recipe does not belong to this station")
     prefix=key+"/job-"
     records=station_jobs(journal,plan)
     if any(job["recipe"] != initial.recipe for job in records):
@@ -893,6 +903,9 @@ def produce(client, journal, key):
 
 
 def produce_order(client, journal, plan):
+    validate_station(plan)
+    if plan.key == COOK_KEY:
+        raise ValueError("Use the dedicated cookie stage with its shared daily limit")
     key=plan.key
     journal.require_resolved(key)
     previous=journal.rows.get(key,{})

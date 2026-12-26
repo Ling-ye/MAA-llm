@@ -215,6 +215,9 @@ class QuestTests(unittest.TestCase):
         self.assertIsNone(world_quest_marker(frame, rows, "其他任务", ranges))
         frame.paste(enlarged, (506, 271))
         self.assertIsNone(world_quest_marker(frame, rows, "森林奇缘", ranges))
+        spectators = [("斩尽妖影",(78,230)),("招揽观众-0/2",(100,250))]
+        self.assertEqual(world_quest_marker(frame,spectators,"斩尽妖影",ranges),(4,780))
+        self.assertIsNone(world_quest_marker(frame,spectators,"斩尽妖影",[(4,780,310),(4,520,310)]))
 
     def test_clipped_hud_title_requires_unique_journal_and_exact_goal(self):
         rows = [("驮驮龙大调", (74, 230)), ("找到波丽", (92, 247))]

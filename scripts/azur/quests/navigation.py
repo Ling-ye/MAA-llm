@@ -83,19 +83,28 @@ def finish_quest_landing(client, attempts, objective):
     """A changing camera can hide the near marker during descent. Keep observing mount state."""
     from azur.flight import flight_mode
 
-    for _ in range(len(QUEST_ARRIVAL_DESCENTS)+2):
+    dismounted = False
+    for _ in range(len(QUEST_ARRIVAL_DESCENTS)+4):
         frame=client.frame()
         mode=flight_mode(frame)
         if mode=="on_foot":
             client.quest_landing_due=False
             return True
+        if dismounted:
+            # Cloud frames may still show the mount after T. Never toggle it back on.
+            time.sleep(.35)
+            continue
         if mode=="grounded_mount":
             dismount(client)
+            dismounted = True
         elif mode=="flying":
-            if not descend_at_quest(client,attempts,objective):
+            action = descend_at_quest(client,attempts,objective)
+            if not action:
                 return False
+            dismounted = action == "dismounted"
         else:
             return False
+        time.sleep(.35)
     return False
 
 

@@ -108,6 +108,7 @@ class MinimapWatch(Watch):
 
 class MonitoredSession(Session):
     farm_map_controls = False
+    _monitor = None
 
     def __init__(self, *args, **kwargs):
         self.exploration_marker = None
@@ -161,6 +162,19 @@ class MonitoredSession(Session):
             finally:
                 self.verify_attack_frame = None
 
+    def stop_monitor(self):
+        # Drain in-flight capture before WM_CLOSE. A failure already observed
+        # by the worker must still veto closure (including a rare sighting).
+        if self._monitor is not None:
+            done, worker = self._monitor
+            done.set()
+            worker.join()
+            self._monitor = None
+        if self.watch.latched:
+            raise MinimapSighting(self.watch.event)
+        if self.monitor_error is not None:
+            raise self.monitor_error
+
     @contextmanager
     def monitoring(self):
         self.watch.identity = window_identity(self.bound.hwnd, self.bound.pid)
@@ -180,15 +194,11 @@ class MonitoredSession(Session):
             target=monitor, name="azur-" + self.watch.stage + "-hud", daemon=True
         )
         worker.start()
+        self._monitor = done, worker
         try:
             yield
         finally:
-            done.set()
-            worker.join()
-            if self.watch.latched:
-                raise MinimapSighting(self.watch.event)
-            if self.monitor_error is not None:
-                raise self.monitor_error
+            self.stop_monitor()
 
 
 class FarmWatch(MinimapWatch):

@@ -406,7 +406,7 @@ def connect(world_task, *, start=False, allow_daily_under_exploration_pause=Fals
             if quest:
                 from .quests.panel import journal_open
                 if not journal_open(client.frame()):
-                    entrance(client)
+                    entrance(client, allow_home=True)
             elif survey:
                 entrance(client, allow_home=True)
             elif world_task or farm:

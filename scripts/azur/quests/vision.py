@@ -7,7 +7,7 @@ import cv2
 import numpy as np
 
 from .resources import source_root
-from azur_session_stages import similar_quest_title
+from azur_session_stages import cooking_action, quest_text, similar_quest_title
 
 
 @cache
@@ -17,7 +17,7 @@ def quest_ocr():
     return RapidOCR(use_cls=False, intra_op_num_threads=2, inter_op_num_threads=2)
 
 
-def world_quest_marker(frame, rows, title, ranges):
+def world_quest_marker(frame, rows, title, ranges, *, ocr=None):
     """Match the tracked journal glyph above a distance label in this same frame."""
     if not title:
         return None
@@ -29,7 +29,7 @@ def world_quest_marker(frame, rows, title, ranges):
             candidate = (int(text),x,y)
             if candidate not in ranges:
                 ranges.append(candidate)
-    if not ranges:
+    if not ranges and ocr is None:
         return None
     headers = [
         round(y)
@@ -86,7 +86,41 @@ def world_quest_marker(frame, rows, title, ranges):
                     continue
             hits.append((distance,x))
             break
-    return hits[0] if len(hits)==1 else None
+    if len(hits)>1 and title=="斩尽妖影" and any(
+            "招揽观众0/2" in quest_text(t) and x<320 and 135<y<300 for t,(x,y) in rows):
+        # Both spectators have the same quest glyph. Only a unique nearest
+        # spectator is actionable, and F still requires the recruitment prompt.
+        hits = [hit for hit in hits if hit[0]==min(d for d,_ in hits)]
+    if hits or ocr is None:
+        return hits[0] if len(hits)==1 else None
+    # The tiny metre label often vanishes in full-screen OCR. Locate the
+    # bright strokes inside the blue emblem first, then read only below it.
+    # The red channel separates white strokes from cyan even against pale sky.
+    cy=headers[0]-1
+    core=rgb[cy-7:cy+8,26:41,0]
+    field=rgb[75:610,155:1170,0]
+    points=[]
+    for size in (20,22,24):
+        scores=cv2.matchTemplate(field,cv2.resize(core,(size,size)),cv2.TM_CCOEFF_NORMED)
+        if np.count_nonzero(scores>=.72)>120:
+            return None
+        for v,u in zip(*np.where(scores>=.72)):
+            x,y=int(u)+155+size//2,int(v)+75+size//2
+            if any(abs(x-a)<10 and abs(y-b)<10 for a,b in points):
+                continue
+            if np.count_nonzero(layers(rgb[y-11:y+12,x-11:x+12])[:,:,0]>.55)<35:
+                continue
+            points.append((x,y))
+            if len(points)>1:
+                return None
+    if len(points)==1:
+        x,y=points[0]
+        detail=labels(frame,(x-42,y-25,x+48,y+61),ocr,3.5)
+        distances=[int(m[1]) for t,(a,b) in detail if abs(a-x)<=8 and 18<=b-y<=36
+                   and (m:=re.fullmatch(r"([1-9]\d{0,3})[mM米]",t))]
+        if len(distances)==1:
+            return distances[0],x
+    return None
 
 
 
@@ -125,13 +159,31 @@ def assets():
     return selected
 
 
+def focus_direction(rows, goal):
+    """A shop can have focus while the quest action sits one row above it."""
+    from azur_session_stages import quest_interaction
+
+    keys=[y for t,(x,y) in rows if t=="F" and 707<x<750 and 340<y<510]
+    targets=[y for t,(x,y) in rows if 786<x<1020 and 340<y<510
+             and quest_interaction(goal,t,at_pin=True)]
+    if len(keys)==len(targets)==1 and 29<=abs(keys[0]-targets[0])<=43:
+        return 1 if keys[0]>targets[0] else -1
+    return 0
+
+
 def interact_prompt(frame, ocr, goal=None, *, at_pin=False):
     from azp.screen_semantics import read_interact_prompt
     from azur_session_stages import quest_interaction
 
     native = read_interact_prompt(frame)
     if native.get("has_interact_f") and native.get("primary"):
-        return native
+        if at_pin and len(native["primary"])==1:
+            # An overlapping nameplate may precede the actual first F row.
+            row = [quest_text(r["text"]) for r in native.get("raw", ())
+                   if 1190<r["center"][0]<1530 and 559<r["center"][1]<580 and r["score"]>.90]
+            if len(row)==1 and quest_interaction(goal,row[0],at_pin=True):
+                return dict(native,primary=row[0],basis="focused first F row")
+        return dict(native,primary=quest_text(native["primary"]))
     gray = cv2.resize(np.asarray(frame.convert("L")), (1920, 1080))
 
     def locate(key, row_y=None, threshold=None):
@@ -164,7 +216,7 @@ def interact_prompt(frame, ocr, goal=None, *, at_pin=False):
             if bar > 150 and bar - outside > 24:
                 candidates = labels(frame, (680, y - 39, 1040, y + 68), ocr, 3.5)
                 values = {
-                    text
+                    quest_text(text)
                     for text, (x, cy) in candidates
                     if x >= 800 and abs(cy - y) <= 6 and quest_interaction(goal, text, at_pin=at_pin)
                 }
@@ -191,7 +243,7 @@ def interact_prompt(frame, ocr, goal=None, *, at_pin=False):
     )
     if not names:
         return native
-    name = names[0][0]
+    name = quest_text(names[0][0])
     return dict(
         native,
         has_interact_f=True,
@@ -230,7 +282,15 @@ def story_skip_point(frame):
 
 def story_skip_confirmation(words):
     """Accept only a named story-skip question and its unique confirmation button."""
-    if any(re.search("购买|支付|充值|兑换|复苏|付费|消耗|放弃任务|重置任务", t) for t, _ in words):
+    if any(cooking_action(t) or re.search("购买|支付|充值|兑换|复苏|付费|消耗|放弃任务|重置任务|影响结局|选择分支|不可逆", t) for t, _ in words):
+        return None
+    if any(t=="剧情梗概" and 545<x<735 and 175<y<242 for t,(x,y) in words):
+        buttons=[p for t,p in words if t=="跳过剧情"]
+        back=[p for t,p in words if t=="继续观看"]
+        if (len(buttons)==len(back)==1 and 736<buttons[0][0]<970 and 480<buttons[0][1]<580
+                and 295<back[0][0]<580 and abs(back[0][1]-buttons[0][1])<10
+                and any(t=="本次登录不再提示" and 710<x<960 and 440<y<508 for t,(x,y) in words)):
+            return buttons[0]
         return None
     question = any(
         "".join(t.split()).rstrip("？?") == "是否确认跳过本段剧情"

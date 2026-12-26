@@ -133,6 +133,8 @@ def _main(argv=None):
     parser.add_argument("--directory", type=Path, help="Existing account quest ledger")
     parser.add_argument("--execute", action="store_true")
     parser.add_argument("--start", action="store_true")
+    parser.add_argument("--verify-empty-only", action="store_true", help="Inspect the side quest tab twice without tracking or advancing")
+    parser.add_argument("--close-on-finish", action="store_true", help="Close the bound idle cloud window after verification")
     parser.add_argument("--require-visual-review", action="store_true")
     parser.add_argument("--refresh-review", action="store_true", help="capture a fresh review in the current window")
     parser.add_argument("--retrack-escort", metavar="TITLE", help="renew tracking of the selected escort once; may relocate its NPC")
@@ -149,12 +151,18 @@ def _main(argv=None):
         help="Run these quests while leaving a dated exploration-only pause in place",
     )
     args = parser.parse_args(argv)
+    if (args.verify_empty_only or args.close_on_finish) and (args.refresh_review or args.retrack_escort):
+        parser.error("Review and escort controls must run separately from verification and close")
+    if args.verify_empty_only and (args.first_quest or args.review_token or args.review_decision or args.directory):
+        parser.error("Journal-only mode requires the shared ledger and cannot retarget or resolve a review")
     directory = (args.directory or runtime_root() / "state" / "azur-quests").resolve()
     path = directory / "state.json"
     if not args.execute:
         state = json.loads(path.read_text("utf-8-sig")) if path.exists() else {}
         return {
             "status": "preview",
+            "verify_empty_only": args.verify_empty_only,
+            "close_on_finish": args.close_on_finish,
             "directory": str(directory),
             "selected": state.get("selected_side_quest"),
             "verified": list(state.get("verified_side_quests", {})),
@@ -171,6 +179,9 @@ def _main(argv=None):
     if bool(args.review_token) != bool(args.review_decision):
         parser.error("--review-token requires --review-decision")
     existing = json.loads(path.read_text("utf-8-sig")) if path.exists() else {}
+    from azur.quests.finish import finish_report, require_idle_ledger, verify_empty
+    if args.verify_empty_only:
+        require_idle_ledger(existing)
     if existing.get("pending_quest_travel"):
         return {"status": "needs_visual_review", "reason": "unverified_landing",
                 "travel": existing["pending_quest_travel"]}
@@ -178,7 +189,7 @@ def _main(argv=None):
         raise ValueError("Cannot retarget while a quest input is unresolved")
     if args.refresh_review and not existing.get("pending_visual_review"):
         raise ValueError("No pending review to refresh")
-    if existing.get("pending_visual_review") and not args.review_token and not args.refresh_review:
+    if existing.get("pending_visual_review") and not args.review_token and not args.refresh_review and not args.verify_empty_only:
         return {"status": "needs_visual_review", **existing["pending_visual_review"]}
     if args.start and args.review_token:
         parser.error("Review resolution requires the same running cloud window")
@@ -205,6 +216,11 @@ def _main(argv=None):
             client.sightings.stage = "quest"
         directory.mkdir(parents=True, exist_ok=True)
         state = json.loads(path.read_text("utf-8-sig")) if path.exists() else {}
+        if args.verify_empty_only:
+            if existing != state:
+                raise ValueError("Quest ledger changed during login")
+            report = verify_empty(client, directory, state)
+            return finish_report(client, directory, state, report, args.close_on_finish)
         client.quest_travel_observer = waypoint_observer(path, state)
         if pending_effects(state) and (args.first_quest or args.retrack_escort):
             raise ValueError("Unresolved quest input changed before the window was bound")
@@ -277,12 +293,14 @@ def _main(argv=None):
                     result = quest_panel(client, directory, state)
                     if result == "finished":
                         state["quest_pass_finished"] = True
-                        return {
+                        atomic_json(path, state)
+                        report = {
                             "status": "finished",
                             "scope": state.get("quest_scope"),
                             "unverified_prior_titles": state.get("unverified_prior_titles", []),
                             "verified": state.get("verified_side_quests", {}),
                         }
+                        return finish_report(client, directory, state, report, args.close_on_finish)
                 except InputPaused as exc:
                     report = {
                         "status": "paused",
