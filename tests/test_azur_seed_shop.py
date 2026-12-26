@@ -10,6 +10,122 @@ import azur_workflow
 
 
 class SeedShelfTests(unittest.TestCase):
+    def test_shelf_inspection_is_separate_from_checkout_and_return(self):
+        with patch("azur.session.connect") as connect:
+            for extra in (["--stage","home-shop"],["--finish-activity"],["--close-on-finish"]):
+                with self.assertRaises(SystemExit):
+                    azur_workflow.main(["daily","--stage","home-shop-review","--execute",*extra])
+            connect.assert_not_called()
+
+    def test_unresolved_order_remains_partial_after_safe_window_close(self):
+        from contextlib import nullcontext
+        client=Mock()
+        with (patch("azur.session.connect",return_value=nullcontext(client)),
+              patch.object(azur_workflow,"Journal",return_value=Mock(rows={})),
+              patch.object(azur_workflow,"run_daily",return_value={"home-shop-review":{
+                  "status":"partial","purchase_submitted":False}}),
+              patch("azur.handoff.close_daily_idle",return_value={"status":"closed"}) as close):
+            report,code=azur_workflow.main(["daily","--stage","home-shop-review",
+                                             "--close-window-only","--execute"])
+            self.assertEqual(code,2)
+            self.assertEqual(report["status"],"partial")
+            self.assertEqual(report["window_close"]["status"],"closed")
+            close.assert_called_once()
+
+    def test_approach_uses_actual_motion_not_a_turning_avatar(self):
+        from types import ModuleType
+        mini = ModuleType("azp.minimap")
+        mini.estimate_player_heading = Mock(return_value=180)
+        client = Mock()
+        x,y = seeds.SHOP
+        positions = [(x+120,y),(x+120,y+18),(x+100,y),(x+45,y)]
+        with (patch.dict(sys.modules,{"azp.minimap":mini}),
+              patch.object(seeds,"home_field",return_value=True),
+              patch.object(seeds,"merchant_prompt",side_effect=[False]*8+[True]),
+              patch.object(seeds,"home_atlas"),
+              patch.object(seeds,"home_map_position",side_effect=[(xy,"field") for xy in positions]),
+              patch("azur_cloud.output"),patch("time.sleep")):
+            seeds.find_merchant(client,"field")
+        mini.estimate_player_heading.assert_called_once()
+        calls=client.backend.hold_keys.call_args_list
+        self.assertEqual(calls[0].args[0],["d"])
+        self.assertEqual(calls[-1].args[0],["s"])
+        self.assertTrue(all(0 < c.args[1] <= 1.25 for c in calls))
+        client.backend.turn_camera.assert_not_called()
+        client.click.assert_not_called()
+
+    def test_stall_or_location_jump_stops_without_interaction(self):
+        from types import ModuleType
+        mini = ModuleType("azp.minimap")
+        mini.estimate_player_heading = lambda _:0
+        for positions in ([(4110,3300)]*6, [(4100,3300),(5100,3300)]):
+            client=Mock()
+            with (patch.dict(sys.modules,{"azp.minimap":mini}),
+                  patch.object(seeds,"home_field",return_value=True),
+                  patch.object(seeds,"merchant_prompt",return_value=False),
+                  patch.object(seeds,"home_atlas"),
+                  patch.object(seeds,"home_map_position",side_effect=[(xy,"field") for xy in positions]),
+                  patch("azur_cloud.output"),patch("time.sleep"),self.assertRaises(RuntimeError)):
+                seeds.find_merchant(client,"field")
+            self.assertLessEqual(client.backend.hold_keys.call_count,5)
+            client.key.assert_not_called()
+            client.click.assert_not_called()
+
+    def test_same_name_free_card_not_the_daily_pack(self):
+        order=dict(day="2026-01-03",key="seed/稻米种子/本日/8",name="稻米种子",
+                   intent=dict(item="稻米种子×10",stock_before=12))
+        paid=dict(name=order["name"],label="稻米种子10",price=8,stock=12,limit="本日",state="available")
+        free=dict(paid,label="稻米种子",price=0,limit=None,state="sold",stock=None)
+        def review(last, day=order["day"]):
+            result=seeds.review_holds([order],day,[[free,paid],last])[0]
+            self.assertTrue(result["do_not_replay"])
+            return result["observation"]
+        self.assertEqual(review([paid,free]),"same_day_quota_unchanged")
+        self.assertEqual(review([paid],"2026-01-04"),"different_game_day")
+        for ambiguous in ([free],[paid,paid],[dict(paid,stock=11)],[dict(paid,price=9)],
+                          [dict(paid,label="稻米种子*5")],[dict(paid,limit="本周")]):
+            self.assertEqual(review(ambiguous),"unconfirmed")
+
+    def test_seed_pending_can_close_after_two_field_frames_without_resolving(self):
+        from azur import handoff
+        from azur.state import Journal
+        from runner import game_day
+        client = Mock()
+        with (tempfile.TemporaryDirectory() as folder,
+              patch.object(seeds,"shop_open",return_value=False),
+              patch("azur.daily_tasks.activity_recovery_surface",return_value="field") as surface,
+              patch.object(handoff,"close_bound_window",return_value={"status":"closed"}) as close):
+            j=Journal("daily-"+game_day(),Path(folder))
+            key="seed/稻米种子/本日/8"
+            j.save(key,status="pending",intent={"item":"稻米种子*10"})
+            original=j.path.read_bytes()
+            self.assertEqual(handoff.close_daily_idle(client,j)["status"],"closed")
+            self.assertEqual(surface.call_count,2)
+            self.assertEqual(close.call_args.kwargs["retained_orders"],[key])
+            self.assertEqual(original,j.path.read_bytes())
+            close.reset_mock()
+            with patch.object(seeds,"shop_open",return_value=True),self.assertRaises(ValueError):
+                handoff.close_daily_idle(client,j)
+            surface.side_effect=["field",None]
+            with self.assertRaises(ValueError):
+                handoff.close_daily_idle(client,j)
+            j.save("weapon-dungeon",status="verified",mutation_open=True)
+            with self.assertRaises(ValueError):
+                handoff.close_daily_idle(client,j)
+            j.save("weapon-dungeon",status="unknown")
+            with self.assertRaises(ValueError):
+                handoff.close_daily_idle(client,j)
+            close.assert_not_called()
+
+    def test_review_cannot_close_or_purchase_from_basket(self):
+        client = Mock()
+        with (tempfile.TemporaryDirectory() as tmp, patch.object(seeds,"pending_orders",return_value=[]),
+              patch.object(seeds,"enter_shop"),patch.object(seeds,"empty_shelf",return_value=False),
+              patch("time.sleep"),self.assertRaises(RuntimeError)):
+            seeds.inspect_seed_shop(client,Mock(root=Path(tmp)))
+        client.key.assert_not_called()
+        client.click.assert_not_called()
+
     def test_old_purchase_holds_just_its_product_and_preserves_pending(self):
         import json
         from azur.state import Journal
@@ -48,7 +164,6 @@ class SeedShelfTests(unittest.TestCase):
               patch.object(seeds,"merchant_prompt",side_effect=[False,False,True]),
               patch.object(seeds,"home_field",return_value=True),
               patch.object(seeds,"home_atlas",return_value=object()),
-              patch.object(seeds,"minimap_position",return_value=None),
               patch.object(seeds,"home_map_position",return_value=((4061.1,3350),"field")) as large_map,
               patch("azur_cloud.output"), patch("time.sleep")):
             seeds.find_merchant(client,"field")

@@ -48,11 +48,41 @@ def close_finished_patrol(root, client):
     return close_bound_window(root / "state/azur/last-patrol-close.json", client)
 
 
-def close_bound_window(receipt, client):
+def daily_idle(client, journal):
+    """A historical seed hold survives closing an idle session. Never clear the order."""
+    from .daily_tasks import activity_recovery_surface
+    from .seeds import shop_open
+    from .state import unresolved_keys
+    from runner import game_day
+    pending = unresolved_keys(journal.rows)
+    if any(key!="home-shop" and not key.startswith("seed/") for key in pending):
+        raise ValueError("Reconcile the unresolved Blue daily submission before closing")
+    if any(row.get("mutation_open") for row in journal.rows.values()):
+        raise ValueError("Mutation choice still open")
+    for _ in range(2):
+        frame = client.frame()
+        if shop_open(frame) or activity_recovery_surface(frame)!="field":
+            raise ValueError("Close requires an idle field outside the shop, basket and reward pages")
+    client.check()
+    if journal.path.stem != "daily-"+game_day() or read(journal.path,{}) != journal.rows:
+        raise ValueError("Day or ledger changed before close")
+    return sorted(pending)
+
+
+def close_daily_idle(client, journal):
+    pending = daily_idle(client, journal)
+    receipt = journal.root / "state/azur/last-daily-idle-close.json"
+    return close_bound_window(receipt, client, retained_orders=pending)
+
+
+def close_bound_window(receipt, client, *, retained_orders=None):
     client.check()
     client.release()
     window = window_identity(client.bound.hwnd, client.bound.pid)
-    result = _close(window, receipt, {"time": timestamp(), "window": window})
+    request = {"time": timestamp(), "window": window}
+    if retained_orders is not None:
+        request.update(window_only=True, retained_seed_orders=retained_orders)
+    result = _close(window, receipt, request)
     atomic_json(receipt, result)
     return result
 

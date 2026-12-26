@@ -255,7 +255,13 @@ CloudShell 可见的 1020 退出提示是云游戏会话断开，不是锁屏证
 
 ### 栗栗花小铺每日买尽可购种子
 
+### 小铺核对和关窗
+
 采购前逐项检查本日和历史未决购买。名称与原报价一致时仅冻结该品种，其他种子仍按当日库存办理。无法确定品种时暂停采购。购买前再次校验，保留原单。遇到被保留的可购种子时报告部分完成。只有种子订单未决时，按[补跑核对](DAILY-RECOVERY-NOTES.md#蓝色星原)从双帧确认的安全页面接续独立阶段。未决不重买，不能用剩余额度或余额缩写自动解除冻结。
+
+从家园前往小铺时，每段短步后重新用家园大地图定位，以实际位移校正下一步。连续无进展、定位跳变、失去家园界面或无法确认商人时停止。只有确认栗栗花交互提示后才打开商店。
+
+已有授权且场景安全时，单独核对使用 `python scripts/azur_workflow.py daily --stage home-shop-review --close-window-only`，确认预览后才追加 `--execute`。保留探索暂停时另加日常专用选项。检查 `held_orders`、`purchase_submitted` 和 `window_close`。核对仅覆盖当前可见货位。即使窗口已关，待核采购仍是部分完成。
 
 运行 `python scripts/azur_workflow.py daily --stage home-shop --start --while-exploration-paused --execute`。已有窗口可省略 `--start`。使用本游戏日的共享账本；探索专用暂停继续生效。
 

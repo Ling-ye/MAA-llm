@@ -52,8 +52,11 @@ def close_reviewed(root, game, review, hits, *, window_only=False):
     from azur.state import Journal, timestamp
     with connect(False, allow_daily_under_exploration_pause=True) as cloud:
         journal = Journal("daily-" + game_day(), root)
-        if any(r.get("status") in ("pending", "unknown") for r in journal.rows.values()):
+        pending = any(r.get("status") in ("pending", "unknown") for r in journal.rows.values())
+        if pending and not window_only:
             raise ValueError("Reconcile the unresolved Blue daily submission before closing")
+        if any(r.get("mutation_open") for r in journal.rows.values()):
+            raise ValueError("Mutation choice still open")
         if cloud.window.pid != hits[0]["pid"]:
             raise ValueError("Blue CloudShell process changed after inventory")
         window = window_identity(cloud.window.hwnd, cloud.window.pid)
@@ -70,6 +73,9 @@ def close_reviewed(root, game, review, hits, *, window_only=False):
             request["daily_return"] = final
         else:
             request["window_only"] = True
+            if pending:
+                from azur.handoff import daily_idle
+                request["retained_seed_orders"] = daily_idle(cloud, journal)
         cloud.check()
         path = root / "state/scheduled-daily/azur-reviewed-close.json"
         result = _close(window, path, {"time": timestamp(), **request})

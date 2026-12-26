@@ -9,7 +9,7 @@ from runner import exclusive_lock, game_day
 
 OPEN = {
     "arknights": ("arknights", "--execute"),
-    "gf2": ("gf2", "start-guest", "--execute"),
+    "gf2": ("gf2", "start-guest"),
     "endfield": ("endfield", "--execute"),
     "azur": ("azur", "daily", "--start", "--login-only", "--execute"),
 }

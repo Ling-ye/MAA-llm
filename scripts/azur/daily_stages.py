@@ -85,6 +85,10 @@ def catalog():
         station(production.WORKSHOP),
         DailyStage("free-gift", daily.free_gift),
         DailyStage(
+            "home-shop-review", seeds.inspect_seed_shop, automatic=False,
+            describe=lambda: "仅查看种子货架并核对未决订单，不购买",
+        ),
+        DailyStage(
             "home-shop",
             seeds.buy_seeds,
             describe=lambda: "栗栗花小铺的所有可购种子，以可用家园硬币为限",

@@ -7,7 +7,6 @@ import time
 
 from azur_cloud import close_receipt_point, words, world
 from azur_map import Atlas, MARKERS
-from azur_navigation import minimap_position
 from prepare_azur_assets import asset
 from project_paths import PROJECT
 
@@ -92,62 +91,76 @@ def home_map_position(client, atlas):
     return xy,frame
 
 
-def find_merchant(client,frame):
+SHOP = (4061.1, 3284.6)  # Public marker 701301
+STEPS = ("w", "wd", "d", "ds", "s", "sa", "a", "aw")
+
+
+def walk_heading(start, end, keys):
+    # The arrow turns with the avatar, not the camera. Recover the camera
+    # axis from actual displacement while keeping the camera still.
+    dx, dy = end[0]-start[0], end[1]-start[1]
+    return (math.degrees(math.atan2(dx, -dy))-45*STEPS.index(keys)) % 360
+
+
+def shop_step(xy, camera, stalls):
+    distance = math.dist(xy, SHOP)
+    bearing = math.degrees(math.atan2(SHOP[0]-xy[0], xy[1]-SHOP[1]))
+    if camera is None:
+        return "w", .4
+    index = round((bearing-camera)/45)
+    if stalls:
+        index += 1 if stalls % 2 else -1
+    return STEPS[index % 8], min(.48 if stalls else 1.25, max(.14, distance/75))
+
+
+def find_merchant(client, frame):
     from azp.minimap import estimate_player_heading
-    atlas=home_atlas()
-    target=(4061.1,3284.6)  # Public marker 701301, in the home atlas coordinate system.
-    closest=math.inf
-    stalls=turns=0
-    while not merchant_prompt(frame):
+    from azur_cloud import output
+    atlas = home_atlas()
+    camera = previous = None
+    stalls = scans = 0
+    for _ in range(24):
+        if merchant_prompt(frame):
+            return frame
         if not home_field(frame):
-            frame = client.wait(lambda im: home_field(im) or merchant_prompt(im),
-                                description="home field or seed merchant after movement")
-            if merchant_prompt(frame):
-                break
-        fix=minimap_position(atlas,frame,near=None)
-        if fix is None and stalls<4:
-            xy,frame=home_map_position(client,atlas)
-            fix=(xy,)
-            if merchant_prompt(frame):
-                break
-        heading=estimate_player_heading(frame) if fix is not None else None
+            raise RuntimeError("Expected the home field before seed navigation")
+        xy, frame = home_map_position(client, atlas)
+        if merchant_prompt(frame):
+            return frame
+        distance = math.dist(xy, SHOP)
+        if previous is not None:
+            moved = math.dist(xy, previous)
+            if moved > 125:
+                raise RuntimeError("Inconsistent home map positions")
+            if moved >= 5:
+                camera = walk_heading(previous, xy, keys)
+            stalls = 0 if distance < math.dist(previous, SHOP)-3 else stalls+1
+        if stalls >= 5:
+            raise RuntimeError("Cannot advance to the seed merchant on this route")
         client.check()
-        if fix is not None and heading is not None:
-            xy=fix[0];distance=math.dist(xy,target)
-            stalls=0 if closest-distance>4 else stalls+1
-            closest=min(closest,distance)
-            if stalls<4:
-                bearing=math.degrees(math.atan2(target[0]-xy[0],xy[1]-target[1]))
-                delta=(bearing-heading+180)%360-180
-                if abs(delta)>8 and not client.backend.turn_camera(round(delta*5.8),0,gw=client.window):
-                    raise RuntimeError("Home camera turn failed")
-                from azur_cloud import output
-                output({"merchant_approach":{"distance_on_atlas":round(distance),"heading":heading,"bearing":round(bearing)}})
-                if not client.backend.hold_keys(["w"],min(1.5,max(.17,distance/92)),gw=client.window):
-                    raise RuntimeError("Home movement failed")
-                time.sleep(.35);frame=client.frame();continue
-        # A cloudy minimap can lose registration near the shop. Only walk
-        # toward the shop's own name; otherwise look around in place.
-        labels=texts(frame,(110,135,1810,805))
-        named=exact(labels,"栗栗花小铺") or exact(labels,"栗栗花")
-        if not named:
-            if turns>=12:
-                raise RuntimeError("Seed merchant not visible after inspecting the home field")
-            turns+=1
-            if not client.backend.turn_camera(174,0,gw=client.window):
+        if distance <= 13:
+            # At the stall, inspect the prompt from different angles without
+            # walking through the vendor or interacting with another NPC.
+            if scans >= 8:
+                raise RuntimeError("Seed merchant prompt missing at destination")
+            if not client.backend.turn_camera(240,0,gw=client.window):
                 raise RuntimeError("Home camera scan failed")
+            scans += 1
+            previous = camera = None
         else:
-            offset=named[0]-960
-            if abs(offset)>105:
-                if not client.backend.turn_camera(round(offset*.48),0,gw=client.window):
-                    raise RuntimeError("Seed merchant alignment failed")
-            elif not client.backend.hold_keys(["w"],.36,gw=client.window):
-                raise RuntimeError("Seed merchant approach failed")
-            turns+=1
-            if turns>28:
-                raise RuntimeError("No interaction prompt at the visible seed merchant")
-        time.sleep(.32);frame=client.frame()
-    return frame
+            keys, duration = shop_step(xy, camera, stalls)
+            if camera is None:
+                heading = estimate_player_heading(frame)
+                if heading is not None:
+                    keys, _ = shop_step(xy, heading, 0)
+            output({"merchant_approach":{"distance_on_atlas":round(distance),
+                    "keys":keys,"seconds":round(duration,2),"stalls":stalls}})
+            if not client.backend.hold_keys(list(keys), duration, gw=client.window):
+                raise RuntimeError("Home movement failed")
+            previous = xy
+        time.sleep(.65)
+        frame = client.frame()
+    raise RuntimeError("Seed shop approach limit reached")
 
 
 def enter_shop(client):
@@ -322,12 +335,12 @@ def pending_product(key, row):
     return match[1]
 
 
-def held_seed_names(journal, *, reserved=None):
-    """Read every earlier game day plus the current in-memory journal under the game lock."""
+def pending_orders(journal, *, reserved=None):
+    """Identify holds by the original order, never by a shelf position."""
     from .state import unresolved_keys
-    held = set()
+    orders = []
 
-    def collect(rows, exclude=None):
+    def collect(day, rows, exclude=None):
         if not isinstance(rows,dict) or any(not isinstance(row,dict) for row in rows.values()):
             raise RuntimeError("Invalid seed order ledger")
         for key in unresolved_keys(rows):
@@ -336,13 +349,86 @@ def held_seed_names(journal, *, reserved=None):
             if key == "home-shop":
                 raise RuntimeError("Unresolved seed shop submission without a single product")
             if key.startswith("seed/"):
-                held.add(pending_product(key, rows[key]))
+                orders.append(dict(day=day, key=key, name=pending_product(key, rows[key]),
+                                   intent=rows[key]["intent"], status=rows[key]["status"]))
 
-    collect(journal.rows, reserved)
+    collect(str(journal.path.stem).removeprefix("daily-"), journal.rows, reserved)
     for path in journal.path.parent.glob("daily-????-??-??.json"):
         if path.name < journal.path.name:
-            collect(json.loads(path.read_text("utf-8-sig")))
-    return held
+            collect(path.stem[6:], json.loads(path.read_text("utf-8-sig")))
+    return orders
+
+
+def held_seed_names(journal, *, reserved=None):
+    return {order["name"] for order in pending_orders(journal, reserved=reserved)}
+
+
+def empty_shelf(frame):
+    """Shop open in single-item mode with no selected basket or reward."""
+    if not shop_open(frame) or close_receipt_point(frame) or not (single_item_mode(frame) or (False,))[0]:
+        return False
+    q = quote(frame)
+    return all(q.get(k) is None for k in ("name","quantity","cost","quota","button"))
+
+
+def review_holds(orders, day, samples):
+    reviews = []
+    for order in orders:
+        sku = order["name"]
+        # A free single unit and a priced multipack can share a shelf title.
+        # Match the original quote for observation only. Holds still cover all packs.
+        def pack(title):
+            return re.sub(r"[*×xX]", "", title)
+        matches = [[c for c in cards if c["name"]==sku
+                    and pack(c["label"])==pack(order["intent"]["item"])
+                    and order["key"].split("/")[2:4]==[c["limit"],str(c["price"])]]
+                   for cards in samples]
+        state = "unconfirmed"
+        stock = None
+        if len(matches)==2 and all(len(row)==1 for row in matches):
+            a,b = (row[0] for row in matches)
+            if all(a[k]==b[k] for k in ("state","limit","price","stock")):
+                stock = a["stock"]
+                if order["day"] != day:
+                    state = "different_game_day"
+                elif (a["state"]=="available" and a["limit"] in ("本日","每日")
+                      and type(stock) is int and stock>0 and stock==order["intent"].get("stock_before")):
+                    state = "same_day_quota_unchanged"
+        reviews.append(dict(game_day=order["day"],order=order["key"],product=sku,
+                            observation=state,visible_stock=stock,do_not_replay=True))
+    return reviews
+
+
+def inspect_seed_shop(client, journal):
+    """Navigation and two observations only. Never select an offer or clear a reservation."""
+    from .daily_tasks import daily_field
+    from .seed_shelf import shelf_cards
+    from .state import frame_file
+    from runner import game_day
+    from uuid import uuid4
+    day = game_day()
+    orders = pending_orders(journal)
+    enter_shop(client)
+    folder = journal.root/"evidence/azur"/("seed-review-"+uuid4().hex)
+    samples = []
+    for i in range(2):
+        time.sleep(.8)
+        frame = client.frame()
+        if not empty_shelf(frame) or journal.path.stem != "daily-"+day or game_day()!=day:
+            raise RuntimeError("Seed review needs the same empty basket and game day")
+        cards = shelf_cards(frame,texts(frame,(88,239,824,975)),seed_name,quota)
+        if not cards:
+            raise RuntimeError("No readable seed shelf")
+        samples.append(cards)
+        frame_file(frame,folder/f"shelf-{i}.png")
+    if not empty_shelf(client.frame()) or game_day()!=day:
+        raise RuntimeError("Review stopped before closing the seed shelf")
+    client.key("esc")
+    after = client.wait(lambda im: not shop_open(im) and daily_field(im),timeout=15,
+                        description="field after seed review")
+    return journal.observe("home-shop-review",after,status="partial" if orders else "verified",
+                           held_orders=review_holds(orders,day,samples),shelf_evidence=str(folder),
+                           shelf_closed=True,purchase_submitted=False)
 
 
 def buy_offer(client,journal,frame,offer,quantity):
@@ -429,13 +515,17 @@ def seed_route(journal):
     from .state import unresolved_keys
     pending=sorted(unresolved_keys(journal.rows))
     try:
-        held=sorted(held_seed_names(journal))
+        orders=pending_orders(journal)
+        held=sorted({order["name"] for order in orders})
     except (OSError, ValueError, RuntimeError) as exc:
         return {"held_products":[], "unresolved_today":pending, "stages_to_review":[],
                 "strategy":"pause_purchases", "reason":str(exc)}
     other = [key for key in pending if not key.startswith("seed/")]
     stages=["home-shop","home-refill-seeds","home-seed-priority"]
     return {"held_products":held, "unresolved_today":pending,
+            "retained_orders":[{"day":entry["day"],"product":entry["name"],"status":entry["status"]}
+                               for entry in orders],
+            "last_shelf_review":journal.rows.get("home-shop-review",{}).get("held_orders",[]),
             "stages_to_review":[] if other else [k for k in stages if
                 journal.rows.get(k,{}).get("status")!="verified"],
             "strategy":"hold_named_products_only" if held else "normal"}

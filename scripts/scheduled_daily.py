@@ -481,6 +481,8 @@ def route_plan(game, hits, policy, day=None, now=None):
                                      + ("" if hits else " --start"))
         result["opening_review"] = "核验武备回执或体力跳过回执，不能仅用收尾体力推断未开战"
         result["seed_command"]="azur_workflow.py daily --stage home-shop --stage home-refill-seeds --stage home-seed-priority"
+        result["seed_inspection"]="azur_workflow.py daily --stage home-shop-review"
+        result["window_cleanup"]="末阶段用 --close-window-only，或经核实后 close-idle --game azur --window-only。仅种子挂单时保留原单并从安全场景关窗。"
         result["seed_review"]="读取 ledger_review.seed_route。同日及跨日未决只冻结对应品种，pause_purchases 时跳过采购。只在双帧安全页面继续独立日常，未决不重放，未退出货架禁止入仓。"
     if game in MANUAL_CHECKLIST:
         result["manual_checklist"] = list(MANUAL_CHECKLIST[game])
@@ -707,12 +709,14 @@ def step(args, root, policy, *, observe=inventories, ready=route_ready, targets=
                     plan["manual_checklist"].insert(0, "先核对原预约和实时画面，未决项不得重放。")
                 if game == "azur" and review.get("seed_route",{}).get("strategy")=="pause_purchases":
                     plan.pop("seed_command", None)
+                    plan.pop("seed_inspection", None)
                     plan["manual_checklist"].insert(0, "未决品种不明，暂停采购，只在已核实安全页面执行独立日常。")
                 if game == "azur" and review["exploration_paused"]:
                     if "opening_command" in plan and review["daily_only_pause"]:
                         plan["opening_command"] += " --while-exploration-paused"
                     if "seed_command" in plan and review["daily_only_pause"]:
                         plan["seed_command"] += " --while-exploration-paused"
+                        plan["seed_inspection"] += " --while-exploration-paused"
                     plan["manual_checklist"] = [s for s in plan["manual_checklist"] if not s.startswith("大地图")]
                     plan["manual_checklist"].insert(0, "保留探索暂停。只按日常专用选项执行，禁止巡查。")
                 plans.append(plan)

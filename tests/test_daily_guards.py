@@ -98,6 +98,38 @@ class SeedIsolation(unittest.TestCase):
 
 
 class Opening(unittest.TestCase):
+    def test_other_launch_routes_reach_parsers_without_game_input(self):
+        import prepare_game
+        from contextlib import nullcontext
+        with (patch.object(prepare_game,"prepare",return_value={}) as start,
+              patch.object(prepare_game.subprocess,"call",return_value=0) as workflow,
+              patch("project_paths.local_config_dir",return_value=self.root),
+              patch.dict(os.environ,MAA_RUNTIME_ROOT=str(self.root))):
+            for name in ("arknights","endfield"):
+                self.assertEqual(prepare_game.main(["--game",*scheduled_open.OPEN[name]]),0)
+            start.assert_called_once_with("arknights","mumu")
+            self.assertIn("--enter-game",workflow.call_args.args[0])
+        with (patch("azur.session.connect",return_value=nullcontext(Mock())) as connect,
+              patch.object(azur_workflow,"Journal",return_value=Mock(rows={})),
+              patch.object(azur_workflow,"run_daily") as run):
+            result,code=azur_workflow.main([*scheduled_open.OPEN["azur"][1:],"--while-exploration-paused"])
+            self.assertEqual(code,0)
+            self.assertFalse(result["tasks_executed"])
+            self.assertTrue(connect.call_args.kwargs["allow_daily_under_exploration_pause"])
+            run.assert_not_called()
+
+    def test_gf2_launcher_arguments_reach_real_locked_parser(self):
+        game, *args = scheduled_open.OPEN["gf2"]
+        self.assertEqual(game, "gf2")
+        self.assertEqual(args, ["start-guest"])
+        with (patch.object(gf2_locked, "require_execution") as authorize,
+              patch.object(gf2_locked, "config", return_value={}),
+              patch.object(gf2_locked, "Guest") as guest,
+              patch.object(gf2_locked, "start_locked", return_value={"status":"offline"}) as start):
+            self.assertEqual(gf2_locked.main(args), 0)
+        authorize.assert_called_once_with("gf2")
+        start.assert_called_once_with(guest.return_value, resume=False, check=gf2_locked.guest_host_session)
+
     def setUp(self):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)

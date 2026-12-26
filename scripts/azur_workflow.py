@@ -25,12 +25,11 @@ SEED_INDEPENDENT = frozenset({
 
 def seed_recovery_ready(client, stage):
     from azur.daily_tasks import activity_recovery_surface
-    from azur.seeds import shop_open, quote, single_item_mode, close_receipt_point
+    from azur.seeds import shop_open, empty_shelf
 
     def surface(frame):
         if shop_open(frame):
-            if (stage == "home-shop" and not close_receipt_point(frame)
-                    and (single_item_mode(frame) or (False,))[0] and not quote(frame)["button"]):
+            if stage in ("home-shop","home-shop-review") and empty_shelf(frame):
                 return "shop"
             return None
         page = activity_recovery_surface(frame)
@@ -59,7 +58,7 @@ def run_daily(client, stages, *, startup=None, definitions=None, activity_only=F
     if any(row.get("mutation_open") for row in journal.rows.values()):
         halted = "奇波因子突变界面待处理，保留现场"
     if startup is not None:
-        if halted or activity_only or unresolved_daily(journal):
+        if halted or activity_only or unresolved_daily(journal) or stages==["home-shop-review"]:
             startup["stow_companion"] = {
                 "status": "skipped",
                 "reason": "activity_only" if activity_only else "earlier_transaction_unresolved",
@@ -74,7 +73,7 @@ def run_daily(client, stages, *, startup=None, definitions=None, activity_only=F
         seed_only = bool(pending) and all(
             k=="home-shop" or (k.startswith("seed/") and len(k.split("/")) >= 4)
             for k in pending)
-        separate_seed = (seed_only and (stage in SEED_INDEPENDENT or stage=="home-shop")
+        separate_seed = (seed_only and (stage in SEED_INDEPENDENT or stage in ("home-shop","home-shop-review"))
                          or shop_blocked and not pending and stage in SEED_INDEPENDENT)
         recover_activity = stage in ACTIVITY_REWARDS and (activity_only or bool(pending))
         shop_after_refill = stage == "home-shop" and pending == {"home-refill-seeds"}
@@ -89,7 +88,7 @@ def run_daily(client, stages, *, startup=None, definitions=None, activity_only=F
             continue
         try:
             if separate_seed:
-                if stage == "home-shop":
+                if stage in ("home-shop","home-shop-review"):
                     from azur.seeds import seed_route
                     route = seed_route(journal)
                     if route["strategy"] == "pause_purchases":
@@ -188,6 +187,8 @@ def main(argv=None):
                        help="only check and claim daily/weekly activity in an existing safe game view")
     daily.add_argument("--close-on-finish", action="store_true",
                        help="close the bound daily window after the final boss return and verified difficulty")
+    daily.add_argument("--close-window-only", action="store_true",
+                       help="close just the bound daily window from an idle field after the last stage")
     daily.add_argument("--while-exploration-paused", action="store_true",
                        help="honor general STOP and run only daily stages alongside an explicit exploration-only pause")
     world = sub.add_parser("world")
@@ -355,6 +356,12 @@ def main(argv=None):
         stages = [args.stage] if args.stage else list(WORLD[:-1])
     else:
         from azur.daily_return import STAGE as FINAL_RETURN
+        if args.stage and "home-shop-review" in args.stage and (
+                args.stage != ["home-shop-review"] or args.finish_activity or args.close_on_finish):
+            parser.error("Inspect the seed shelf separately from purchases, rewards and boss return")
+        if args.close_window_only and (args.close_on_finish or args.login_only or args.activity_only_recovery
+                                       or not args.stage or FINAL_RETURN in args.stage):
+            parser.error("--close-window-only needs explicit daily stages without boss return or other closing")
         if args.login_only and (not args.start or args.stage or args.close_on_finish
                                 or args.finish_activity or args.activity_only_recovery):
             parser.error("--login-only requires --start without daily stages or closing")
@@ -392,11 +399,12 @@ def main(argv=None):
                 result["close_on_finish"] = args.close_on_finish
         else:
             result["close_on_finish"] = args.close_on_finish
+            result["close_window_only"] = args.close_window_only
             result["activity_only_recovery"] = args.activity_only_recovery
             if "home-refill-seeds" in stages:
                 day = game_day()
                 result["refill_review"] = refill_review(day, Journal("daily-" + day).rows)
-            if any(s in stages for s in ("home-shop","home-refill-seeds","home-seed-priority")):
+            if any(s in stages for s in ("home-shop","home-shop-review","home-refill-seeds","home-seed-priority")):
                 from azur.seeds import seed_route
                 result["seed_route"]=seed_route(Journal("daily-"+game_day()))
             result["stage_plans"] = {name:definitions[name].describe() for name in stages if definitions[name].describe}
@@ -432,6 +440,12 @@ def main(argv=None):
                 startup = {}
                 results = run_daily(client, stages, startup=startup, definitions=definitions,
                                     activity_only=args.activity_only_recovery)
+                if args.close_window_only:
+                    from azur.handoff import close_daily_idle
+                    try:
+                        closing = close_daily_idle(client, Journal("daily-"+game_day()))
+                    except ValueError as exc:
+                        closing = {"status":"kept_open","reason":str(exc)}
                 if args.close_on_finish:
                     if results[FINAL_RETURN]["status"] == "verified":
                         from azur.handoff import close_bound_window
