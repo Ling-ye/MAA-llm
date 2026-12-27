@@ -1103,6 +1103,9 @@ def gesture(root, guest, action, receipt, xy, *, reviewed, navigation, item, aut
         elif item == "breakthrough-sweep" and before["facts"].get("stage")=="异维构象VII" and "higher" in before["screens"]:
             need(game_day(utcnow()) == before["day"], "Breakthrough day changed before submission")
             key_probe = sweep
+        if item == "breakthrough-sweep" and "dot_intent" in before["facts"]:
+            from gf2_study_review import verify_dot_sweep
+            verify_dot_sweep(root, utcnow(), before)
         if item == "squad-duty":
             key_probe = deployment
         elif item == "dispatch-weekly-25":

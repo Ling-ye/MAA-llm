@@ -1,5 +1,7 @@
 # Scheduled four-game daily batch
 
+采用 Dot 定时且需要当天接续时，先看 [Dot 日常与同日补齐](DOT-DAILY.md)。新流程默认关闭，保留原批次和人工补跑入口。两条路径不可同时派发。
+
 北京时间 05:00 的监督批次按可用内存安排明日方舟 MuMu #0、少前 2 MuMu #1、终末地 CloudWeb 和蓝色星原 CloudShell。顺序只用于优先选择。全程使用同一份 `MAA_RUNTIME_ROOT` 和 `MAA_CONFIG_DIR`。调度器只派发计划，各游戏仍按已有授权执行和验收。
 
 ## 按内存启动

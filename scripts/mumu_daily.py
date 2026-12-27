@@ -1008,8 +1008,17 @@ def mutate(root, game, item, action, review, reason, now, *, authorize=require_e
                 from gf2_no_input import check_no_input
                 check_no_input(root, previous["history"][0], now)
                 need(obs.get("guest_identity") == previous["history"][0]["before"]["guest_identity"] and stamp(obs["at"]) > stamp(previous["reviewed_at"]), "Need fresh original guest review")
+            if game == "gf2" and item == "breakthrough-sweep":
+                from dot_daily import followup_intent
+                active_intent = followup_intent(root, game, item, now)
+                if active_intent:
+                    need(facts.get("dot_intent") == active_intent["intent_id"], "Wrong Dot breakthrough scope")
+            dot_batch = game == "gf2" and item == "breakthrough-sweep" and "dot_intent" in facts
+            if dot_batch:
+                from gf2_study_review import verify_dot_sweep
+                verify_dot_sweep(root, now, obs, previous)
             continuous = item == "sanity-event-stage" and begin_batch(previous, obs, now)
-            need(continuous or lf_recovery or recovery or refresh or cancelled_tea or retry_claim or not previous
+            need(dot_batch or continuous or lf_recovery or recovery or refresh or cancelled_tea or retry_claim or not previous
                  or previous["status"] == "observed_ineligible",
                  "existing attempt or prior completion; inspect and do not replay")
             if slot_number(item) is not None and previous:
@@ -1054,6 +1063,8 @@ def mutate(root, game, item, action, review, reason, now, *, authorize=require_e
                     "status": "reserved", "before": obs, "history": previous.get("history", []) if previous else []}
             if lf_recovery:
                 data["lf_original"] = previous["integrity_sha256"]
+            if dot_batch and previous:
+                data["history"] = [previous]
             if continuous:
                 data["continuous"] = True
                 data["history"] = [previous] if previous else []
@@ -1133,6 +1144,13 @@ def mutate(root, game, item, action, review, reason, now, *, authorize=require_e
                 need(facts.get("slot") == start["facts"]["slot"] and "reward" in obs["screens"],
                      "Review prewar reward and same slot claimed")
             specific_review(item, action, obs, previous)
+            if item == "breakthrough-sweep" and "dot_intent" in start["facts"]:
+                quote = start["facts"]
+                need(facts.get("dot_intent") == quote["dot_intent"] and facts.get("stage") == quote["stage"]
+                     and facts.get("runs") == quote["runs"] and "reward" in obs["screens"]
+                     and integer(facts.get("remaining")) and
+                     0 <= facts["remaining"] - (quote["stamina"] - quote["cost"]) <= 1,
+                     "Require a matching breakthrough reward and measured stamina delta")
             if item == "squad-duty-supply" and facts.get("same_frame_green_and_claim_log") is True:
                 from mumu_guest import load
                 key = load(contained(root,start["guest_proof"]["path"]))["integrity_sha256"]

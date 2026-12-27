@@ -1,6 +1,7 @@
 """CN chip-pack rotation, limited to the reviewed MAA supplies stages."""
 from datetime import date,timedelta
 import json
+import re
 from pathlib import Path
 
 from ark_rerun import rerun_plan
@@ -151,7 +152,6 @@ def makeup_source(root, proof, digest, now):
     Original journal and all receipts stay in place. A fresh visible balance must be
     consistent with the previous natural-only batch plus elapsed natural recovery.
     """
-    from supervised_evidence import stamp
     day = game_day(now)
     original = root / "state" / f"arknights-{day}.json"
     need(original.is_file() and sha(original.read_bytes()) == digest,
@@ -159,6 +159,12 @@ def makeup_source(root, proof, digest, now):
     result = audit(root, now)
     need(result["status"] == "drops_verified", "Original batch must have verified drops")
     row = json.loads(original.read_bytes())
+    check_parent(proof, row, result, day)
+    return dict(proof, makeup_of=digest)
+
+
+def check_parent(proof, row, result, day):
+    from supervised_evidence import stamp
     previous = row["stage_review"]
     seen = stamp(proof["captured_at"])
     finish = stamp(row["ended"])
@@ -169,7 +175,6 @@ def makeup_source(root, proof, digest, now):
     maximum = previous["sanity"] - result["sanity_cost"] + 1 + int((seen-start).total_seconds()//360)
     need(proof["sanity"] <= maximum and proof["runs"] == runs_for(proof["sanity"]),
          "Fresh sanity exceeds plausible natural recovery")
-    return dict(proof, makeup_of=digest)
 
 
 def audit_makeup(root, now):
@@ -180,8 +185,12 @@ def audit_makeup(root, now):
         return {"status":"unattempted"}
     row=json.loads(journal.read_bytes())
     proof=row["stage_review"]
+    need(makeup_source(root, proof, proof["makeup_of"], now) == proof, "Wrong parent batch")
+    return check_supplement(root, day, row, proof)
+
+
+def check_supplement(root, day, row, proof):
     need(row["game"]=="arknights" and row["day"]==day
-         and makeup_source(root,proof,proof["makeup_of"],now)==proof
          and sha(contained(root,proof["frame"]["path"]).read_bytes())==proof["frame"]["sha256"],
          "Makeup receipt or reviewed frame changed")
     if row["status"]!="automation_completed_unverified":
@@ -199,7 +208,70 @@ def audit_makeup(root, now):
     return dict(result,stage=proof["stage"],do_not_replay=True,makeup_of=proof["makeup_of"])
 
 
-def prepare(root,config,ref,now,makeup_of=None):
+def dot_journal(root, day, intent):
+    need(re.fullmatch(r"[a-f0-9]{64}", intent), "Invalid Dot intent")
+    # Keep headroom for the atomic writer's suffix on Windows. Verify the full ID in the receipt.
+    return root / "state" / f"arknights-{day}.chip-dot-{intent[:32]}.json"
+
+
+def latest_chip(root, now, *, before_intent=None):
+    """Validate every link. A fork, missing parent or unfinished fight blocks all new fights."""
+    from dot_daily import load_day
+    day = game_day(now)
+    path = root / "state" / f"arknights-{day}.json"
+    result = audit(root, now)
+    manual = makeup_journal(root, day)
+    if manual.is_file():
+        result, path = audit_makeup(root, now), manual
+    data = load_day(root, day)
+    journal = data.get("dot", {}).get("runs", {}).get("arknights", [])
+    expected = set()
+    for run in journal:
+        for event in run["events"]:
+            if event["item"] != "chip-packs" or "chip_makeup_of" not in event:
+                continue
+            token = event["intent_id"]
+            child = dot_journal(root, day, token)
+            if token == before_intent:
+                if child.exists():
+                    expected.add(child)
+                continue
+            need(result["status"] == "drops_verified" and path.is_file()
+                 and sha(path.read_bytes()) == event["chip_makeup_of"] and child.is_file(),
+                 "Missing chip settlement or changed parent")
+            row = json.loads(child.read_bytes())
+            proof = row["stage_review"]
+            need(proof["dot_intent"] == token and proof["makeup_of"] == event["chip_makeup_of"]
+                 and proof["runs"] == event["count"] and proof["frame"]["sha256"] == event["before"]["sha256"],
+                 "Dot intent/settlement differs")
+            check_parent(proof, json.loads(path.read_bytes()), result, day)
+            result = check_supplement(root, day, row, proof)
+            expected.add(child)
+            path = child
+    need(expected == set((root/"state").glob(f"arknights-{day}.chip-dot-*.json")),
+         "Unlinked supplementary chip receipt")
+    need(result["status"] in ("drops_verified", "unattempted"), "Unresolved chip batch")
+    return path, result
+
+
+def bind_dot_chip(root, now, proof, token, parent):
+    from dot_daily import live_intent
+    from supervised_evidence import stamp
+    row = live_intent(root, now, "arknights", token, "chip-packs")
+    need(row.get("chip_makeup_of") == parent and row["step"]["target"] == proof["stage"]
+         and row["count"] == proof["runs"] and row["quote"]["remaining"] == proof["sanity"]
+         and row["before"]["sha256"] == proof["frame"]["sha256"],
+         "Current chip quote differs from the Dot intent")
+    need(0 <= (now-stamp(row["at"])).total_seconds() <= 60, "Expired chip intent")
+    if parent:
+        prior, result = latest_chip(root, now, before_intent=token)
+        need(sha(prior.read_bytes()) == parent, "Dot chip grant is not bound to the last settlement")
+        check_parent(proof, json.loads(prior.read_bytes()), result, game_day(now))
+        proof = dict(proof, makeup_of=parent)
+    return dict(proof, dot_intent=token)
+
+
+def prepare(root,config,ref,now,makeup_of=None,dot_intent=None):
     from daily_vision import guest_frame
     from supervised_evidence import stamp
     from mumu_daily import load_record
@@ -221,7 +293,17 @@ def prepare(root,config,ref,now,makeup_of=None):
     runs=runs_for(value)
     need(runs>0,"Natural sanity insufficient")
     proof = dict(choice,probe=ref,identity=doc["identity"],frame=doc["frame"],sanity=value,runs=runs)
-    return makeup_source(root, dict(proof,captured_at=doc["captured_at"]), makeup_of, now) if makeup_of else proof
+    from dot_daily import followup_intent
+    active_intent = followup_intent(root, "arknights", "chip-packs", now)
+    if active_intent:
+        need(dot_intent == active_intent["intent_id"], "Wrong Dot chip scope")
+    if dot_intent:
+        return bind_dot_chip(root, now, dict(proof, captured_at=doc["captured_at"]), dot_intent, makeup_of)
+    if makeup_of:
+        need(not list((root/"state").glob(f"arknights-{game_day(now)}.chip-dot-*.json")),
+             "Existing Dot chip batches must not be replayed by manual makeup")
+        return makeup_source(root, dict(proof,captured_at=doc["captured_at"]), makeup_of, now)
+    return proof
 
 
 def check_live(root,proof):
@@ -229,9 +311,14 @@ def check_live(root,proof):
     from mumu_guest import Guest,config,utcnow,stop
     from daily_vision import Frame
     stop(root)
-    current=prepare(root,load_config(config_path("arknights.json")),proof["probe"],utcnow(),proof.get("makeup_of"))
-    if proof.get("makeup_of"):
-        journal=makeup_journal(root,proof["game_day"])
+    current=prepare(root,load_config(config_path("arknights.json")),proof["probe"],utcnow(),proof.get("makeup_of"),proof.get("dot_intent"))
+    if proof.get("makeup_of") or proof.get("dot_intent"):
+        if not proof.get("makeup_of"):
+            journal = root / "state" / ("arknights-" + proof["game_day"] + ".json")
+        elif proof.get("dot_intent"):
+            journal = dot_journal(root, proof["game_day"], proof["dot_intent"])
+        else:
+            journal = makeup_journal(root, proof["game_day"])
         need(journal.is_file(), "Missing makeup reservation")
         entry=json.loads(journal.read_bytes())
         need(entry.get("status")=="running" and entry.get("stage_review")==proof,

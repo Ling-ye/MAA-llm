@@ -1,0 +1,9 @@
+{
+  "schema": 1,
+  "enabled": false,
+  "start_game_day": null,
+  "schedule_id": null,
+  "followup_games": [],
+  "recheck_minutes": 120,
+  "lead_minutes": 60
+}

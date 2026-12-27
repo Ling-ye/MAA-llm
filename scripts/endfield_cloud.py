@@ -1580,6 +1580,17 @@ def run_task(root, src, step, review, transaction=None, *, recover_valley=False,
             report["quota_review_required"] = True
         if step == "inventory-currency-fallback":
             report["currency_fallback_review"] = transaction
+        if step == "currency-highest":
+            from dot_daily import followup_intent
+            intent = followup_intent(root, "endfield", step)
+            if intent:
+                if (not currency_batch or currency_batch["count"] != intent["count"]
+                        or currency_batch["sanity_start"] != intent["quote"]["remaining"]):
+                    raise ValueError("New live currency quote differs from the Dot reservation")
+                for old in (root/"state").glob(f"endfield-cloud-{today}-currency-highest*.attempt.json"):
+                    if definition(old).get("dot_intent") == intent["intent_id"]:
+                        raise ValueError("This Dot currency batch has already been attempted")
+                report["dot_intent"] = intent["intent_id"]
         if currency_batch is not None:
             report["currency_batch"] = currency_batch
         if recovery:

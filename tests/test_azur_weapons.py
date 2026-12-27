@@ -210,7 +210,10 @@ class WeaponDungeonTest(TestCase):
     def test_timed_out_claim_cannot_replay(self):
         self.exercise([], "unknown", settled=False)
 
-    def exercise(self, frames, expected, settled=True):
+    def test_same_day_threshold_skip_can_be_reviewed_once(self):
+        self.exercise(["reward", "mutation"], "occurred", skipped_first=True)
+
+    def exercise(self, frames, expected, settled=True, skipped_first=False):
         client = Mock()
         client.frame.side_effect = ["lobby", "win", "mutation" if expected == "occurred" else "result", "result"]
         quote = wd.Quote(5,201,40,(20,30))
@@ -239,11 +242,30 @@ class WeaponDungeonTest(TestCase):
                 patch.object(wd,"mutation",side_effect=lambda f:"occurred" if f=="mutation" else "unknown"):
             key = "daily-"+wd.game_day()
             journal = Journal(key,Path(tmp))
+            if skipped_first:
+                def write_frame(frame, path):
+                    path.parent.mkdir(parents=True, exist_ok=True)
+                    path.write_bytes(b"commission")
+                with patch("azur.state.frame_file", side_effect=write_frame), \
+                     patch.object(wd,"stamina",return_value=200), patch.object(wd,"leave_commission"):
+                    skip = wd.run_weapon(client, journal)
+                client.click.assert_not_called()
+                day = wd.game_day()
+                self.assertTrue(wd.recheckable_skip(Path(tmp), day, skip, {}))
+                self.assertFalse(wd.recheckable_skip(Path(tmp), day, skip, {"status":"pending"}))
+                self.assertFalse(wd.recheckable_skip(Path(tmp), day, dict(skip,input_sent=True), {}))
+                from scheduled_review import cloud_review
+                self.assertTrue(cloud_review(Path(tmp), "azur", day)["weapon_recheckable"])
+                journal = Journal(key, Path(tmp))
             if settled:
                 row = wd.run_weapon(client,journal)
                 self.assertEqual(row["claims"],1)
                 self.assertEqual(row["natural_stamina_cost"],120)
                 self.assertTrue(wd.run_weapon(client,Journal(key,Path(tmp)))["already_recorded"])
+                if skipped_first:
+                    self.assertFalse(cloud_review(Path(tmp), "azur", day)["weapon_recheckable"])
+                    self.assertEqual(json.loads((Path(skip["evidence"])/"receipt.json").read_bytes()),
+                                     {"task":wd.STAGE, **skip})
             else:
                 with self.assertRaises(wd.ScreenTimeout):
                     wd.run_weapon(client,journal)

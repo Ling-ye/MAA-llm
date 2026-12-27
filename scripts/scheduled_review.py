@@ -107,7 +107,7 @@ def cloud_review(root, game, day):
     from azur.activity_status import activity_checks
     from azur.home_production import home_verified
     from azur.state import read, stops, exploration_pause_id, refill_review
-    from azur.weapons import checklist, STAGE, LEGACY, legacy_spent
+    from azur.weapons import checklist, STAGE, LEGACY, legacy_spent, recheckable_skip
     rows = read(root / "state" / "azur" / f"daily-{day}.json", {})
     from azur.state import Journal
     from azur.seeds import seed_route
@@ -126,6 +126,7 @@ def cloud_review(root, game, day):
             "seed_route": seeds,
             "refill_review": refill_review(day, rows),
             "weapon_record_exists": STAGE in rows or legacy_spent(rows.get(LEGACY, {})),
+            "weapon_recheckable": recheckable_skip(root, day, rows.get(STAGE, {}), rows.get(LEGACY, {})),
             "daily_only_pause": bool(exploration_pause_id(pause)),
             "weapon": checklist(rows.get(STAGE, {}), day),
             "check_before_input": [k for k, row in rows.items()

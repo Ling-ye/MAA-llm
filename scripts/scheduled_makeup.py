@@ -83,6 +83,13 @@ def step(args,root,policy,*,observe=inventories,targets=target_inventory,ready=r
     with exclusive_lock(original_path.with_suffix(".lock")):
         with exclusive_lock(state_path.with_suffix(".lock")):
             original=read(original_path)
+            if "dot" in original:
+                from supervised_evidence import seal
+                runs = original["dot"]["runs"].get(game, [])
+                if (seal(original) != original or len(runs) != 1
+                        or runs[0].get("status") != "closed" or runs[0].get("unresolved")
+                        or runs[0].get("queue")):
+                    raise ValueError("Inspect automatic follow-up before a manual makeup")
             entry=original_entry(original,game,day)
             source=digest(entry)
             if dt.datetime.fromisoformat(request["requested_at"])<dt.datetime.fromisoformat(entry["evidence"]["reviewed_at"]):

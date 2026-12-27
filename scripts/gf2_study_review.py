@@ -4,6 +4,66 @@ import io
 from supervised_evidence import contained, need, stamp
 
 
+def verify_dot_sweep(root, now, before, previous=None):
+    """The cycle receipt alone doesn't prove that the confirmation was dismissed."""
+    import json
+    from dot_daily import live_intent
+    from gf2_cycle import AUTONOMOUS, require_targeted_study, selected_profile
+    from gf2_native import cycle_game_day, journal_root
+    from maa_source import PINS
+    from supervised_evidence import seal, verify_record_evidence
+
+    facts = before["facts"]
+    token = facts["dot_intent"]
+    grant = live_intent(root, now, "gf2", token, "breakthrough-sweep")
+    quote = grant["quote"]
+    need(selected_profile()["profile"] == AUTONOMOUS and before.get("guest_proof")
+         and before["day"] == cycle_game_day(now)
+         and before["screens"]["primary"]["sha256"] == grant["before"]["sha256"]
+         and {"stage", "higher"} <= before["screens"].keys()
+         and facts["stage"] == quote["stage"] == "异维构象VII"
+         and facts["stamina"] == quote["remaining"] and facts["cost_per_run"] == quote["cost"] == 20
+         and type(facts["runs"]) is int and facts["runs"] == grant["count"]
+         and 1 <= facts["runs"] <= 12 and facts["cost"] == 20 * facts["runs"]
+         and facts.get("natural_only") is True and facts.get("no_refill") is True
+         and 0 <= (now - stamp(grant["at"])).total_seconds() <= 60,
+         "Require a fresh, reviewed Dot breakthrough quote")
+    folder = journal_root(root) / before["day"]
+    cycle = folder / "cycle-guarded.json"
+    if (folder / "cycle-guarded-retry.json").is_file():
+        cycle = folder / "cycle-guarded-retry.json"
+        from gf2_native import verified_prestart_cancellation
+        first = folder / "cycle-guarded.json"
+        need(verified_prestart_cancellation(root, first, json.loads(first.read_bytes())),
+             "Review earlier cycle before supplementary sweep")
+    record = json.loads(cycle.read_bytes())
+    need(record == seal(record) and record.get("game_day") == before["day"]
+         and record.get("phase") == "cycle" and record.get("source_commit") == PINS["gf2"][2]
+         and record.get("status") == "native_effect_verified" and record.get("monitor_state") == "settled"
+         and len(record.get("settlement_images", [])) == 2, "Unsettled or changed GF2 cycle")
+    verify_record_evidence(root, record["settlement_images"])
+    require_targeted_study(root, now, record["guest"])
+    need(quote["return_reviewed"] is True and quote["same_account"] is True
+         and stamp(record["settlement_images"][-1]["captured_at"]) < stamp(before["at"]),
+         "Check cycle confirmation and return before spending the new balance")
+    if previous:
+        if previous["status"] == "observed_ineligible":
+            need(previous.get("reason") == "no_eligible_resource"
+                 and previous["observation"]["binding"] == before["binding"]
+                 and stamp(previous["observation"]["at"]) < stamp(before["at"]),
+                 "Review the original insufficient-balance observation")
+        else:
+            need(previous["status"] == "verified" and previous["after"]["binding"] == before["binding"]
+                 and stamp(previous["after"]["at"]) < stamp(before["at"]),
+                 "Previous breakthrough unsettled or wrong instance")
+        pending = [previous]
+        while pending:
+            entry = pending.pop()
+            need(entry.get("before", {}).get("facts", {}).get("dot_intent") != token,
+                 "Repeated breakthrough intent")
+            pending.extend(entry.get("history", []))
+
+
 def same_breakthrough(old, fresh, xy):
     """Keep the entire confirmation, stage name and natural balance fixed."""
     from PIL import Image

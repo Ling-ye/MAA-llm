@@ -52,6 +52,8 @@
 
 ## 武备轮换
 
+[Dot 同日复查](DOT-DAILY.md)只接受已留原图和原回执、明确没有开打或领奖的体力不足记录。早晨原初之流为 200 时不进本。当天实测超过 200 后核实原记录，再复查同一品种。同日已领、旧经验本有消耗或结果不明均不得再打。
+
 完整日常与定时日常首项均为 `weapon-dungeon`。只读预览用 `python scripts/azur_workflow.py daily --stage weapon-dungeon`，查看 `game_day`、`target` 和 `tier`。已跑完整日常就不要另跑单项。
 
 - 使用[批次配置](../config.example/scheduled-daily.json)里的 `weapon_dungeon`。按共享账本的北京时间 04:00 换日，从 `rotation_start` 的第一种起每天顺移一位，十种循环。跳过不顺延，同日不换本。旧配置仅有经验本时使用仓库武备配置。旧经验本同日已提交、完成或未决时不再消耗。

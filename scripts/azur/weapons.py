@@ -280,6 +280,27 @@ def legacy_spent(row):
             any(row.get(key) for key in ("claims", "claim_intent", "claim_submitted")))
 
 
+def recheckable_skip(root, day, row, legacy):
+    """Only an intact, observed threshold skip can become due again today."""
+    from runner import game_day
+    from supervised_evidence import contained, stamp
+
+    if (legacy_spent(legacy) or legacy_spent(row) or not row
+            or row.get("input_sent") is not False or type(row.get("claims")) is not int
+            or row["claims"] != 0 or row.get("mutation") != "not_applicable"
+            or row.get("mutation_open") or row.get("intent") or row.get("do_not_repeat")
+            or row.get("stage") != preview(day)["target"] or not checklist(row, day)["skipped"]):
+        return False
+    try:
+        folder = contained(root, row["evidence"])
+        return (folder.is_relative_to((root / "evidence/azur").resolve())
+                and game_day(stamp(row["time"])) == day
+                and contained(root, folder / "after.png").stat().st_size > 0
+                and json.loads(contained(root, folder / "receipt.json").read_bytes()) == {"task": STAGE, **row})
+    except (OSError, KeyError, TypeError, RuntimeError, ValueError):
+        return False
+
+
 def run_weapon(client, journal):
     journal.require_resolved(LEGACY)
     journal.require_resolved(STAGE)
@@ -407,7 +428,12 @@ def run_weapon(client, journal):
                 "reward_multiplier": MULTIPLIER, "mutation": gene,
                 "reward_screen_identified": result_loot(result)}, result
 
-    outcome = journal.submit(STAGE, latest, execute)
+    from dot_daily import followup_intent
+    event = followup_intent(journal.root, "azur", STAGE)
+    if event and (event["quote"]["remaining"] != quote.stamina or event["step"]["target"] != name
+                  or not recheckable_skip(journal.root, plan["game_day"], prior, journal.rows.get(LEGACY, {}))):
+        raise RuntimeError("Recheck original weapon skip and fresh Dot quote before combat")
+    outcome = journal.submit(STAGE, latest, execute, intent=event["intent_id"] if event else None)
     if not outcome["mutation_open"] and commission(client.frame()):
         leave_commission(client)
     return outcome

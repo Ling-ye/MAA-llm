@@ -574,6 +574,10 @@ def step(args, root, policy, *, observe=inventories, ready=route_ready, targets=
     if (root / "STOP").exists():
         raise ValueError("STOP prevents scheduled transitions")
     with exclusive_lock(state.with_suffix(".lock")):
+        # Never let the legacy dispatcher/acknowledger mutate a managed day.
+        if state.is_file() and "dot" in read(state) and args.action != "close-idle":
+            return {"status": "dot_managed", "game_day": day,
+                    "instructions": "只读检查 dot_daily.py tick，不重复派发或改写原报告。"}, 2
         if args.action == "close-idle":
             if not (args.game and args.receipt and args.execute and args.reviewed_idle):
                 raise ValueError("close-idle requires --game, --receipt, --reviewed-idle and --execute")
@@ -700,7 +704,12 @@ def step(args, root, policy, *, observe=inventories, ready=route_ready, targets=
                     plan["session_check"] = "python scripts/gf2_locked.py session-guest"
                 if game == "gf2" and "material_review_only" not in review:
                     plan.pop("reviewed_material_batch", None)
-                if game == "azur" and review["weapon_record_exists"]:
+                if game == "azur" and review.get("weapon_recheckable"):
+                    plan.pop("opening_command", None)
+                    plan["manual_checklist"][0] = (
+                        "原凭据证明仅因原初之流未超过 200 而未开打。先复读当日体力；"
+                        "只有再次核实严格大于 200 且无历史提交，才处理当日武备 V。")
+                elif game == "azur" and review["weapon_record_exists"]:
                     plan.pop("opening_command", None)
                     plan["manual_checklist"][0] = (
                         "已有当日体力本记录，先审原始回执，不重发挑战或领奖。单列奇波因子突变。")
