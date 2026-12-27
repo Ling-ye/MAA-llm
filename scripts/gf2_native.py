@@ -632,7 +632,10 @@ def run_native(root, phase, guest, src):
         guard_pending(root)
         for item in MANUAL_LEDGER[phase]:
             old=load_record(root,"gf2",item,utcnow())
-            if old and old.get("status") != "observed_ineligible":
+            if old and old.get("status") == "reviewed_no_submission" and phase == item == "dispatch-production":
+                from gf2_no_input import check_no_input
+                check_no_input(root, old["history"][0], utcnow())
+            elif old and old.get("status") != "observed_ineligible":
                 raise RuntimeError("Existing same-scope manually reviewed journal: "+item)
         ident=guest.identity()
         _, resource, tasker, observe=native_session(root,src,guest)

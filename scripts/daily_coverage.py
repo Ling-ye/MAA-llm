@@ -87,6 +87,9 @@ def audit(root,game,now):
         from ark_weekly import history
         import ark_fallback
         items["chip-packs"]=ark_fallback.audit(root,now)
+        makeup=ark_fallback.audit_makeup(root,now)
+        if makeup["status"]!="unattempted":
+            items["chip-packs-makeup"]=makeup
         for action in ("annihilation","reception"):
             _,rows=history(root,now,action)
             pending=any(r["status"]!="verified" for r in rows)

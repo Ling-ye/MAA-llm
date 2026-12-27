@@ -858,6 +858,55 @@ class MuMuDailyTests(unittest.TestCase):
         with self.assertRaises(m.Blocked):
             self.call(item, "reconcile-study", review, seconds=3601)
 
+    def test_exact_study_archive_separates_old_debit_from_current_order(self):
+        from test_mumu_guest import png
+        from gf2_study_review import verify_exact_archive
+        item="targeted-study"
+        package=m.PACKAGES["gf2"]
+        identity=dict(self.binding,game="gf2",package=package,pid=42,activity=package+"/.Main",
+                      focus=package+"/.Main",boot="00000000-0000-4000-8000-000000000123")
+        def probe(n,offset):
+            folder=self.root/"evidence/guest"
+            folder.mkdir(exist_ok=True)
+            image=folder/f"exact-{n}.png"
+            image.write_bytes(png(n))
+            at=(self.now+dt.timedelta(seconds=offset)).isoformat()
+            shot=dict(path=image.relative_to(self.root).as_posix(),sha256=m.sha(image.read_bytes()),raw_size=[320,180])
+            doc=m.seal(dict(schema=1,transport="mumu-adb",identity=identity,captured_at=at,frame=shot))
+            path=image.with_suffix(".json")
+            m.save(path,doc)
+            return str(path),dict(shot,captured_at=at),doc["integrity_sha256"]
+        start,shot,key=probe(1,0)
+        raw=self.review(item,order_progress="0/2",stage="定向·测试VII",runs=2,cost_per_run=30,quoted_total=60,
+                        stamina=72,refill_or_purchase=False,confirm_xy=[1,2])
+        raw.update(screens=dict(primary=shot,orders=self.frame(self.now),stage=self.frame(self.now)),probe_proof=start)
+        with patch("gf2_cycle.require_cycle_preparation"):
+            self.call(item,"reserve",raw)
+        before=m.load_record(self.root,"gf2",item,self.now)
+        bal,reward,orders=probe(2,10),probe(3,40),probe(4,400)
+        facts=dict(stage="定向·测试VII",runs=2,stamina=12,order_progress="2/2",exact_debit=True,
+                   targeted_order_complete=True,refill_or_purchase=False)
+        review=dict(reservation=before["integrity_sha256"],reviewed_same_stage_rewards_and_orders=True,
+                    facts=facts,probes=dict(balance=bal[0],reward=reward[0],primary=orders[0]))
+        folder=self.root/"state/guest-steps"; folder.mkdir(exist_ok=True)
+        latch=folder/(key+".json")
+        m.save(latch,dict(status="reserved_no_replay",action="tap",game="gf2",item=item,probe_sha256=key,
+                          submitted_at=(self.now+dt.timedelta(seconds=4)).isoformat()))
+        dismissal=folder/(key+"-dismiss.json")
+        m.save(dismissal,dict(item=item,original_probe=key,reward=dict(frame=dict(sha256=reward[1]["sha256"]))))
+        extra=folder/"other.json"
+        m.save(extra,dict(status="reserved_no_replay",action="tap",game="gf2",item="tea",
+                          submitted_at=(self.now+dt.timedelta(seconds=100)).isoformat()))
+        with self.assertRaises(m.Blocked):
+            self.call(item,"reconcile-study",review,seconds=410)
+        extra.unlink()
+        outcome=self.call(item,"reconcile-study",review,seconds=410)
+        self.assertEqual(outcome["status"],"verified")
+        saved=m.load_record(self.root,"gf2",item,self.now)
+        verify_exact_archive(self.root,saved,self.binding)
+        with self.assertRaises(m.Blocked):
+            verify_exact_archive(self.root,dict(saved,after=dict(saved["after"],facts=dict(facts,stamina=13))),self.binding)
+
     def test_event_review_preserves_original_receipts_and_never_replays(self):
         import scheduled_review
         self.now = m.stamp("2026-12-18T11:00:00+08:00")

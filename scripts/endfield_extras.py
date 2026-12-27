@@ -288,6 +288,18 @@ def audit_extra(root,src,today,step):
     row=json.loads(path.read_bytes())
     need(row==seal(row) and row["controller"]=="CloudWeb" and row["game_day"]==today
          and row["step"]==step and row["commit"]==PINS["endfield"][2],"Invalid extra receipt")
+    if step=="weekly-rewards" and row["status"]!="visually_verified":
+        from endfield_weekly_recovery import CHILD,CLOSE,validate_child,verify_close
+        child=attempt_file(root,today,CHILD)
+        if child.exists():
+            recovery=json.loads(child.read_bytes())
+            if validate_child(root,today,PINS["endfield"][2],recovery,check_pixels=True):
+                return dict(status="visually_verified",result=recovery["result"],original_preserved=True)
+            close=attempt_file(root,today,CLOSE)
+            if close.exists():
+                final=json.loads(close.read_bytes())
+                if verify_close(root,today,PINS["endfield"][2],final,check_pixels=True):
+                    return dict(status="visually_verified",result=final["result"],original_preserved=True)
     if row["status"]!="visually_verified":
         return dict(status="unresolved_no_replay",attempt=row["status"])
     run=contained(root/"runs",row["run"])

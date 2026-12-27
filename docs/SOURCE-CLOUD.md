@@ -144,6 +144,8 @@ python scripts/workflow.py step --game endfield --step recover-activity-rewards 
 python scripts/workflow.py step --game endfield --step recover-activity-rewards --mode verify --home-evidence <结果PNG> --observation "<实际条目与活跃度变化>"
 ```
 
+如果单条日活领取因入口页面错误而识别超时，仅在原始固定版本、原请求及首尾帧哈希一致，且同一进程的完整任务链证明唯一动作是 `DoNothing`（零框、零输入，随后 `recognition_timeout`）时，才允许 `endfield_cloud.py reconcile-navigation --step recover-activity-rewards --home-evidence <原任务after.png> --execute`。该命令只追加原件绑定的证明，不改原失败回执、不重发单条领取。随后从新核实的日常任务页调用独立 `claim-daily-rewards`，逐项验收活跃档位；信用、邮件、仓储等独立阶段保持原有授权及预约边界。任何缺帧、未知提交、点击、子任务、进程/任务身份不符均保留拦截。
+
 `recover-activity-rewards` 识别并领取一条已完成任务。`claim-daily-rewards` 使用日常列表的原生领取流程。`inventory` 将现有目标库存、自然理智、单倍领取配置翻译为该提交的选项。好友、帝江号快收与舱室、两处环境监测及两区弹性物资买入分别调用各自的源码入口。
 
 礼物、信用、尾款和两地回收沿用 endfield_extras 的分商品、地区、货架轮次等边界。执行时附 `--review <事前审核JSON>`，验收时附 `--review <结果审核JSON>`。结果携带 outcome、凭证哈希和对应资源差值。缺货、没有可领项等现场结果用 `--mode observe --review <观察JSON>`。五个仓库在 CloudWeb 中共用逐订单监督账本。`transfer-<节点>` 通过 `--mode reserve`、`record-quote`、`reserve-transfer`、`verify` 记录人工装箱和白色快速转交，预约核对同区尾款与当前云画面。审核 JSON 使用 controller=CloudWeb、当前源码版本及框架版本，字段见[转交账本](ENDFIELD-VALLEY-TRANSFER.md)。固定标签的 AutoSell 清单没有启用 CloudWeb。本分支的 `elastic-sell` 通过本地适配调用原生双区扫描、分类比价、滑条和成交节点。每件保留策略中的目标数量与三档价格，提交前读取总价并复核调度券余量。实机已验证两区扫描、停卖判断、七种库存比价、前往达标好友，以及监督核量后由源码节点提交并结算。全自动卖出时，上限数字若在切页中读为零，必须重新识别正值才能继续；这项最终修改经离线回归，尚待下一轮符合条件时实机检验。物资调度和仓储转交分别核验。

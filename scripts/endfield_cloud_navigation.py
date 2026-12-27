@@ -79,6 +79,9 @@ STEPS = {STEP: (ENTRY, "dijiang-navigation-only-v1"), INVENTORY: (INVENTORY_ENTR
          CREDIT_NOOP: ("CreditShoppingShopping", "credit-arsenal-zero-action-v1"),
          CURRENCY_NOOP: (INVENTORY_ENTRY, "currency-no-weekdays-no-action-v1")}
 NOOP = {CREDIT_NOOP, CURRENCY_NOOP}
+ACTIVITY = "recover-activity-rewards"
+ACTIVITY_ENTRY = "CloudClaimOneReviewedDaily"
+STEPS[ACTIVITY] = (ACTIVITY_ENTRY, "daily-activity-recognition-zero-input-v1")
 CABINS = "dijiang-cabins"
 STEPS[CABINS] = (ENTRY, "cabins-exit-only-v1")
 RETRYABLE = {STEP, CURRENCY, CABINS, *NOOP}
@@ -524,6 +527,13 @@ def artifacts(root, original, day, commit, step=STEP):
     saved = json.loads((run / "request.json").read_text("utf8"))
     if any(saved.get(k) != v for k, v in fields.items()):
         raise ValueError("Original request scope changed")
+    if step == ACTIVITY:
+        overrides = saved.get("pipeline_override", {})
+        if (overrides.get(ACTIVITY_ENTRY) != {"next": ["DailyTaskClaimSingleReward"], "timeout": 1000}
+                or overrides.get("DailyTaskClaimSingleReward") != {"next": [], "max_hit": 1}
+                or set(overrides) - {ACTIVITY_ENTRY, "DailyTaskClaimSingleReward", "__ScenePrivateCloudWebStartGame",
+                                     "__ScenePrivateCloudWebLogin", "CloudPreviousSessionSaving"}):
+            raise ValueError("Not the bounded single-claim request")
     return run
 
 
@@ -634,7 +644,43 @@ def validate_cabin_exit(events, start):
         raise ValueError(error)
 
 
+def validate_activity_zero_input(events, before, after):
+    """Only the entire pinned single-claim task: DoNothing -> recognition timeout.
+    Never accept an unknown, aborted, partial, or input-bearing task.
+    """
+    names = ["Tasker.Task.Starting", "Node.Action.Starting", "Node.Action.Succeeded",
+             "Node.PipelineNode.Failed", "Tasker.Task.Failed"]
+    if not 0 < after - before <= 30 or [row[2] for row in events] != names:
+        raise ValueError("Expected one complete five-event daily recognition failure")
+    times = [datetime.fromisoformat(row[0]).timestamp() for row in events]
+    if (times != sorted(times) or any(not before - 2 <= t <= after + .5 for t in times)
+            or any(row[1] != events[0][1] for row in events)):
+        raise ValueError("Daily failure events differ in time or process")
+    start, action, done, failure, end = [row[3] for row in events]
+    if (any(not start.get(k) or start[k] != end.get(k) for k in ("entry", "uuid", "hash", "task_id"))
+            or start["entry"] != ACTIVITY_ENTRY or type(start["task_id"]) is not int
+            or end.get("reason") != "recognition_timeout"):
+        raise ValueError("Daily task boundary changed")
+    task = start["task_id"]
+    if any(row.get("name") != ACTIVITY_ENTRY or row.get("task_id") != task
+           or row.get("parent_task_id") != 0 or row.get("task_parent") is not None
+           for row in (action, done, failure)):
+        raise ValueError("Unexpected daily failure node or child task")
+    if (any(not action.get(k) or action[k] != done.get(k) for k in ("action_id", "reco_id", "context_id", "parent"))
+            or action["parent"].get("kind") != "node"
+            or failure.get("parent") != {"id": task, "kind": "task"}
+            or failure.get("context_id") != action["context_id"]
+            or failure.get("reason") != "recognition_timeout" or done.get("reason") != "completed"):
+        raise ValueError("Daily action linkage changed")
+    expected = {"action": "DoNothing", "action_id": action["action_id"], "box": [0,0,0,0],
+                "detail": {}, "name": ACTIVITY_ENTRY, "success": True}
+    if done.get("action_details") != expected:
+        raise ValueError("Daily task may have sent input")
+
+
 def validate_trace(events, before, after, step=STEP, *, tracked=False):
+    if step == ACTIVITY:
+        return validate_activity_zero_input(events, before, after)
     minimum = 0 if step == CURRENCY_NOOP else 0.000001
     if not minimum <= after - before <= (900 if step == CABINS else 600 if step == MONITORING else 90):
         raise ValueError("Unexpected task duration")
@@ -805,18 +851,18 @@ def validate(root, original, day, commit, marker=None, *, step=STEP):
 
 def persist(root, original, day, commit, write, *, step=STEP, reviewed_after=None):
     run = artifacts(root, original, day, commit, step)
-    if step in {CABINS, MONITORING, CURRENCY, *NOOP} and (reviewed_after is None or reviewed_after.resolve(strict=True) != run / "after.png"):
+    if step in {CABINS, MONITORING, CURRENCY, ACTIVITY, *NOOP} and (reviewed_after is None or reviewed_after.resolve(strict=True) != run / "after.png"):
         raise ValueError("Review the exact original post-task frame showing the not-yet-completed scene")
     logs = root / "cache/endfield-cloud/debug/maafw.log"
     before, after = ((run / file).stat().st_mtime for file in ("before.png", "after.png"))
     marker = {"original_sha256": digest(original), "scope": STEPS[step][1],
-              "trace": tracked_log(logs.parent, before, after) if step == CABINS else events_from_log(logs, before, after)}
+              "trace": tracked_log(logs.parent, before, after) if step in {CABINS, ACTIVITY} else events_from_log(logs, before, after)}
     validate(root, original, day, commit, marker, step=step)
     if not proof_file(original).exists():
         write(proof_file(original), marker)
     else:
         validate(root, original, day, commit, step=step)
-    return {"status": "known_partial_not_retried" if step == MONITORING else "navigation_failure_reconciled",
+    return {"status": "known_zero_input_not_retried" if step == ACTIVITY else "known_partial_not_retried" if step == MONITORING else "navigation_failure_reconciled",
             "step": step, "original_preserved": True}
 
 

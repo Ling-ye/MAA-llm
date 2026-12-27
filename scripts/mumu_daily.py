@@ -277,6 +277,9 @@ def load_record(root, game, item, now):
              and record["original"]["status"]=="reserved" and seal(record["original"])==record["original"]
              and record["original"]["period"]==record["period"] and record["original"]["item"]==item
              and len(record["choice_evidence"])==5,"Invalid unselected Echo reward")
+    elif record.get("status") == "reviewed_no_submission" and item != "tea":
+        from gf2_no_input import valid_review
+        valid_review(root, record)
     elif record.get("status") == "reviewed_no_submission":
         need(game == "gf2" and item == "tea" and len(record["history"]) == 1
              and record["history"][0]["status"] == "reserved"
@@ -409,8 +412,12 @@ def gf2_daily_completion(root, now, *, bind=None):
                          "receipt outside current period")
                     need(isinstance(view["screens"], dict) and "primary" in view["screens"],
                          "missing supervised primary after-frame")
+                    archived_exact = item=="targeted-study" and status=="verified" and view["facts"].get("exact_debit") is True
+                    if archived_exact:
+                        from gf2_study_review import verify_exact_archive
+                        verify_exact_archive(root,record,bound)
                     for shot in view["screens"].values():
-                        evidence(root, shot, seen)
+                        evidence(root, shot, stamp(shot["captured_at"]) if archived_exact else seen)
                         need(period(item, stamp(shot["captured_at"])) == row["period"],
                              "screenshot outside current period")
                     facts = view["facts"]
@@ -538,7 +545,7 @@ def frame(root, review, game, item, now, bound, *, close_result=False):
     result = {"at":now.isoformat(), "binding":bound, "day":game_day(now),
               "desktop_state":review["desktop_state"], "package":review["package"],
               "maa_version":review["maa_version"], "facts":review["facts"], "screens":by_role}
-    if game == "gf2" and (review["desktop_state"] != "unlocked" or review.get("probe_proof")):
+    if (game == "gf2" and (review["desktop_state"] != "unlocked" or review.get("probe_proof"))) or (game == "arknights" and review.get("probe_proof")):
         from mumu_guest import proof
         ref = review.get("probe_proof")
         need(isinstance(ref,str) and ref and not close_result,
@@ -665,7 +672,9 @@ def specific_review(item, stage, data, record):
             if before:
                 recovery = 0
                 if "study_settlement" in data:
-                    if "spent" in data["study_settlement"]:
+                    if f.get("exact_debit") is True:
+                        need(set(data["study_settlement"])=={"tap","reward","balance","primary"}, "Missing exact study evidence")
+                    elif "spent" in data["study_settlement"]:
                         from gf2_study_review import check_natural_tick
                         check_natural_tick(before,f)
                         need(set(data["study_settlement"])=={"tap","reward","balance","spent","primary"}
@@ -792,7 +801,9 @@ def specific_review(item, stage, data, record):
         if stage == "reserve":
             all_true(f, "selected_claim_available")
         else:
-            need({"primary", "log"} <= data["screens"].keys(), "independent squad claim log frame required")
+            need({"primary", "log"} <= data["screens"].keys() or
+                 (f.get("same_frame_green_and_claim_log") is True and "reward" in data["screens"]),
+                 "Need green check and claim log, plus original reward when on a single frame")
             if before:
                 need(f["item_reference"] == before["item_reference"], "different squad supply item")
     if item in ("dispatch-stored-puzzle", "dispatch-production"):
@@ -906,6 +917,13 @@ def mutate(root, game, item, action, review, reason, now, *, authorize=require_e
                        "status":"deferred_choice","original":previous,"choice_evidence":evidence,
                        "reason":"unselected_reward","input":last})
             return {"status":"deferred_choice","game_action_performed":False,"claimed":False}
+        if action == "review-rejected-claim":
+            from gf2_no_input import reconcile
+            from mumu_guest import Guest, config
+            need(game == "gf2" and previous and review.get("reservation") == previous["integrity_sha256"], "Exact original reservation required")
+            data = reconcile(root, previous, review["probe_proof"], now, Guest(root, game, config(game)))
+            save(path, data)
+            return {"status": data["status"], "game_action_performed": False}
         if action == "review-cancelled-tea":
             from gf2_tea import cancelled_before_input
             need(game == "gf2" and item == "tea" and previous
@@ -954,10 +972,10 @@ def mutate(root, game, item, action, review, reason, now, *, authorize=require_e
             from gf2_study_review import refresh_confirmation
             refresh_confirmation(root, previous, obs, now)
             action = "reserve"
-        if action == "recover-friend":
+        if action in ("recover-friend", "recover-friend-no-input"):
             need(game == "arknights" and item == "friend-visit", "Only interrupted friend navigation")
-            from ark_friend_navigation import check_recovery
-            check_recovery(root, previous, obs)
+            from ark_friend_navigation import check_recovery,check_no_input_recovery
+            (check_no_input_recovery if action=="recover-friend-no-input" else check_recovery)(root, previous, obs)
             recovery = True
             action = "reserve"
         elif recovery:
@@ -985,8 +1003,13 @@ def mutate(root, game, item, action, review, reason, now, *, authorize=require_e
                 need(obs.get("guest_proof") and obs["guest_identity"] == previous["history"][0]["before"]["guest_identity"]
                      and all(stamp(s["captured_at"]) > stamp(previous["reviewed_at"]) for s in obs["screens"].values()),
                      "Review the free tea again on the original guest after cancellation")
+            retry_claim = game == "gf2" and item != "tea" and previous and previous["status"] == "reviewed_no_submission"
+            if retry_claim:
+                from gf2_no_input import check_no_input
+                check_no_input(root, previous["history"][0], now)
+                need(obs.get("guest_identity") == previous["history"][0]["before"]["guest_identity"] and stamp(obs["at"]) > stamp(previous["reviewed_at"]), "Need fresh original guest review")
             continuous = item == "sanity-event-stage" and begin_batch(previous, obs, now)
-            need(continuous or lf_recovery or recovery or refresh or cancelled_tea or not previous
+            need(continuous or lf_recovery or recovery or refresh or cancelled_tea or retry_claim or not previous
                  or previous["status"] == "observed_ineligible",
                  "existing attempt or prior completion; inspect and do not replay")
             if slot_number(item) is not None and previous:
@@ -1034,7 +1057,7 @@ def mutate(root, game, item, action, review, reason, now, *, authorize=require_e
             if continuous:
                 data["continuous"] = True
                 data["history"] = [previous] if previous else []
-            if recovery or refresh or cancelled_tea:
+            if recovery or refresh or cancelled_tea or retry_claim:
                 data["history"] = [previous]
             if item == "squad-duty-order":
                 duty = review_record(root, game, "squad-duty", now)
@@ -1110,6 +1133,14 @@ def mutate(root, game, item, action, review, reason, now, *, authorize=require_e
                 need(facts.get("slot") == start["facts"]["slot"] and "reward" in obs["screens"],
                      "Review prewar reward and same slot claimed")
             specific_review(item, action, obs, previous)
+            if item == "squad-duty-supply" and facts.get("same_frame_green_and_claim_log") is True:
+                from mumu_guest import load
+                key = load(contained(root,start["guest_proof"]["path"]))["integrity_sha256"]
+                dismissal = load(contained(root,f"state/guest-steps/{key}-dismiss.json"))
+                need(dismissal == seal(dismissal) and dismissal["item"] == item
+                     and dismissal["original_probe"] == key
+                     and dismissal["reward"]["frame"]["sha256"] == obs["screens"]["reward"]["sha256"],
+                     "Supply reward must match the original dismissal")
             if item in (RELIC_SUPPLY, "tea-cake-earned", "glory-signin"):
                 from mumu_guest import load
                 key = load(contained(root, start["guest_proof"]["path"]))["integrity_sha256"]
@@ -1135,7 +1166,7 @@ def mutate(root, game, item, action, review, reason, now, *, authorize=require_e
             else:
                 need(item not in FREE_EVENTS, "Event row requires its own reservation")
             need(not key_format(item), "activity results require individual reservation and verification")
-            need(not previous or previous["status"] == "observed_ineligible",
+            need(not previous or previous["status"] == "observed_ineligible" or (game=="gf2" and item=="dispatch-production" and previous["status"]=="reviewed_no_submission" and facts.get("native_reward_and_empty_reviewed") is True),
                  "existing attempt or terminal result cannot be replaced")
             outcome = review.get("observation")
             refill_slot = slot_number(item)
@@ -1177,6 +1208,8 @@ def mutate(root, game, item, action, review, reason, now, *, authorize=require_e
                 status = "observed_ineligible"
             data = {"schema": 1, "game": game, "item": item, "period": period(item, now),
                     "status": status, "observation": obs, "history": previous.get("history", []) if previous else []}
+            if previous and previous["status"] == "reviewed_no_submission":
+                data["history"] = [previous]
             if status == "observed_ineligible":
                 data["reason"] = review["reason"]
                 data["history"].append({"status": status, "reason": data["reason"], "screens": obs["screens"]})
@@ -1190,7 +1223,7 @@ def mutate(root, game, item, action, review, reason, now, *, authorize=require_e
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=("plan", "status", "verify-complete", "activity-key", "reserve", "verify", "observe", "mark-unknown", "recover-lf", "recover-prewar", "recover-friend", "refresh-study", "reconcile-study", "review-cancelled-tea", "defer-echo-choice"))
+    parser.add_argument("action", choices=("plan", "status", "verify-complete", "activity-key", "reserve", "verify", "observe", "mark-unknown", "recover-lf", "recover-prewar", "recover-friend", "recover-friend-no-input", "refresh-study", "reconcile-study", "review-cancelled-tea", "review-rejected-claim", "defer-echo-choice"))
     parser.add_argument("--game", choices=PACKAGES, required=True)
     parser.add_argument("--item")
     parser.add_argument("--review", type=Path)

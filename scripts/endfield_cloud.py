@@ -653,6 +653,15 @@ def prior_attempts(root, day, step):
     own = active_attempt_file(root, day, step)
     resolved = {attempt_file(root, day, x) for x in navigation.STEPS
                 if navigation_reconciled(root, day, x) and (x != step or x in navigation.RETRYABLE)}
+    if step != "weekly-rewards":
+        from endfield_weekly_recovery import settled
+        if settled(root,day,PINS["endfield"][2]):
+            resolved.add(attempt_file(root,day,"weekly-rewards"))
+            resolved.add(attempt_file(root,day,"weekly-milestone-recovery"))
+    if step != "mail-free-attachments":
+        from endfield_mail_all import dismissed
+        if dismissed(root,day,PINS["endfield"][2]):
+            resolved.add(attempt_file(root,day,"mail-free-attachments"))
     original_cabin = attempt_file(root,day,navigation.CABINS)
     followup = navigation.retry_file(original_cabin)
     cabin = followup if followup.exists() else original_cabin
@@ -1625,7 +1634,7 @@ def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__)
     exploration = ("explore-plan", "explore-status", "explore-audit", "explore-probe",
                    "explore-run", "explore-pause", "explore-resume")
-    p.add_argument("action", choices=(*exploration, "acceptance", "review-sell-slider", "verify-saved", "plan", "describe", "launch", "close", "capture", "inspect", "run", "status", "audit", "verify", "observe", "reconcile-navigation", "reconcile-credit-label", "reconcile-tier-five", "regional-audit", "regional-plan", "regional-tickets", "cultural-buy", "cultural-verify", "regional-recycle-verify", "regional-recycle", "regional-depot-submit", "inspect-cargo", "cargo-check", "credit-plan", "credit-auto", "currency-check", "currency-auto", "weekly-rewards", "signin-mail", "expiring-medication", "verify-medication"))
+    p.add_argument("action", choices=(*exploration, "acceptance", "review-sell-slider", "verify-saved", "plan", "describe", "launch", "close", "capture", "inspect", "run", "status", "audit", "verify", "observe", "reconcile-navigation", "reconcile-credit-label", "reconcile-tier-five", "regional-audit", "regional-plan", "regional-tickets", "cultural-buy", "cultural-verify", "regional-recycle-verify", "regional-recycle", "regional-depot-submit", "inspect-cargo", "cargo-check", "credit-plan", "credit-auto", "currency-check", "currency-auto", "weekly-rewards", "weekly-milestone-recovery", "weekly-milestone-close", "mail-free-attachments", "mail-free-dismissal", "signin-mail", "expiring-medication", "verify-medication"))
     p.add_argument("--region", help="Exploration only: area ID, area name, WL or VL")
     p.add_argument("--point", help="Explore one area/marker ID, including its prerequisite if present")
     p.add_argument("--limit", type=int, help="Exploration point sample size")
@@ -1798,6 +1807,16 @@ def main(argv=None):
                     if a.enter_game:
                         active_window = wait_launch_frame(root,src)
                         report.update(inspect_page(root,src,"world",expected_window=active_window))
+                elif a.action in ("mail-free-attachments", "mail-free-dismissal"):
+                    from endfield_mail_all import run,finish
+                    if not a.home_evidence or a.review:
+                        raise ValueError("Fresh mailbox review required")
+                    report = (run if a.action=="mail-free-attachments" else finish)(root,src,a.home_evidence)
+                elif a.action in ("weekly-milestone-recovery", "weekly-milestone-close"):
+                    from endfield_weekly_recovery import recover,finish_dismissal
+                    if not a.home_evidence or a.review:
+                        raise ValueError("Fresh reviewed weekly page required")
+                    report = (recover if a.action=="weekly-milestone-recovery" else finish_dismissal)(root,src,a.home_evidence)
                 elif a.action in ("expiring-medication","verify-medication","weekly-rewards","signin-mail"):
                     from endfield_extras import run_medication, verify_medication, run_weekly, run_mail
                     if not a.home_evidence or a.review:

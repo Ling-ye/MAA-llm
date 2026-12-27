@@ -14,6 +14,51 @@
 
 首页的英文标识忽略大小写。三位数理智用独立区域复读，两次数字一致后才继续。出现弹窗或进入错误页面时停止，核对有没有开战。
 
+### Coordinator handoff for an explicit same-day makeup request
+
+`scheduled_makeup.py` is a separate, supervised route for Arknights and Endfield.
+Do not call the regular daily dispatcher for a game already reported. The user
+request must be explicit, on the same game day and after the original review.
+Use the actual local runtime profile, never an isolated/empty evidence ledger.
+
+1. `python scripts/scheduled_makeup.py preflight --game <arknights|endfield>
+   --request-id <actual message ID> --requested-at <actual ISO timestamp>`.
+2. Wait for the original daily batch to have delivered all reports, all managed
+   games/controllers to exit and memory admission to pass. Preview does not claim.
+3. Change `preflight` to `claim`, adding `--original-sha <output SHA> --execute`.
+   Only actual `dispatch_claimed` authorizes a makeup launch. Do not use the
+   normal batch automatic opener. Use `launch --execute` with the same game/request
+   arguments and without `--original-sha`; it rechecks memory and ownership, latches
+   the single startup request, then uses the published `prepare_game.py` route.
+   Review the live same-account state and use only independently authorized missing actions.
+4. After exit verification create a fresh report with current progress, stamina
+   and activity evidence. Change the command to `record --receipt <new local
+   review JSON> --execute` (omit `--original-sha`). After delivering that report,
+   use `reported --execute` with the same game/request arguments. Never overwrite
+   the initial daily report or claim a second makeup for the same game/day.
+
+The separate makeup journal blocks a second game until the previous makeup has
+been recorded and reported. Inspect any interrupted claim; do not remove it.
+
+### Explicit same-day Arknights makeup
+
+Do not rerun the original daily. After an explicit same-day makeup request and actual
+coordinator handoff, review the live dedicated guest again. For one additional chip
+batch, use `runner.py --chip-home-probe <fresh receipt> --stage-reviewed
+--chip-makeup-of <original daily chip journal SHA256>` (preview first; add `--execute`
+only for the actual authorized stage). Same game-day rotation, complete original
+drops, natural recovery upper bound, current guest evidence and an independent
+non-replay journal are checked. No medicines or paid refills. The original journal
+is immutable; `daily_coverage.py audit --game arknights` exposes the makeup result
+separately. Inspect any uncertain makeup instead of launching it again.
+
+For a friend reservation rejected before input, use `mumu_daily.py
+recover-friend-no-input --game arknights --item friend-visit --review <fresh review>`.
+Review the exact original receipt hash, fresh full home and task row 0/1, no other
+input path, and absence of all dedicated friend latches. The original reservation
+is preserved in history, and the recovered navigation still uses the existing
+three-stage friend command. If any input latch exists, do not use this recovery.
+
 ## 蓝色星原
 
 仓库里正在播种时，种子栏位可能移动。补种前最多复查五帧，要求相邻读数的栏位一致。数量减少时还要核对图标。补种后用库存增量或明确完成提示验收。

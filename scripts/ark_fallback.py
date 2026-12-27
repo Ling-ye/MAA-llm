@@ -141,7 +141,65 @@ def runs_for(sanity):
     return sanity//COST
 
 
-def prepare(root,config,ref,now):
+def makeup_journal(root, day):
+    return root / "state" / f"arknights-{day}.chip-makeup.json"
+
+
+def makeup_source(root, proof, digest, now):
+    """Bound the explicitly requested second natural batch to a complete first batch.
+
+    Original journal and all receipts stay in place. A fresh visible balance must be
+    consistent with the previous natural-only batch plus elapsed natural recovery.
+    """
+    from supervised_evidence import stamp
+    day = game_day(now)
+    original = root / "state" / f"arknights-{day}.json"
+    need(original.is_file() and sha(original.read_bytes()) == digest,
+         "Original chip receipt changed or absent")
+    result = audit(root, now)
+    need(result["status"] == "drops_verified", "Original batch must have verified drops")
+    row = json.loads(original.read_bytes())
+    previous = row["stage_review"]
+    seen = stamp(proof["captured_at"])
+    finish = stamp(row["ended"])
+    start = stamp(row["started"])
+    need(previous["stage"] == proof["stage"] and previous["group"] == proof["group"]
+         and game_day(seen) == day and finish <= seen and start <= finish,
+         "Previous stage/day changed or new home predates settlement")
+    maximum = previous["sanity"] - result["sanity_cost"] + 1 + int((seen-start).total_seconds()//360)
+    need(proof["sanity"] <= maximum and proof["runs"] == runs_for(proof["sanity"]),
+         "Fresh sanity exceeds plausible natural recovery")
+    return dict(proof, makeup_of=digest)
+
+
+def audit_makeup(root, now):
+    """Independently verify a requested second batch; never mask original results."""
+    day=game_day(now)
+    journal=makeup_journal(root,day)
+    if not journal.exists():
+        return {"status":"unattempted"}
+    row=json.loads(journal.read_bytes())
+    proof=row["stage_review"]
+    need(row["game"]=="arknights" and row["day"]==day
+         and makeup_source(root,proof,proof["makeup_of"],now)==proof
+         and sha(contained(root,proof["frame"]["path"]).read_bytes())==proof["frame"]["sha256"],
+         "Makeup receipt or reviewed frame changed")
+    if row["status"]!="automation_completed_unverified":
+        return dict(status="unresolved_no_replay",do_not_replay=True,makeup_of=proof["makeup_of"])
+    folder=contained(root/"runs",row["run_dir"])
+    config=folder/"config.json"
+    events=folder/"00-Fight/events.jsonl"
+    need(sha(config.read_bytes())==row["config_sha256"]
+         and json.loads(config.read_bytes())["fallback_review"]==proof
+         and sha(events.read_bytes())==row["chip_events_sha256"]
+         and len(row["tasks"])==1 and row["tasks"][0]["type"]=="Fight"
+         and row["tasks"][0]["status"]=="maa_completed", "Makeup raw receipt changed")
+    result=chip_results([json.loads(line) for line in events.read_bytes().splitlines()],proof["group"],proof["runs"])
+    need(result==row["chip_result"],"Makeup chip result changed")
+    return dict(result,stage=proof["stage"],do_not_replay=True,makeup_of=proof["makeup_of"])
+
+
+def prepare(root,config,ref,now,makeup_of=None):
     from daily_vision import guest_frame
     from supervised_evidence import stamp
     from mumu_daily import load_record
@@ -162,7 +220,8 @@ def prepare(root,config,ref,now):
     value=home_sanity(pic)
     runs=runs_for(value)
     need(runs>0,"Natural sanity insufficient")
-    return dict(choice,probe=ref,identity=doc["identity"],frame=doc["frame"],sanity=value,runs=runs)
+    proof = dict(choice,probe=ref,identity=doc["identity"],frame=doc["frame"],sanity=value,runs=runs)
+    return makeup_source(root, dict(proof,captured_at=doc["captured_at"]), makeup_of, now) if makeup_of else proof
 
 
 def check_live(root,proof):
@@ -170,7 +229,13 @@ def check_live(root,proof):
     from mumu_guest import Guest,config,utcnow,stop
     from daily_vision import Frame
     stop(root)
-    current=prepare(root,load_config(config_path("arknights.json")),proof["probe"],utcnow())
+    current=prepare(root,load_config(config_path("arknights.json")),proof["probe"],utcnow(),proof.get("makeup_of"))
+    if proof.get("makeup_of"):
+        journal=makeup_journal(root,proof["game_day"])
+        need(journal.is_file(), "Missing makeup reservation")
+        entry=json.loads(journal.read_bytes())
+        need(entry.get("status")=="running" and entry.get("stage_review")==proof,
+             "Makeup reservation does not match current proof")
     need(current==proof,"Policy, reviewed frame or instance changed")
     who,raw,at,_=Guest(root,"arknights",config("arknights")).capture()
     need(who==proof["identity"] and home_sanity(Frame(raw,"arknights"))==proof["sanity"]

@@ -75,6 +75,31 @@ def check_recovery(root, previous, obs):
     need(destination(screen_masks(home))[0] == "friends", "Expected home before resuming")
 
 
+def check_no_input_recovery(root, previous, obs):
+    """A stopped pre-click reservation with no irreversible stage latch may be rebound.
+
+    The operator must review the original reservation, all input paths and the exact
+    zero-of-one task row; preserve its entire history on the new reservation.
+    """
+    facts = obs["facts"]
+    need(previous and previous.get("status")=="reserved" and previous==seal(previous)
+         and not previous.get("history") and previous.get("game")=="arknights"
+         and previous.get("item")=="friend-visit" and previous.get("period")==obs["day"]
+         and previous["before"]["binding"]==obs["binding"]
+         and previous["integrity_sha256"]==facts.get("reviewed_receipt_sha256")
+         and facts.get("reviewed_no_other_input") is True
+         and facts.get("visit_task_zero_of_one") is True
+         and obs.get("guest_proof") and obs.get("guest_identity") and "daily" in obs["screens"]
+         and all(stamp(v["captured_at"])>stamp(previous["before"]["at"]) for v in obs["screens"].values()),
+         "Fresh full home and original zero-input reservation/visit task required")
+    prior=previous["before"]["screens"]["primary"]
+    need(sha(contained(root,prior["path"]).read_bytes())==prior["sha256"],"Original home evidence changed")
+    latches=root / "state/guest-steps"
+    need(not any(latches.glob(f"ark-{obs['day']}-friend-*")), "Original input may have been submitted")
+    home=contained(root,obs["screens"]["primary"]["path"]).read_bytes()
+    need(destination(screen_masks(home))[0]=="friends", "Expected current reviewed home")
+
+
 def submit_once(guest, name, point, current, path, row):
     from mumu_guest import record_frame
     save(path, row, exclusive=True)

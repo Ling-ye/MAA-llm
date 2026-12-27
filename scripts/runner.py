@@ -318,13 +318,16 @@ def worker(config, taskfile, directory):
 def run(args):
     c = load_config(args.config)
     ref=getattr(args,"chip_home_probe",None)
+    makeup_of=getattr(args,"chip_makeup_of",None)
+    if makeup_of and (not ref or not re.fullmatch(r"[a-f0-9]{64}",makeup_of)):
+        raise ValueError("Makeup requires a fresh chip-home probe and original receipt SHA256")
     if "fallback_review" in c:
         raise ValueError("Fallback evidence cannot be supplied by config")
     if ref:
         from ark_fallback import prepare
         if Path(args.config).resolve()!=config_path("arknights.json").resolve() or args.launch_emulator:
             raise ValueError("Use the active reviewed Arknights instance only")
-        proof=prepare(ROOT,c,ref,dt.datetime.now(TZ))
+        proof=prepare(ROOT,c,ref,dt.datetime.now(TZ),makeup_of)
         c.update(fallback_review=proof,fight=dict(enabled=True,stage=proof["stage"],times=proof["runs"]))
     plan = make_plan(c)
     if not args.execute:
@@ -344,9 +347,12 @@ def run(args):
         if (ROOT / "STOP").exists():
             raise RuntimeError("STOP file exists; inspect reason before removing it")
         day = game_day()
-        if ref and prepare(ROOT,load_config(args.config),ref,dt.datetime.now(TZ))!=stage_proof:
+        if ref and prepare(ROOT,load_config(args.config),ref,dt.datetime.now(TZ),makeup_of)!=stage_proof:
             raise RuntimeError("Fallback changed before reservation")
         journal = ROOT / "state" / f'arknights-{day}.json'
+        if makeup_of:
+            from ark_fallback import makeup_journal
+            journal=makeup_journal(ROOT,day)
         if journal.exists():
             old = read_json(journal)
             if old.get("status") == "automation_completed_unverified":
@@ -414,6 +420,7 @@ if __name__ == "__main__":
     parser.add_argument("--stage-reviewed", action="store_true")
     parser.add_argument("--stage-evidence")
     parser.add_argument("--chip-home-probe",help="Fresh full MuMu home proof for today's chip-pack stage")
+    parser.add_argument("--chip-makeup-of",help="Explicit second natural-only chip batch; SHA256 of original daily chip receipt")
     parser.add_argument("--worker", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--taskfile", help=argparse.SUPPRESS)
     parser.add_argument("--directory", help=argparse.SUPPRESS)

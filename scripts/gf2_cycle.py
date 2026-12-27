@@ -45,8 +45,20 @@ DORM_REWARD = ([445, 60, 390, 140], r"^获得(?:道具|奖励)$")
 DORM_DISMISS = ([495, 557, 290, 145], r"^点击空白(?:处)?关闭$")
 DENY = ([285, 160, 710, 440], r".*(?:购买|补充体力|补充情报|消耗坍塌晶条|未使用饮品|未使用菜品|确认排序).*")
 NAV = {
+    "return-destiny-home": (([570,35,160,52],r"^剧情模式$"),([26,660,220,48],r"^章节奖励已全部领取$")),
+    "enter-destiny-material": (([570,25,160,65],r"^天命终轨[·・.]上篇$"),([570,35,160,52],r"^剧情模式$"),([1110,640,165,58],r"^物资$")),
+    "enter-destiny-upper": (([100,612,220,38],r"^天命终轨[·・.]?上篇$"),([100,644,220,32],r"^剧情100%.*物资100%$")),
+    "enter-destiny": (HOME_CAMPAIGN,([60,262,160,57],r"^天命终轨$")),
+    "return-mature-plant": (([870,66,160,45],r"^番茄$"), ([890,273,356,41],r"^可收获$"), ([965,609,200,45],r"^收获$")),
+    "return-rest-room": (([930,570,287,70],r"^夏安的休息室$"), ([980,648,100,60],r"^档案$")),
     "enter-title": (TITLE,),
     "enter-commission": (COMMISSION,),
+    "cooking-next": (([770,135,155,52],r"^芝士烤土豆$"),([125,650,485,44],r"^.*常规菜品每日首次免费.*$"),([930,648,245,61],r"^下一步$")),
+    "enter-cooking": (([795,325,250,62],r"^美味烹调$"),),
+    "enter-tea": (([795,325,250,62],r"^茶歇一刻\s*0\s*/\s*1$"),),
+    "enter-squad": (HOME_CAMPAIGN, COMMISSION, ([896,640,69,47],r"^班组$")),
+    "enter-dispatch-production": (([690,75,208,54], r"^情报储备情况$"), ([60,280,150,40], r"^资源转化$"), ([60,195,150,45], r"^资源生产$")),
+    "enter-dispatch-gains": (([470,615,160,49], r"^调度考核$"), ([990,615,165,49], r"^调度商店$"), ([730,615,155,49], r"^调度收益$")),
     "enter-cycle": (ORDERS, CYCLE_ENTRY),
     "dismiss-cycle-result": (END, END_CONFIRM),
     "return-cycle-home": (CYCLE_SETTING, START),
@@ -55,8 +67,8 @@ NAV = {
     "close-recreation": (EVENT_TAB, EVENT_HEADER, EVENT_PROGRESS),
     "dismiss-dorm-reward": (DORM_REWARD,DORM_DISMISS),
 }
-TARGETS = {"return-cycle-home":[116,28,20,30],"close-recreation":[1175,51,18,25]}
-TEMPLATE_NAV = {"open-recreation":(RECREATION, "RecreationPoint-OpenPanel")}
+TARGETS = {"enter-destiny-material":[1186,668,4,4],"return-destiny-home":[119,42,2,2],"enter-destiny-upper":[183,633,2,2],"return-mature-plant":[46,42,2,2],"return-rest-room":[46,42,2,2],"return-cycle-home":[116,28,20,30],"close-recreation":[1175,51,18,25]}
+TEMPLATE_NAV = {"open-recreation":(RECREATION, "RecreationPoint-OpenPanel"), "enter-mail":(Path("assets/resource/base/pipeline/public/PrepareDailyTasks/getNewEmails.json"),"clickEmailsButton")}
 WRITE_ANCHORS = {"cycle":(CYCLE_SETTING,START),
                  "dorm":(EVENT_TAB,EVENT_HEADER,EVENT_PROGRESS,DORM_CLAIM)}
 
@@ -89,6 +101,8 @@ def classify(phase, scan):
 
     if phase == "cancel-prestart":
         return {"state":"prestart_prompt" if all(map(yes, PRESTART)) else "unknown"}
+    if phase == "enter-mail":
+        return {"state":"ready" if yes(HOME_CAMPAIGN) and yes(COMMISSION) and not scan(*DENY) else "unknown"}
     if phase in NAV:
         return {"state":"ready" if all(map(yes, NAV[phase])) and not scan(*DENY) else "unknown"}
     if phase == "dorm":
@@ -604,9 +618,12 @@ def main(argv=None):
                     if args.phase in TEMPLATE_NAV:
                         file, name = TEMPLATE_NAV[args.phase]
                         source = definition(src/file)[name]
-                        need(source["recognition"] == "TemplateMatch" and
-                             source["template"] == "活动层/逸趣导算.png", "Unexpected upstream navigation template")
-                        recognition = {k:source[k] for k in ("recognition","template","green_mask","order_by")}
+                        if args.phase == "enter-mail":
+                            need(facts["state"] == "ready" and source["recognition"] == "TemplateMatch" and source["template"] == ["公用按钮组件/邮件_主页.png","公用按钮组件/邮件_主页_2.png"], "Unexpected home mail template or page")
+                            recognition = {k:source[k] for k in ("recognition","template","roi")}
+                        else:
+                            need(source["recognition"] == "TemplateMatch" and source["template"] == "活动层/逸趣导算.png", "Unexpected upstream navigation template")
+                            recognition = {k:source[k] for k in ("recognition","template","green_mask","order_by")}
                     else:
                         need(args.phase in NAV and facts["state"]=="ready", "Exact navigation anchor was not verified")
                     report = {"phase":args.phase,"action_id":click_once(tasker,root,"DotGF2Navigation",NAV.get(args.phase,()),check,target=TARGETS.get(args.phase),recognition=recognition),

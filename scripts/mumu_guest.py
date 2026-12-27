@@ -843,6 +843,49 @@ def gesture(root, guest, action, receipt, xy, *, reviewed, navigation, item, aut
                      and expected.get("navigation_anchor", {}).get("rect") == [810, 908, 1110, 982]
                      and "profile" not in expected["navigation_anchor"],
                      "Only dismiss the reviewed reward once")
+            elif reserved == ["targeted-study"]:
+                from mumu_daily import game_day
+                old=load_record(root,"gf2","targeted-study",utcnow())["before"]
+                origin=proof(root,old["guest_proof"]["path"],"gf2",guest.cfg,stamp(old["at"]))
+                key=origin["integrity_sha256"]
+                used=load(contained(root,f"state/guest-steps/{key}.json"))
+                done=load(contained(root,f"state/guest-steps/{key}-dismiss.json"))
+                anchor=expected.get("navigation_anchor",{}).get("rect")
+                allowed=(([70,65],[20,20,120,110]),([70,65],[30,28,110,102]),([181,65],[129,13,233,114]),([1254,1002],[1210,981,1297,1031]))
+                need(used==seal(used) and done==seal(done) and used["item"]==done["item"]=="targeted-study"
+                     and used["probe_sha256"]==done["original_probe"]==key and origin["identity"]==expected["identity"]
+                     and old["day"]==game_day(utcnow())
+                     and ((action=="tap" and (list(xy),anchor) in allowed)
+                          or (action=="swipe" and list(xy)==[1510,842,1510,390,600] and anchor==[1250,320,1810,880])),
+                     "Only reviewed study exit and order inspection after the same reward")
+            elif reserved == ["tea"]:
+                from mumu_daily import period
+                tea=load_record(root,"gf2","tea",utcnow())
+                last=load(unresolved(root))
+                old=tea["before"]
+                origin=proof(root,old["guest_proof"]["path"],"gf2",guest.cfg,stamp(old["at"]))
+                result=load(contained(root,f"state/guest-steps/{origin['integrity_sha256']}-refreshment-result.json"))
+                need(last==seal(last) and result==seal(result) and last["status"]=="captured_unverified"
+                     and last["item"]=="tea" and last["probe_sha256"]==result["original_probe"]==origin["integrity_sha256"]
+                     and result["item"]=="tea" and expected["identity"]==origin["identity"] and tea["period"]==period("tea",utcnow())
+                     and action=="swipe" and len(xy)==5 and 240<=xy[0]<=320 and 760<=xy[1]<=870
+                     and 110<=xy[2]<=520 and 600<=xy[3]<=920 and 100<=xy[4]<=1500
+                     and expected.get("navigation_anchor"),"Only a bounded joystick motion after the same tea result")
+            elif reserved == ["cooking"]:
+                from mumu_daily import game_day
+                meal=load_record(root,"gf2","cooking",utcnow())
+                old=meal["before"]
+                origin=proof(root,old["guest_proof"]["path"],"gf2",guest.cfg,stamp(old["at"]))
+                key=origin["integrity_sha256"]
+                result=load(contained(root,f"state/guest-steps/{key}-refreshment-result.json"))
+                used=load(contained(root,f"state/guest-steps/{key}.json"))
+                anchor=expected.get("navigation_anchor",{})
+                allowed=(([70,65],[20,20,120,110]),([1244,813],[780,460,1360,857]),([1254,1002],[1210,981,1297,1031]))
+                need(result==seal(result) and used==seal(used) and result["item"]==used["item"]=="cooking"
+                     and result["original_probe"]==used["probe_sha256"]==key and expected["identity"]==origin["identity"]
+                     and old["day"]==game_day(utcnow()) and action=="tap"
+                     and (list(xy),anchor.get("rect")) in allowed,
+                     "Only reviewed activity-floor exit and commission navigation after meal effect")
             else:
                 need(not reserved, "finish the reserved GF2 item before unscoped navigation")
         source_meta = {}

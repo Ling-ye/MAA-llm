@@ -91,7 +91,8 @@ def review_settlement(root, prior, review, bound, now):
     proof(root, before["guest_proof"]["path"], "gf2", bound, submitted)
     refs = review["probes"]
     tick = review["facts"].get("natural_recovery") == 1
-    roles = ("reward","balance","spent","primary") if tick else ("level_up","reward","balance","primary")
+    exact = review["facts"].get("exact_debit") is True
+    roles = ("balance","reward","primary") if exact else (("reward","balance","spent","primary") if tick else ("level_up","reward","balance","primary"))
     need(set(refs) == set(roles), "Need the exact settlement probe sequence")
     screens, sources = {}, {"tap": {"path": latch.relative_to(root).as_posix(), "sha256": sha(latch.read_bytes())}}
     last = submitted
@@ -100,7 +101,7 @@ def review_settlement(root, prior, review, bound, now):
         need(path.is_relative_to(contained(root, "evidence/guest")) and path.suffix == ".json"
              and path.stat().st_size <= 65536, "Invalid archived probe")
         captured = stamp(load(path)["captured_at"])
-        need(last < captured <= now and (captured - submitted).total_seconds() <= 300,
+        need(last < captured <= now and (captured - submitted).total_seconds() <= (900 if exact and role=="primary" else 300),
              "Review consecutive study probes within five minutes of the original tap")
         doc = proof(root, path, "gf2", bound, captured)
         need(doc["identity"] == original["identity"] and "navigation_anchor" not in doc
@@ -111,7 +112,19 @@ def review_settlement(root, prior, review, bound, now):
         last = captured
     need(len({s["sha256"] for s in screens.values()}) == len(roles), "Repeated settlement frame")
     facts = review["facts"]
-    if tick:
+    if exact:
+        need(not tick and facts.get("refill_or_purchase") is False and facts.get("targeted_order_complete") is True
+             and facts.get("order_progress")=="2/2" and facts.get("runs")==before["facts"]["runs"]
+             and facts.get("stage")==before["facts"]["stage"] and facts.get("stamina")==before["facts"]["stamina"]-before["facts"]["quoted_total"],
+             "Review exact natural debit, rewards and completion")
+        dismissed=load(contained(root,f"state/guest-steps/{key}-dismiss.json"))
+        need(dismissed==seal(dismissed) and dismissed["item"]==item and dismissed["original_probe"]==key
+             and dismissed["reward"]["frame"]["sha256"]==screens["reward"]["sha256"], "Need matching dismissed reward")
+        for other in contained(root,"state/guest-steps").glob("*.json"):
+            d=load(other)
+            if d.get("game")=="gf2" and d.get("submitted_at") and submitted < stamp(d["submitted_at"]) <= last:
+                need(d==seal(d) and "item" in d and d["item"] is None and d.get("action") in {"tap","swipe"}, "Subsequent item submission")
+    elif tick:
         check_natural_tick(before["facts"],facts)
     else:
         need(integer(facts["commander_level"], 2) and facts["commander_level"] == facts["reward_level"]
@@ -121,7 +134,7 @@ def review_settlement(root, prior, review, bound, now):
     return {"at": last.isoformat(), "reviewed_at": now.isoformat(), "binding": bound,
             "package": before["package"], "maa_version": before["maa_version"], "desktop_state": "unknown",
             "day": before["day"], "guest_identity": original["identity"], "facts": facts,
-            "study_settlement": sources, "screens": {k: evidence(root, v, last) for k,v in screens.items()}}
+            "study_settlement": sources, "screens": {k: evidence(root, v, stamp(v["captured_at"]) if exact else last) for k,v in screens.items()}}
 
 
 def check_natural_tick(before, facts):
@@ -135,3 +148,23 @@ def check_natural_tick(before, facts):
          and facts.get("reward_experience")==60 and facts.get("refill_or_purchase") is False
          and facts.get("stage")==before["stage"] and integer(facts.get("stamina"))
          and facts["stamina"]==before["stamina"]-59, "Cannot prove a single natural tick")
+
+
+def verify_exact_archive(root, record, bound):
+    """Recheck the immutable exact-debit proof chain without changing the game."""
+    from supervised_evidence import sha, seal
+    from mumu_guest import load, proof
+    original = record["history"][0]
+    after = record["after"]
+    refs = after["study_settlement"]
+    need(set(refs)=={"tap","balance","reward","primary"}, "Incomplete archived study chain")
+    need(original==seal(original) and original["status"]=="reserved", "Expected the original study reservation")
+    for value in refs.values():
+        need(sha(contained(root,value["path"]).read_bytes())==value["sha256"], "Archived evidence changed")
+    # Re-evaluate the original reservation and review, using the original review
+    # time, not a fabricated current time. The source frame dates remain intact.
+    rebuilt=review_settlement(root, original, {
+        "reservation":original["integrity_sha256"], "reviewed_same_stage_rewards_and_orders":True,
+        "facts":after["facts"], "probes":{k:v["path"] for k,v in refs.items() if k!="tap"}},
+        bound,stamp(after["reviewed_at"]))
+    need(rebuilt==after, "Archived study result changed")

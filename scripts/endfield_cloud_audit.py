@@ -202,9 +202,10 @@ def checked_step(root, day, step, *, include_post_fight=True, receipt=None):
                     "trace_sha256":sha(nav.proof_file(original))}):
             raise ValueError("Monitoring recovery receipt does not match the prior map failure")
     if status not in ("visually_verified", "observed"):
-        if status == "failed" and file == attempt_file(root,day,step) and step in {"inventory", "environment-monitoring"} and navigation_reconciled(root, day, step):
+        if status == "failed" and file == attempt_file(root,day,step) and step in {"inventory", "environment-monitoring", "recover-activity-rewards"} and navigation_reconciled(root, day, step):
             return {"inventory": "inventory_sync_failed_before_combat",
-                    "environment-monitoring": "partial_water_chimes_unrecorded"}[step]
+                    "environment-monitoring": "partial_water_chimes_unrecorded",
+                     "recover-activity-rewards": "daily_activity_zero_input_not_retried"}[step]
         return status
     scope = cloud_extra(step)
     if status == "observed" and not scope:

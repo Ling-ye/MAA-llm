@@ -169,14 +169,14 @@ def finish_reward(item, *, action="dismiss"):
     require_execution("gf2")
     day = game_day()
     daily_maps = {scope_key(s):s["stage"].split()[0] for s in (daily_material_scope(day), destiny_scope(day))}
-    need(item in (*ITEMS, *daily_maps, scope_key(MATERIAL_SCOPE), CAKE, GLORY),
+    need(item in (*ITEMS, *daily_maps, scope_key(MATERIAL_SCOPE), CAKE, GLORY, "squad-daily-supply", "squad-duty-supply", "tea", "cooking", "targeted-study"),
          "Unsupported reward dismissal")
     with game_lock(root, "gf2"):
         row = load_record(root, "gf2", item, utcnow())
         need(row and row["status"] == "reserved", "No matching reserved claim")
         last = load(unresolved(root))
         need(last == seal(last) and last.get("game") == "gf2" and last.get("item") == item
-             and last["status"] == "captured_unverified" and row["before"]["day"] == day,
+             and (last["status"] == "captured_unverified" or (item == "cooking" and last["status"] == "acknowledged_no_replay" and last.get("reason","").startswith("reviewed-meal-scene:"))) and row["before"]["day"] == day,
              "Need the original submitted action")
         guest = Guest(root, "gf2", config("gf2"))
         ident = row["before"]["guest_identity"]
@@ -184,7 +184,74 @@ def finish_reward(item, *, action="dismiss"):
             stop(root)
             need(game_day() == day and guest.identity() == ident, "Different game day or guest")
         check()
+        if last["status"]=="acknowledged_no_replay":
+            transition=load(contained(root,f"state/guest-steps/{last['probe_sha256']}-meal-transition.json"))
+            need(transition==seal(transition) and transition["status"]=="scene_reviewed_no_replay"
+                 and transition["original"]["probe_sha256"]==last["probe_sha256"]
+                 and transition["reviewed"]["identity"]==ident, "Missing original meal scene review")
         latch = contained(root, f"state/guest-steps/{last['probe_sha256']}-dismiss.json")
+        if action in ("finish-story","finish-meal-after-choice"):
+            from mumu_guest import proof
+            before=row["before"]
+            origin=proof(root,before["guest_proof"]["path"],"gf2",guest.cfg,stamp(before["at"]))
+            need(item in ("tea","cooking") and last["action"]=="tap" and last["probe_sha256"]==origin["integrity_sha256"]
+                 and origin["identity"]==ident, "Need original submitted meal or tea")
+            controls = [([1034,16,100,52], "^自动$"), ([1149,16,108,52], "^跳过$")]
+            tag = "story-skip"
+            if action=="finish-meal-after-choice":
+                need(item=="cooking" and contained(root,f"state/guest-steps/{last['probe_sha256']}-meal-story-choice.json").is_file(),"Need known meal choice")
+                controls.insert(0,([435,575,395,60],"^不错的工作餐[。.]?$"))
+                tag="story-skip-after-choice"
+            story_latch=contained(root,f"state/guest-steps/{last['probe_sha256']}-{tag}.json")
+            need(not story_latch.exists(),"Story skip already requested")
+            def story(phase, scan):
+                return all(len(scan(*a))==1 for a in controls)
+            ctl,res,tasker,observe=native_session(root,verify("gf2"),guest,classifier=story)
+            need(observe(item),"No exact story controls")
+            snap=record_frame(root,guest.capture())
+            save(story_latch,{"item":item,"original_probe":last["probe_sha256"],"story":snap},exclusive=True)
+            click_once(tasker,root,"SkipSubmittedRefreshmentStory",controls,check)
+            return {"status":"story_skip_sent","game_action_performed":False}
+        if action == "meal-story-choice":
+            need(item=="cooking" and contained(root,f"state/guest-steps/{last['probe_sha256']}-story-skip.json").is_file(),"Need original meal scene")
+            controls=[([795,390,260,65],"^来得很及时.*$"),([795,452,260,65],"^分量十足.*$")]
+            def dialogue(phase,scan):
+                return all(len(scan(*a))==1 for a in controls)
+            ctl,res,tasker,observe=native_session(root,verify("gf2"),guest,classifier=dialogue)
+            need(observe(item),"Known meal dialogue choices not recognized")
+            snap=record_frame(root,guest.capture())
+            save(contained(root,f"state/guest-steps/{last['probe_sha256']}-meal-story-choice.json"),{"item":item,"original_probe":last["probe_sha256"],"scene":snap},exclusive=True)
+            click_once(tasker,root,"SelectMealStoryResponse",controls,check)
+            return {"status":"meal_dialogue_response_sent"}
+        if action == "confirm-refreshment":
+            from mumu_guest import proof
+            before=row["before"]
+            origin=proof(root,before["guest_proof"]["path"],"gf2",guest.cfg,stamp(before["at"]))
+            need(item in ("tea","cooking") and last["action"]=="tap" and last["probe_sha256"]==origin["integrity_sha256"]
+                 and origin["identity"]==ident, "Need original submitted refreshment")
+            controls=([([480,192,218,49],"^饮品加成$"),([252,350,180,70],"^红枣茶$"),([837,491,213,62],"^确认$")] if item=="tea" else [([550,85,180,53],"^用餐效果$"),([480,203,210,50],"^芝士烤土豆$"),([837,500,213,62],"^确认$")])
+            def result_page(phase, scan):
+                return all(len(scan(*a))==1 for a in controls)
+            ctl,res,tasker,observe=native_session(root,verify("gf2"),guest,classifier=result_page)
+            need(observe(item),"No same named refreshment result")
+            snap=record_frame(root,guest.capture())
+            rp=contained(root,f"state/guest-steps/{last['probe_sha256']}-refreshment-result.json")
+            save(rp,{"item":item,"original_probe":last["probe_sha256"],"result":snap},exclusive=True)
+            click_once(tasker,root,"ConfirmRefreshmentEffect",controls,check)
+            return snap
+        if action == "dismiss-refreshment-level":
+            need(item in ("tea","cooking") and contained(root,f"state/guest-steps/{last['probe_sha256']}-refreshment-result.json").is_file(),"Need the original confirmed refreshment effect")
+            controls=[([530,178,225,51],"^活动层等级提升$"),([525,653,235,56],"^点击空白处关闭$")]
+            def level(phase,scan):
+                return all(len(scan(*a))==1 for a in controls)
+            ctl,res,tasker,observe=native_session(root,verify("gf2"),guest,classifier=level)
+            need(observe(item),"No activity floor level-up overlay")
+            snap=record_frame(root,guest.capture())
+            save(contained(root,f"state/guest-steps/{last['probe_sha256']}-refreshment-level.json"),{"item":item,"original_probe":last["probe_sha256"],"result":snap},exclusive=True)
+            click_once(tasker,root,"CloseActivityFloorLevel",controls,check)
+            return snap
+        need(item not in ("tea","cooking"),"Only the original story skip is allowed")
+
         if action != "dismiss":
             need(latch.is_file(), "Review the original reward first")
             from supervised_evidence import verify_record_evidence
@@ -192,6 +259,12 @@ def finish_reward(item, *, action="dismiss"):
             need(dismissal == seal(dismissal) and dismissal.get("item") == item and dismissal["original_probe"] == last["probe_sha256"],
                  "Different reward submission")
             verify_record_evidence(root,dismissal)
+            if action == "review-study-home":
+                need(item=="targeted-study", "Only return from the exact submitted study")
+                controls=[([65,95,240,70],"^定向精研$"),([125,480,540,80],r"^定向[·・.]?突击与霰弹枪VII$"),([845,560,300,60],"^消耗.*30$")]
+                ctl,res,tasker,observe = native_session(root,verify("gf2"),guest)
+                click_once(tasker,root,"ReturnAfterTargetedStudy",controls,check,target=[118,42,4,4])
+                return {"status":"study_home_requested","game_action_performed":False}
             if action in ("review-quota", "review-stamina"):
                 need(item in daily_maps, "Review only today's material batch")
                 controls = [([540,24,195,75],"^物资模式$"), ([746,311,130,75],rf"^{daily_maps[item]}$")]
@@ -225,6 +298,13 @@ def finish_reward(item, *, action="dismiss"):
                 need(last["probe_sha256"] == source["integrity_sha256"] and last["action"] == "source-free-claim",
                      "Require the original native Suomi submission")
                 overlay, close = RELIC_REWARD
+        if item in ("squad-daily-supply", "squad-duty-supply", "targeted-study"):
+            from mumu_guest import proof
+            before=row["before"]
+            original=proof(root,before["guest_proof"]["path"],"gf2",guest.cfg,stamp(before["at"]))
+            need(last["action"] == "tap" and last["probe_sha256"] == original["integrity_sha256"]
+                 and original["identity"] == ident and original["frame"]["sha256"] == before["screens"]["primary"]["sha256"],
+                 "Require original individual supply submission")
         def is_reward(phase, scan):
             return all(len(scan(*anchor)) == 1 for anchor in (overlay,close))
         ctl, res, tasker, observe = native_session(root,verify("gf2"),guest,classifier=is_reward)
@@ -239,7 +319,7 @@ if __name__ == "__main__":
     import argparse
     import json
     p = argparse.ArgumentParser()
-    p.add_argument("action", choices=("dismiss","review-box","review-quota","review-stamina"))
+    p.add_argument("action", choices=("dismiss","review-box","review-study-home","review-quota","review-stamina","finish-story","confirm-refreshment","dismiss-refreshment-level","meal-story-choice","finish-meal-after-choice"))
     p.add_argument("--item",required=True)
     p.add_argument("--execute",action="store_true")
     args = p.parse_args()
