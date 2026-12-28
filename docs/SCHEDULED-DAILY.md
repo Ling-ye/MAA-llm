@@ -14,6 +14,8 @@
 
 需要不同的系统预留时，在本地 `launch-memory.json` 增加 `reserve_by_game_mib` 对象，键为游戏 ID，值为正整数 MiB。未列出的游戏沿用 `reserve_mib`。同组冷启动保留其中最高的系统预留，客户端成本仍按 `launch_mib` 累加。前 60 秒内的后续启动也遵守已预约的较高预留。
 
+若明确接受某款游戏不受固定内存启动门槛限制，可在本地 `launch-memory.json` 配置 `"unrestricted_games": ["arknights"]`。默认空列表。指定游戏即使实际可用内存低于预留加估算成本也可启动，仍按估算成本扣减余量供其他游戏分组，内存未知时仍遵守串行规则；STOP、独立实例、控制锁和回执校验不变。
+
 仅为一次云终末地单独启动调整预留时，可在该启动进程中设置 `MAA_ENDFIELD_RESERVE_MIB`。执行入口读取后即移除变量。批次预检仍按常规配置选择，其他游戏和后续常规启动不受该临时值影响。
 
 先用 `python scripts/scheduled_daily.py preflight` 查看 `memory`、`waiting` 和可执行计划。只有派发者运行 `next` 或 `wait`。

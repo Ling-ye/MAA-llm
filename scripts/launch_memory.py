@@ -13,6 +13,10 @@ def policy():
     data = read_json(config_path("launch-memory.json"))
     costs = data["launch_mib"]
     reserves = data.get("reserve_by_game_mib", {})
+    unrestricted = data.get("unrestricted_games", [])
+    if (not isinstance(unrestricted, list) or any(type(g) is not str or g not in GAMES for g in unrestricted)
+            or len(unrestricted) != len(set(unrestricted))):
+        raise ValueError("Invalid unrestricted game list")
     if not isinstance(reserves, dict) or not reserves.keys() <= set(GAMES):
         raise ValueError("Invalid per-game reserve")
     if (not isinstance(costs, dict) or set(costs) != set(GAMES)
@@ -57,11 +61,13 @@ def choose(candidates, config, available, *, occupied=False, reserve=0):
                 continue
         elif cost:
             required = max(reserve, config.get("reserve_by_game_mib", {}).get(game, config["reserve_mib"]))
-            if cost > remaining - required:
+            if cost > remaining - required and game not in config.get("unrestricted_games", []):
                 waiting[game] = f"可分配 {max(0, remaining-required)} MiB，启动预计需要 {cost} MiB"
                 continue
+            # An explicitly exempt game may cold-start without a fixed memory gate.
+            # Still charge its estimated usage for subsequent non-exempt games.
             reserve = required
-            remaining -= cost
+            remaining = max(0, remaining - cost)
         chosen.append(game)
     return chosen, waiting
 
@@ -111,5 +117,5 @@ def before_launch(root, game):
             raise RuntimeError("waiting_memory: " + reasons[game])
         if (root / "STOP").exists():
             raise RuntimeError("STOP prevents game launch")
-        left = None if available is None else available - config["launch_mib"][game]
+        left = None if available is None else max(0, available - config["launch_mib"][game])
         atomic_json(path, {"at": time.time(), "remaining_mib": left, "reserve_mib": reserves[game]})

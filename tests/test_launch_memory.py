@@ -66,6 +66,31 @@ class LaunchTests(unittest.TestCase):
             self.assertEqual(memory.choose([(g,False) for g in pair],settings,7167)[0],pair[:1])
         self.assertFalse(memory.choose([("azur",False)],settings,3500,reserve=3072)[0])
 
+    def test_explicit_ark_exemption_keeps_other_games_budgeted(self):
+        config = {"reserve_mib": 3072, "launch_mib": dict(zip(memory.GAMES, [3072,3072,1024,1024])),
+                  "unrestricted_games": ["arknights"]}
+        with patch.object(memory, "policy", return_value=config), patch.object(memory, "available_mib", return_value=1000):
+            self.assertEqual(memory.choose([("arknights",False),("gf2",False)],config,1000)[0], ["arknights"])
+            memory.before_launch(self.root,"arknights")
+            self.assertEqual(memory.snapshot(self.root)["budget_mib"],0)
+            with self.assertRaisesRegex(RuntimeError,"waiting_memory"):
+                memory.before_launch(self.root,"gf2")
+            (self.root/"STOP").touch()
+            with self.assertRaisesRegex(RuntimeError,"STOP"):
+                memory.before_launch(self.root,"arknights")
+        self.assertFalse(memory.choose([("gf2",False)],config,6143)[0])
+        self.assertEqual(memory.choose([("arknights",False),("gf2",False)],config,9216)[0], ["arknights","gf2"])
+
+    def test_exemption_configuration_is_explicit_and_validated(self):
+        config = {"reserve_mib": 3072, "launch_mib": dict.fromkeys(memory.GAMES, 3072),
+                  "unrestricted_games": ["arknights"]}
+        with patch("launch_memory.read_json", return_value=config):
+            self.assertEqual(self.policy_reader()["unrestricted_games"], ["arknights"])
+        for invalid in (True, "arknights", ["unknown"], ["arknights","arknights"], [{}]):
+            with patch("launch_memory.read_json", return_value={**config,"unrestricted_games":invalid}):
+                with self.assertRaises(ValueError):
+                    self.policy_reader()
+
     def test_temporary_endfield_reserve_is_consumed_once(self):
         import os
         with patch.dict(os.environ,MAA_ENDFIELD_RESERVE_MIB="1024"), patch.object(
