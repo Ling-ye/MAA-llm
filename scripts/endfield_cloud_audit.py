@@ -25,16 +25,25 @@ def validate_activity(proof):
 
 
 def validate_currency(proof, evidence_sha256, *, batch=None):
+    reward = "T-Creds"
+    if batch and "weekly_day" in batch:
+        from endfield_weekly import target
+        reward = target(batch["weekly_day"])
+        if batch.get("reward") != reward:
+            raise ValueError("Wrong weekly ProtocolSpace stage")
     if (not isinstance(proof, dict) or proof.get("evidence_sha256") != evidence_sha256
-            or proof.get("tier") != 5 or proof.get("reward") != "T-Creds"
+            or proof.get("tier") != 5 or proof.get("reward") != reward
             or proof.get("single_reward_verified") is not True):
         raise ValueError("Verify the live tier-five currency stage, reward and screenshot")
     cost, remaining = proof.get("sanity_cost"), proof.get("sanity_remaining")
     if batch is not None:
         start, count = batch.get("sanity_start"), batch.get("count")
         if (cost != 80 or type(start) is not int or type(count) is not int or not 1 <= count <= 4
-                or not cost * count <= start <= 360 or type(remaining) is not int
-                or not start - cost * count <= remaining <= min(360, start - cost * count + 5)):
+                or start < cost * count or type(remaining) is not int):
+            raise ValueError("Invalid tier-five currency batch")
+        expected = start - cost * count
+        # Natural recovery stops at the cap. Existing excess can only decrease.
+        if not expected <= remaining <= max(expected, min(360, expected + 5)):
             raise ValueError("Natural sanity decrease does not confirm the requested batch")
         return
     if type(cost) is not int or type(remaining) is not int or not 0 <= remaining < cost <= 360:
@@ -48,9 +57,12 @@ def verified_monitor_review(root, day, file, report):
     if report["status"] != "failed" or not sidecar.exists():
         return False
     review = json.loads(sidecar.read_text("utf8"))
+    direct = file.name == f"endfield-cloud-{day}-environment-monitoring.attempt.json"
+    cards = ["谜之生物的涂鸦"] if direct else ["水竹铃","栖云生态点"]
+    prefixes = ("graffiti",) if direct else ("water","eco")
     if (review != seal(review) or review.get("native_attempt_sha256") != sha(file)
             or review.get("native_status") != "failed" or review.get("status") != "supervised_review"
-            or review.get("controller") != "CloudWeb" or review.get("supervised_cards") != ["水竹铃","栖云生态点"]):
+            or review.get("controller") != "CloudWeb" or review.get("supervised_cards") != cards):
         raise ValueError("Missing independent monitoring evidence or original failure")
     run = within(report["run"],root/"runs")
     for key,name in (("request_sha256","request.json"),("before_sha256","before.png"),("after_sha256","after.png")):
@@ -59,19 +71,29 @@ def verified_monitor_review(root, day, file, report):
     reviewed = stamp(review["reviewed_at"])
     from runner import game_day
     shots = review["screens"]
-    if (game_day(reviewed) != day or set(shots) != {"outskirts","marker_stone","water_photo",
-            "water_reward","eco_photo","eco_reward"} or len({s["sha256"] for s in shots.values()}) != 6):
-        raise ValueError("Need two terminal images and two distinct photo and reward pairs")
+    required = {"outskirts","marker_stone"} | {p+s for p in prefixes for s in ("_photo","_reward")}
+    if (game_day(reviewed) != day or set(shots) != required
+            or len({s["sha256"] for s in shots.values()}) != len(required)):
+        raise ValueError("Need both terminal images and distinct photo and reward pairs")
     check_native_review(root, "environment-monitoring", review, day, fresh=False)
     times = {k: Path(s["path"]).stat().st_mtime for k,s in shots.items()}
     if not all(0 <= reviewed.timestamp()-times[k] <= 300 for k in ("outskirts","marker_stone")):
         raise ValueError("Terminal screenshots were stale at review")
-    for prefix in ("water","eco"):
+    for prefix in prefixes:
         if not ((run/"after.png").stat().st_mtime < times[prefix+"_photo"] < times[prefix+"_reward"]
                 < min(times["outskirts"],times["marker_stone"])):
             raise ValueError("Photo follow-up evidence out of order")
     if not set(review["supervised_cards"]) <= {c["name"] for c in review["facts"]["marker_stone"]}:
         raise ValueError("Missing supervised terminal cards")
+    if direct:
+        from endfield_cloud_vision import frame, terminal, node_frames
+        first = node_frames(run,report,"regional-nodes.jsonl",{"EnvironmentMonitoringInMarkerStoneMonitoringTerminal"})
+        role, original = terminal(frame(first[-1][1]))
+        if role != "marker_stone" or [c["name"] for c in original if c["outcome"]!="already_recorded"] != cards:
+            raise ValueError("The original terminal did not have exactly this remaining card")
+        for role in ("outskirts","marker_stone"):
+            if terminal(frame(shots[role]["path"])) != (role,review["facts"][role]):
+                raise ValueError("Terminal image and reviewed cards disagree")
     return True
 
 
@@ -181,6 +203,9 @@ def checked_step(root, day, step, *, include_post_fight=True, receipt=None):
     if (report["step"], report["game_day"], report["controller"]) != (step, day, "CloudWeb"):
         raise ValueError("Receipt scope mismatch")
     status = report["status"]
+    if (step == "environment-monitoring" and file == attempt_file(root,day,step)
+            and verified_monitor_review(root,day,file,report)):
+        return "verified_supervised"
     if step=="dijiang-cabins" and status=="failed" and file.with_suffix(".facilities").is_file():
         return cabin_capacity_review(root,day,file,json.loads(file.with_suffix(".facilities").read_text("utf8")))
     if step == "environment-monitoring" and file != attempt_file(root, day, step):
@@ -242,6 +267,10 @@ def checked_step(root, day, step, *, include_post_fight=True, receipt=None):
         if facts.get("evidence_sha256") != proof["sha256"] or not validate_activity(facts):
             return "partial_activity"
     if step == "currency-highest":
+        batch = report.get("currency_batch")
+        if ("currency_batch" in submitted or (batch and "weekly_day" in batch)) and (
+                batch != submitted.get("currency_batch") or batch.get("weekly_day", day) != day):
+            raise ValueError("ProtocolSpace batch is not bound to the original day and request")
         validate_currency(report.get("result_review"), proof["sha256"], batch=report.get("currency_batch"))
     if step == "outpost-trading":
         import endfield_outposts

@@ -116,7 +116,7 @@ def monitoring_patch():
             "box_index":3, "action":"Click", "max_hit":1, "post_delay":600,
             "pre_wait_freezes":{"time":150,"target":[1040,638,170,48]}, "next":next_nodes}
     result = {}
-    for route in MONITOR_ROUTES + ROTATING_TELEPORTS + DEPOT_WATERFALL + JADE_PILLAR + CISTERN_PEACH + INDOOR_RAINBOW + (PILLAR,):
+    for route in MONITOR_ROUTES + ROTATING_TELEPORTS + DEPOT_WATERFALL + JADE_PILLAR + CISTERN_PEACH + INDOOR_RAINBOW + (PILLAR, "MysteriousCryptidGraffiti"):
         native = route + "QuickTeleport"
         fallback = "DotMonitor" + route
         result[native+"Select"] = {"next":[native, fallback]}
@@ -930,13 +930,14 @@ def validate_label_click(events, before, after):
 TIER_FIVE_ENTRY = "DotCloudTierFiveReviewed"
 
 
-def tier_five_patch():
+def tier_five_patch(reward="T-Creds"):
+    from endfield_weekly import title_check
     def ocr(roi, text):
         return {"recognition":"OCR","roi":roi,"expected":[text]}
     return {
         TIER_FIVE_ENTRY: {"next":["ProtocolSpaceEnterSpace"], "timeout":5000},
         "ProtocolSpaceEnterSpace": {"recognition":"And","all_of":[
-            ocr([784,53,240,50],"^金币之祝$"),
+            ocr(*title_check(reward)),
             ocr([73,314,68,35],"^五级$"),
             ocr([889,643,145,32],r"领取奖励消耗\s*80"),
             ocr([1079,644,125,31],"^进入协议空间$")], "box_index":3},

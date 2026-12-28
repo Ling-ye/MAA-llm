@@ -136,7 +136,7 @@ def step_command(game, step, args, mode):
             return ["endfield_cloud.py","verify","--step",sid,"--home-evidence",get("home_evidence"),
                     "--observation",get("observation")] + extra
         if mode == "execute" and sid == "currency-highest":
-            return ["endfield_cloud.py","currency-auto","--execute","--home-evidence",get("home_evidence")]
+            return ["endfield_cloud.py","currency-auto","--weekly-plan","--execute","--home-evidence",get("home_evidence")]
         if mode == "execute" and runnable(sid):
             return ["endfield_cloud.py","run","--step",sid,"--execute","--home-evidence",get("home_evidence")] + extra
         raise ValueError("This phase requires a reviewed CloudWeb adapter or supervised review")
@@ -456,6 +456,10 @@ def main(argv=None):
             result = {"game":a.game,"transport":game["transport"],"retry":data["retry"],
                       "steps":[{**s,"command":step_command(a.game,s,a,"preview")} for s in game["steps"]]}
             from daily_coverage import plan as daily_checks
+            if a.game == "endfield":
+                from endfield_daily import schedule
+                from runner import game_day
+                result["native_pipeline"] = schedule(game_day())
             if a.game!="azur":
                 result["supplemental_checks"]=daily_checks(a.game)
             if a.game == "gf2":

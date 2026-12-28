@@ -14,6 +14,25 @@ import test_gf2_supervised_daily as fixtures
 
 
 class ValleyTransferTests(unittest.TestCase):
+    def test_valley_buyer_rows_must_match_before_and_after(self):
+        from daily_vision import Frame, Label
+        def panel(*names):
+            view = Frame.__new__(Frame)
+            view._labels = []
+            for i, name in enumerate(names):
+                y = 163 + i * 84
+                view._labels += [Label(name, .99, (780,y-30,930,y-15)),
+                                 Label("查看位置", .99, (1070,y-10,1130,y+10))]
+            return view
+        for names in (("甲","乙"), ("甲","乙","丙")):
+            self.assertTrue(v.same_valley_buyers(panel(*names),panel(*names)))
+        base = panel("甲","乙","丙")
+        for other in (panel("甲","乙"), panel("乙","甲","丙"), panel("甲","乙","丁"),
+                      panel("甲","乙","丙","丁"), panel()):
+            self.assertFalse(v.same_valley_buyers(base,other))
+        base._labels.append(Label("额外买家", .95, (795,390,850,420)))
+        self.assertFalse(v.same_valley_buyers(base, base))
+
     def setUp(self):
         self.f=fixtures.SupervisedDailyTests();self.f.setUp();self.addCleanup(self.f.doCleanups)
         self.root=self.f.root;self.time=self.f.time;self.base=self.f.base

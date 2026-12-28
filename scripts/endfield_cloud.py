@@ -70,7 +70,7 @@ def description(step, index):
             "supervised_journal": step.startswith("transfer-")}
 
 
-def inventory_overrides(*, currency_fallback=False, highest_currency=False, currency_count=None):
+def inventory_overrides(*, currency_fallback=False, highest_currency=False, currency_count=None, weekly_day=None):
     """Materialize the selected currency or legacy inventory options of the pinned source."""
     from maa_source import interface_tasks
     from policy_integrity import read_policy
@@ -96,6 +96,13 @@ def inventory_overrides(*, currency_fallback=False, highest_currency=False, curr
                             ProtocolSpaceTab="OperatorProgression", OperatorProgression="T-Creds",
                             ProtocolSpaceLevel="ProtocolSpaceLevel01")
             del selected["SupplyPlanLimits"], selected["ProtocolSpaceObtainModeClaim"]
+    if weekly_day:
+        from endfield_weekly import options
+        if not highest_currency or currency_fallback:
+            raise ValueError("Only the tier-five adapter supports the weekly plan")
+        # The coordinator already chose the game day. A second calendar check
+        # can short-circuit to ScheduleEnd without reaching any level.
+        selected = {k:v for k,v in options(weekly_day).items() if k != "ProtocolSpaceSchedule"}
     if currency_count is not None:
         if not highest_currency or type(currency_count) is not int or not 1 <= currency_count <= 4:
             raise ValueError("Only 1–4 tier-five clears may be requested per bounded batch")
@@ -349,6 +356,11 @@ def current_credit_review(root, day):
 
 def active_attempt_file(root, day, step):
     original = attempt_file(root, day, step)
+    if step in ("recycle-valleyiv","recycle-wuling") and navigation.retry_file(original).exists():
+        child = navigation.retry_file(original)
+        if definition(child).get("recovery") != recycle_proof(root, day, step):
+            raise ValueError("Changed regional recycle recovery")
+        return child
     if step == "credit-review":
         return current_credit_review(root, day)
     if step == outposts.STEP and navigation.retry_file(original).exists():
@@ -647,6 +659,50 @@ def reviewed_mail_pair(root, day, path, step):
         return False
 
 
+def independent_recycle_failure(root, day, candidate, step):
+    """An entrance-only recycle failure still owns its region, not other daily actions."""
+    from endfield_extra_audit import sha, within
+    for region, suffix in (("valleyiv", "ValleyIV"), ("wuling", "Wuling")):
+        original = "recycle-" + region
+        if candidate == attempt_file(root, day, original):
+            break
+    else:
+        return False
+    if step == original or step == "explore":
+        return False
+    try:
+        row = definition(candidate)
+        expected = dict(step=original, game_day=day, controller="CloudWeb",
+                        commit=PINS["endfield"][2], entry="ResourceRecycleStationStart")
+        if row["status"] != "failed" or row["extra"]["region"] != region:
+            return False
+        run = within(row["run"], root / "runs")
+        for key, name in (("before", "before.png"), ("after", "after.png"), ("request", "request.json")):
+            if sha(within(run / name, run)) != row[key + "_sha256"]:
+                return False
+        request = definition(run / "request.json")
+        if any(doc.get(k) != v for doc in (row, request) for k, v in expected.items()):
+            return False
+        trace = "recycle-nodes.jsonl"
+        path = within(run / trace, run)
+        if sha(path) != row["node_traces"][trace]:
+            return False
+        events = [json.loads(line) for line in path.read_text("utf8").splitlines()]
+        prefix = "ResourceRecycleStation" + suffix
+        return ([e["node"] for e in events] == [expected["entry"], prefix + "Sub", prefix + "Start"]
+                and len({e["task_id"] for e in events}) == 1
+                and all(type(e["task_id"]) is int and e["task_id"] > 0 for e in events))
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return False
+
+
+def recycle_proof(root, day, step):
+    original = attempt_file(root, day, step)
+    if not independent_recycle_failure(root,day,original,"regional-tickets"):
+        raise ValueError("No proven entrance-only recycle failure")
+    return {"entrance_only_sha256":navigation.digest(original)}
+
+
 def prior_attempts(root, day, step):
     # Native PC tasks can overlap multiple cloud phases (in particular daily/maintenance).
     state = root / "state"
@@ -739,7 +795,8 @@ def prior_attempts(root, day, step):
             old.append(coordinated)
     unresolved = []
     for other in state.glob(f"endfield-cloud-{day}-*.attempt.json"):
-        if (other in resolved or independent_credit_timeout(root,day,other,step)
+        if (other in resolved or independent_recycle_failure(root, day, other, step)
+                or independent_credit_timeout(root,day,other,step)
                 or independent_monitor_failure(root,day,other,step)
                 or stockpile.independent_quantity_failure(root, day, other, step)
                 or isolated_price_failure(root,day,other,step)
@@ -920,7 +977,7 @@ def cleanup_agent(client, proc):
             proc.wait(timeout=10)
 
 
-def checked_extra(root, step, review, *, resume_credit=None):
+def checked_extra(root, step, review, *, resume_credit=None, resume_recycle=False):
     from endfield_extras import attempted, preflight_budget
     if not review:
         raise ValueError("This scope requires its existing structured --review JSON")
@@ -930,7 +987,7 @@ def checked_extra(root, step, review, *, resume_credit=None):
     if credit_step(step):
         current = current_credit_review(root, plan["game_day"])
         active = definition(current) if current.exists() else None
-    for record in cloud_attempts(root, plan["game_day"]):
+    for record in cloud_attempts(root, plan["game_day"], independent_of="regional-tickets" if resume_recycle else step):
         if (record.get("step") == navigation.CREDIT_NOOP
                 and record.get("status") == "awaiting_visual_verification"
                 and navigation_reconciled(root, plan["game_day"], navigation.CREDIT_NOOP)):
@@ -1158,6 +1215,7 @@ INSPECTION_ENTRIES = {
     "credit": "CreditShoppingMain",
     "map": "SceneEnterMapAny",
     "currency-tier": "ProtocolSpaceSchedule",
+    "weekly-tier": "ProtocolSpaceSchedule",
     "tickets-valley": "SceneEnterMenuRegionalDevelopmentValleyIVStockRedistribution",
     "tickets-wuling": "SceneEnterMenuRegionalDevelopmentWulingStockRedistribution",
     "outskirts": "EnvironmentMonitoringGoToOutskirtsMonitoringTerminal",
@@ -1215,7 +1273,7 @@ def weekly_navigation():
                 "box_index":1,"action":"Click","max_hit":1,"post_delay":1600,"next":[],"on_error":[]}}
 
 
-def inspect_page(root, src, page, review=None, *, expected_window=None):
+def inspect_page(root, src, page, review=None, *, expected_window=None, preview_day=None):
     """Use a navigation entry ending at the requested page, without invoking its daily task."""
     from endfield_mxu_basic import match_review
     run = root / "runs" / ("endfield-cloud-view-" + uuid.uuid4().hex)
@@ -1230,7 +1288,8 @@ def inspect_page(root, src, page, review=None, *, expected_window=None):
         ctl, res, tasker = bind_source_tasker(src,root,run,catalog("endfield")["controller"],stack,**options)
         before = capture(ctl, run / "before.png")
         if review is not None:
-            if page in REGIONAL_PAGES or page in ("outskirts", "marker-stone","valley-cultural"):
+            # Tier inspection stops at selection. Combat still matches the full reviewed frame.
+            if page in REGIONAL_PAGES or page in ("outskirts", "marker-stone","valley-cultural","currency-tier","weekly-tier"):
                 match_regional_navigation(before, review)
             else:
                 match_review(before, review)
@@ -1256,8 +1315,10 @@ def inspect_page(root, src, page, review=None, *, expected_window=None):
                 "[JumpBack]__ScenePrivateCloudWebLogin","[JumpBack]__ScenePrivateLogin",
                 "[JumpBack]__ScenePrivateLoginMonthlyPassConfirm","[JumpBack]SceneWaitLoadingExit",
                 "[JumpBack]__ScenePrivateWhiteScreen1"]}
-        if page == "currency-tier":
+        if page in ("currency-tier", "weekly-tier"):
             entry, choices = request("currency-highest",catalog("endfield"))
+            if page == "weekly-tier":
+                choices.update(inventory_overrides(highest_currency=True, weekly_day=preview_day or game_day()))
             overrides.update(choices)
             selected = overrides["ProtocolSpaceLevelChoose"]
             overrides["ProtocolSpaceLevelChoose"] = {**selected,"next":[]}
@@ -1411,11 +1472,11 @@ def currency_prior(root, day, prior):
 
 def run_task(root, src, step, review, transaction=None, *, recover_valley=False, finish_form=False, resume_price=False,
              currency_batch=None, resume_monitoring=False, finish_monitor_maps=False, resume_tracked=False,
-             resume_credit=None, resume_stock=False):
+             resume_credit=None, resume_stock=False, resume_recycle=False):
     from endfield_mxu_basic import digest, match_review
     index = catalog("endfield")
     entry, overrides = request(step, index, transaction)
-    extra = checked_extra(root, step, transaction, resume_credit=resume_credit) if cloud_extra(step) else None
+    extra = checked_extra(root, step, transaction, resume_credit=resume_credit, resume_recycle=resume_recycle) if cloud_extra(step) else None
     if extra:
         if transaction.get("outcome") or digest(review) != transaction["evidence"]["sha256"]:
             raise ValueError("Use the current pre-submission review and matching screen")
@@ -1427,9 +1488,15 @@ def run_task(root, src, step, review, transaction=None, *, recover_valley=False,
         if step != "currency-highest":
             raise ValueError("Currency batch can only run the tier-five currency stage")
         count, start = (currency_batch[k] for k in ("count", "sanity_start"))
-        if type(count) is not int or not 1 <= count <= 4 or type(start) is not int or not count * 80 <= start <= 360:
+        if type(count) is not int or not 1 <= count <= 4 or type(start) is not int or start < count * 80:
             raise ValueError("Not enough verified natural sanity for the requested clears")
-        overrides.update(inventory_overrides(highest_currency=True, currency_count=count))
+        weekly_day = currency_batch.get("weekly_day")
+        if weekly_day is not None:
+            from endfield_weekly import target
+            if weekly_day != today or currency_batch.get("reward") != target(today):
+                raise ValueError("Weekly ProtocolSpace target changed")
+            overrides["ProtocolSpaceEnterSpace"] = navigation.tier_five_patch(target(today))["ProtocolSpaceEnterSpace"]
+        overrides.update(inventory_overrides(highest_currency=True, currency_count=count, weekly_day=weekly_day))
     if step == "inventory-currency-fallback":
         if not navigation_reconciled(root, today, navigation.INVENTORY):
             raise ValueError("Fixed currency fallback requires proof that target-inventory failed before combat")
@@ -1453,6 +1520,9 @@ def run_task(root, src, step, review, transaction=None, *, recover_valley=False,
     if step == "currency-highest" and currency_batch is not None:
         blockers = currency_prior(root, today, prior)
         if receipt.exists() and not blockers:
+            prior_reward = definition(receipt)["result_review"]["reward"]
+            if prior_reward != currency_batch.get("reward", "T-Creds"):
+                raise ValueError("Already ran another ProtocolSpace target today")
             receipt = attempt_file(root, today, step + "-repeat-" + uuid.uuid4().hex)
     if step == navigation.CURRENCY and navigation_reconciled(root, today, step):
         entry = navigation.CURRENCY_READY
@@ -1461,6 +1531,18 @@ def run_task(root, src, step, review, transaction=None, *, recover_valley=False,
             and transaction.get("screen") != "shelf"):
         overrides.update(navigation.credit_item_patch())
     recovery = None
+    if resume_recycle:
+        original = attempt_file(root,today,step)
+        if (step not in ("recycle-valleyiv","recycle-wuling") or prior != [original]
+                or navigation.retry_file(original).exists() or not transaction.get("recycle_available")
+                or transaction.get("machine_review") != "MaaFramework OCR"):
+            raise ValueError("Require the original entrance miss and a new regional reminder")
+        recovery = recycle_proof(root,today,step)
+        receipt = navigation.retry_file(original)
+        # The matching region and selected tab were read on this frame. Do not
+        # replay the failed trip through the world and region switch.
+        overrides["ResourceRecycleStationStart"] = {"next":["ResourceRecycleCheckStation"], "max_hit":1}
+        blockers = []
     if step == navigation.CREDIT_NOOP and receipt == navigation.credit_card_path(attempt_file(root, today, step)):
         if transaction.get("screen") != "shelf" or not transaction.get("card_roi"):
             raise ValueError("The final safe retry needs a reviewed card and native shelf click")
@@ -1538,6 +1620,8 @@ def run_task(root, src, step, review, transaction=None, *, recover_valley=False,
     elif blockers:
         raise ValueError("Existing same-day attempt requires review: " + ", ".join(p.name for p in blockers))
     if step == navigation.CURRENCY_NOOP and receipt == navigation.tier_five_receipt(attempt_file(root,today,step)):
+        if currency_batch and currency_batch.get("reward","T-Creds") != "T-Creds":
+            raise ValueError("Cannot reuse the currency-only recovery for a different stage")
         entry = navigation.TIER_FIVE_ENTRY
         overrides.update(navigation.tier_five_patch())
     run = root / "runs" / ("endfield-cloud-" + uuid.uuid4().hex)
@@ -1563,6 +1647,8 @@ def run_task(root, src, step, review, transaction=None, *, recover_valley=False,
         match_review(before, review)
         if shared_root() != root or game_day() != today or prior_attempts(root, today, step) != prior:
             raise RuntimeError("Daily ledger or game day changed before submit")
+        if resume_recycle and recovery != recycle_proof(root,today,step):
+            raise ValueError("Recycle proof changed")
         if resume_stock and recovery != stockpile.recovery_proof(root, today):
             raise ValueError("Stockpile recovery evidence changed")
         if resume_price and recovery != price_failure_proof(root, today):
@@ -1585,6 +1671,7 @@ def run_task(root, src, step, review, transaction=None, *, recover_valley=False,
             intent = followup_intent(root, "endfield", step)
             if intent:
                 if (not currency_batch or currency_batch["count"] != intent["count"]
+                        or intent["quote"]["target"] != currency_batch.get("reward","T-Creds")+"-V"
                         or currency_batch["sanity_start"] != intent["quote"]["remaining"]):
                     raise ValueError("New live currency quote differs from the Dot reservation")
                 for old in (root/"state").glob(f"endfield-cloud-{today}-currency-highest*.attempt.json"):
@@ -1598,7 +1685,8 @@ def run_task(root, src, step, review, transaction=None, *, recover_valley=False,
         if extra:
             report["extra"] = extra
         atomic_json(run / "request.json", {"step": step, "game_day": today, "controller": "CloudWeb",
-                    "commit": report["commit"], "entry": entry, "pipeline_override": overrides})
+                    "commit": report["commit"], "entry": entry, "pipeline_override": overrides,
+                    **({"currency_batch":currency_batch} if currency_batch else {})})
         report["request_sha256"] = digest(run / "request.json")
         with receipt.open("x", encoding="utf8") as f:
             json.dump(report, f)
@@ -1662,6 +1750,7 @@ def main(argv=None):
     p.add_argument("--search-blue-iron", action="store_true", help="Valley empty box only: bounded read-only search for a full volume-20 card")
     p.add_argument("--recheck-pack",help="inspect-cargo only, original unsubmitted reservation file SHA-256")
     p.add_argument("--currency-count", type=int, choices=(1, 2, 3, 4))
+    p.add_argument("--weekly-plan", action="store_true", help="Use today's configured ProtocolSpace V reward")
     p.add_argument("--enter-game", action="store_true")
     p.add_argument("--workflow-output", action="store_true", help=argparse.SUPPRESS)
     p.add_argument("--partial-close-reason")
@@ -1675,6 +1764,8 @@ def main(argv=None):
     p.add_argument("--finish-monitor-maps", action="store_true")
     p.add_argument("--execute", action="store_true")
     a = p.parse_args(argv)
+    if a.weekly_plan and a.action not in ("currency-auto","currency-check"):
+        p.error("--weekly-plan requires currency-auto or currency-check")
     if a.step is None and a.action != "cultural-buy":
         a.step = "recover-activity-rewards"
     def output(value):
@@ -1838,30 +1929,40 @@ def main(argv=None):
                 elif a.action in ("currency-auto", "currency-check"):
                     from endfield_cloud_shopping import native_read, read_currency
                     from endfield_mxu_basic import digest
+                    from endfield_weekly import target
+                    day = game_day()
+                    reward = target(day) if a.weekly_plan else "T-Creds"
+                    inspect_target = "weekly-tier" if a.weekly_plan else "currency-tier"
+                    def read_stage(frame, ocr):
+                        return read_currency(frame, ocr, reward)
                     if not a.home_evidence:
                         raise ValueError("Supply a fresh game frame for this session")
                     if a.action == "currency-auto":
-                        page = inspect_page(root, src, "currency-tier", a.home_evidence)
+                        page = inspect_page(root, src, inspect_target, a.home_evidence)
                         if page["status"] != "page_reached":
                             raise ValueError("Could not locate the tier-five currency page")
                         start_evidence = Path(page["screen"])
-                        _, start = native_read(root, src, read_currency, saved_screen=start_evidence)
+                        _, start = native_read(root, src, read_stage, saved_screen=start_evidence)
                         available = start["sanity_remaining"] // start["sanity_cost"]
-                        count = a.currency_count if a.currency_count is not None else available
+                        count = a.currency_count if a.currency_count is not None else min(4, available)
                         if not available and a.currency_count is None:
                             output({"status":"observed","sanity":start,"game_action_performed":False})
                             return 0
-                        attempt = run_task(root,src,"currency-highest",start_evidence,
-                                           currency_batch={"count":count,"sanity_start":start["sanity_remaining"]})
+                        batch = {"count":count,"sanity_start":start["sanity_remaining"]}
+                        if a.weekly_plan:
+                            batch.update(reward=reward, weekly_day=day)
+                        attempt = run_task(root,src,"currency-highest",start_evidence,currency_batch=batch)
                         if attempt.get("status") != "awaiting_visual_verification":
                             raise ValueError("Currency run did not settle; inspect original before retrying")
                         observed = Path(attempt["run"])/"after.png"
-                        page = inspect_page(root,src,"currency-tier",observed)
+                        page = inspect_page(root,src,inspect_target,observed)
+                        if page["status"] != "page_reached":
+                            raise ValueError("Stage unavailable after combat, inspect the original result")
                         evidence = root/"evidence"/("endfield-tier-five-final-"+uuid.uuid4().hex+".png")
                         evidence.write_bytes(Path(page["screen"]).read_bytes())
                     else:
                         evidence = a.home_evidence
-                    _, facts = native_read(root,src,read_currency,saved_screen=evidence)
+                    _, facts = native_read(root,src,read_stage,saved_screen=evidence)
                     facts["evidence_sha256"] = digest(evidence)
                     if a.action == "currency-auto":
                         report = verify_visual(root,"currency-highest",evidence,"Native tier-five and remaining sanity OCR",
@@ -1964,9 +2065,10 @@ def main(argv=None):
         return 2
 
 
-def cloud_attempts(root, day):
+def cloud_attempts(root, day, *, independent_of=None):
     files = sorted((root / "state").glob(f"endfield-cloud-{day}-*.attempt.json"))
-    return [json.loads(p.read_text("utf-8-sig")) for p in files]
+    return [json.loads(p.read_text("utf-8-sig")) for p in files
+            if not independent_of or not independent_recycle_failure(root, day, p, independent_of)]
 
 
 def status(root, day):

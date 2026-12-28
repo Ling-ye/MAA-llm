@@ -86,13 +86,30 @@ def weekly(f):
     f.one("已拥有",(480,579,641,642))
     read=f.find(r"\d{1,2}",(502,636,599,697))
     points=int(read[0].text) if len(read)==1 else None
+    # A single narrow digit can be missed by full-frame detection. Both crops
+    # must independently read the same number before using it as evidence.
+    if not read and hasattr(f, "read"):
+        try:
+            first = f.read((519,638,578,692), r"\d{1,2}", scales=(2,3), threshold=.95)
+            second = f.read((523,631,575,693), r"\d{1,2}", scales=(2,3), threshold=.95)
+            if first == second:
+                points = int(first)
+        except RuntimeError:
+            pass
     rows=[]
     for entry in f.find(r"\d+/\d+",(932,204,1136,594)):
         y=entry.center[1]
         n,cap=read_pair(entry.text)
         status=f.one("领取|进行中|已领取",(1121,y-51,1252,y+8)).text
         need(status=="进行中" or n==cap,"Unmet weekly requirement")
-        rows.append(dict(progress=[n,cap],status=status))
+        row=dict(progress=[n,cap],status=status)
+        if status=="领取" and hasattr(f, "read"):
+            button=f.one("领取",(1121,y-51,1252,y+8)).center[1]
+            try:
+                row["award"]=int(f.read((825,button-18,850,button+17),r"[125]",scales=(2,3,4),threshold=.93))
+            except RuntimeError:
+                pass
+        rows.append(row)
     need(len(rows)==5 and len(f.find("领取|进行中|已领取",(1121,197,1252,591)))==5,
          "Missing weekly counters")
     milestone=f.one("一键领取|进行中|已领取",(1121,592,1272,682)).text
@@ -103,7 +120,8 @@ def weekly(f):
 def weekly_change(before, after, step):
     need(after["points"] is not None and after["claimable"]==0,"Weekly claims remain")
     if step=="points":
-        n=before["claimable"]
+        awards=[r.get("award") for r in before.get("visible",[]) if r["status"]=="领取"]
+        n=sum(awards) if awards and len(awards)==before["claimable"] and all(awards) else before["claimable"]
         need(n>0 and (after["points"]==n if before["points"] is None
                        else after["points"]-before["points"]==n),"Weekly point gain not proven")
         return dict(points_gained=n)
@@ -149,6 +167,23 @@ def clue_storage(f):
                 free_slots=cap-owned,claimed=False,allow_gift=False)
 
 
+def selected_bid(f):
+    pattern = r"\d+(?:\.\d)?万"
+    hits = f.find(pattern,(1181,146,1279,201),.75)
+    if hits:
+        return f.one(pattern,(1181,146,1279,201),.75).text
+    # The ticket art overlaps the detector's text box. Read the numeric strip
+    # in colour and still require the independent exact deposit below.
+    import numpy as np
+    from daily_vision import engine
+    strip = f.image.crop((1206,169,1249,184))
+    crops = [np.asarray(strip.resize((strip.width*k,strip.height*k)))[:,:,::-1].copy() for k in (2,3,4)]
+    rows,_ = engine().text_rec(crops)
+    need(len(rows)==3 and len({s for s,_ in rows})==1 and
+         all(conf>=.85 and re.fullmatch(pattern,s) for s,conf in rows),"Ambiguous top bid")
+    return rows[0][0]
+
+
 def quick_quote(f):
     """The deposit is exact. The bid text is truncated and the final tail is still unknown."""
     f.reject_prompt()
@@ -164,15 +199,15 @@ def quick_quote(f):
     r,g,b=f.image.getpixel((1112,658))
     need(min(r,g)>200 and b<70,"Self-delivery control changed")
     value=f.one(r"[1-9]\d{3,6}",(1090,594,1256,646),.90)
-    # The ticket icon intrudes into the recognition strip for five-digit deposits.
-    if len(value.text) == 5:
-        exact=f.read((1141,604,1247,638),r"[1-9]\d{4}",scales=(3,4,5),threshold=.96)
+    # The ticket icon intrudes into the recognition strip for longer deposits.
+    if len(value.text) in (5, 6):
+        exact=f.read((1141,604,1247,638),r"[1-9]\d{4,5}",scales=(3,4,5),threshold=.96)
     else:
         exact=f.read((1100,605,1247,638),r"[1-9]\d{3,6}",threshold=.96)
     need(exact==value.text,"Deposit OCR mismatch")
     deposit=int(value.text)
     bid,remainder=divmod(deposit*10,3)
-    shown=f.one(r"\d+(?:\.\d)?万",(1181,146,1279,201),.75).text
+    shown=selected_bid(f)
     need(not remainder and shown==f"{bid//1000/10:g}万","Bid and exact deposit disagree")
     wallet=f.one(r"[\d,]+万?/[\d,]+万?",(1050,0,1260,56)).text
     cap=parse_ticket_display("region",wallet)["cap"]

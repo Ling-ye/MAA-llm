@@ -4,6 +4,7 @@ import time
 import uuid
 from contextlib import ExitStack
 from datetime import datetime
+from functools import lru_cache
 from pathlib import Path
 
 from endfield_cloud_navigation import digest, tracked_log
@@ -102,9 +103,49 @@ def validate_child(root,day,commit,child,*,check_pixels=False):
     return True
 
 
+@lru_cache(maxsize=2)
+def weekly_view(raw):
+    from daily_vision import Frame
+    from endfield_coverage import weekly
+    return weekly(Frame(raw,"endfield"))
+
+
+def points_only(root,day,commit):
+    """Re-read a completed point claim, without replaying it or certifying a milestone."""
+    from endfield_extras import weekly_effect
+    from supervised_evidence import sha
+    path = root/"state"/f"endfield-cloud-{day}-{STEP}.attempt.json"
+    if not path.exists():
+        return None
+    row = json.loads(path.read_bytes())
+    if (row.get("status") != "unknown" or row.get("do_not_retry") is not True
+            or row != seal(row) or row.get("commit") != commit or row.get("controller") != "CloudWeb"
+            or row.get("game_day") != day or row.get("step") != STEP
+            or set(row.get("frames", {})) != {"before","points"}
+            or [a["node"] for a in row.get("actions", [])] != [PICK_ONE]):
+        return None
+    run = contained(root/"runs",row["run"])
+    views = {}
+    for key in ("before","points"):
+        image = contained(run,key+".png")
+        raw = image.read_bytes()
+        if sha(raw) != row["frames"][key]:
+            return None
+        views[key] = weekly_view(raw)
+    if (views["before"]["claimable"] != 1 or views["points"]["milestone"]
+            or views["before"]["milestone"] or views["points"]["claimable"]
+            or views["points"]["points"] is None):
+        return None
+    return weekly_effect(views, row["actions"])
+
+
 def settled(root,day,commit):
     child=root/'state'/f'endfield-cloud-{day}-{CHILD}.attempt.json'
-    if not child.is_file(): return False
+    if not child.is_file():
+        try:
+            return bool(points_only(root,day,commit))
+        except (ValueError, OSError, KeyError, RuntimeError, TypeError):
+            return False
     if validate_child(root,day,commit,json.loads(child.read_bytes())): return True
     close=root/'state'/f'endfield-cloud-{day}-{CLOSE}.attempt.json'
     return close.is_file() and verify_close(root,day,commit,json.loads(close.read_bytes()))

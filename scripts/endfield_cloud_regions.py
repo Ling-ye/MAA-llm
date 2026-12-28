@@ -376,7 +376,10 @@ def recycle_once(root, src, step, reviewed_frame):
     day, region = game_day(), step.removeprefix("recycle-")
     page = "recycle-valley" if region == "valleyiv" else "recycle-wuling"
     prior = active_attempt_file(root,day,step)
-    if prior.exists():
+    from endfield_cloud import attempt_file, independent_recycle_failure
+    recover = (prior.exists() and prior == attempt_file(root,day,step)
+               and independent_recycle_failure(root,day,prior,"regional-tickets"))
+    if prior.exists() and not recover:
         status = checked_step(root,day,step)
         if status == "verified":
             return {"status":"already_verified","step":step}
@@ -409,8 +412,10 @@ def recycle_once(root, src, step, reviewed_frame):
               "gathering_reminders_reviewed":True,"recycle_available":available,
               "evidence":{"path":str(before),"sha256":sha(before)}}
     if not available:
+        if recover:
+            raise ValueError("Keep original entrance failure until a station is available")
         return observe_extra(root,step,dict(review,outcome="nothing_collectible"),locked=True)
-    task = run_task(root,src,step,before,review)
+    task = run_task(root,src,step,before,review,resume_recycle=recover)
     if task["status"] != "awaiting_visual_verification":
         return task
     after = inspect_page(root,src,page,Path(task["run"])/"after.png")

@@ -291,6 +291,11 @@ def audit_extra(root,src,today,step):
     if step=="weekly-rewards" and row["status"]!="visually_verified":
         from endfield_weekly_recovery import CHILD,CLOSE,validate_child,verify_close
         child=attempt_file(root,today,CHILD)
+        if not child.exists():
+            from endfield_weekly_recovery import points_only
+            result = points_only(root,today,PINS["endfield"][2])
+            if result:
+                return dict(status="visually_verified",result=result,original_preserved=True)
         if child.exists():
             recovery=json.loads(child.read_bytes())
             if validate_child(root,today,PINS["endfield"][2],recovery,check_pixels=True):

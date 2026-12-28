@@ -25,6 +25,8 @@ def plan(game=None):
     from daily_coverage import plan as coverage_plan
     from endfield_extras import policy
     from workflow import load_workflows
+    from endfield_daily import schedule
+    from runner import game_day
     cloud_steps = load_workflows(config_path("daily-workflows.json"), "endfield")["games"]["endfield"]["steps"]
     native = read_policy("endfield-mxu-daily.json")
     extra = policy()
@@ -36,6 +38,7 @@ def plan(game=None):
                          "gf2_alternatives":"python scripts/workflow.py plan --game gf2",
                          "boundary":"Native execution and independently verified outcomes are separate."},
         "endfield_daily": {"phases":[step["id"] for step in cloud_steps], "source_plan":"python scripts/endfield_cloud.py plan", "activity_goal":native["activity_goal"],
+            "native_pipeline":schedule(game_day()),
             "claimed_tiers":native["claimed_tiers"], "monitoring_terminals":native["native"]["environment-monitoring"]["terminals"],
             "credit_targets":list(extra["credit_items"]), "valley_gifts":list(extra["gifts"]),
             "gift_discount_label":extra["limits"]["gift_discount_label"],

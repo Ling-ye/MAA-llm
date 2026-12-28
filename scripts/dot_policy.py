@@ -101,6 +101,8 @@ def route(game, review, item=None):
     pending = list(review.get("check_before_input", []))
     if game == "endfield":
         for key, status in review.get("review", {}).items():
+            if key in review.get("isolated_failures", ()) and status == "failed" and item != key:
+                continue
             if status not in {"verified", "verified_supervised", "missing", "recorded_limited",
                               "not_unlocked", "daily_activity_zero_input_not_retried", "partial_activity",
                               "wuling_verified_valley_headroom_insufficient", "verified_on_previous_route"}:
@@ -142,7 +144,7 @@ def route(game, review, item=None):
     elif game == "gf2":
         target = "highest_authorized_after_cycle"
     else:
-        target = "T-Creds-V"
+        target = review.get("stamina_target", "T-Creds-V")
     return {"action": "read_live_balance", "item": item, "target": target, "natural_only": True}
 
 
@@ -163,7 +165,8 @@ def quote(game, choice, view):
              and cost == 20 and value // cost <= 12,
              "Require the supported breakthrough quote after cycle confirmation")
     if game == "endfield":
-        need(cost == 80 and view.get("multiplier") == 1 and value <= 360, "Only single-reward tier V")
+        need(cost == 80 and view.get("multiplier") == 1 and value >= cost, "Only single-reward tier V")
+        return min(4, value // cost)
     if game == "arknights":
         need(cost == 36 and value <= 999, "Invalid chip quote")
     need(value >= cost, "Insufficient balance")

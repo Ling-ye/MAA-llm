@@ -5,6 +5,8 @@ description: 监督和审计明日方舟终末地 CloudWeb 源码日常与历史
 
 # 终末地日常
 
+按[七天日常流程](../../../docs/ENDFIELD-WEEKLY.md)先读 `endfield_daily.py plan`。确认现场和派发后先走 `native_pipeline.command`，逐项看原生验收，再由 LLM 处理缺项，最后运行 `endfield_daily.py audit`。周表控制理智本，以下金币专项只适用于金币日或明确授权的单项。补齐只做本次获派的事项。
+
 优先检查[监测恢复、动态货位、五仓及签到](../../../docs/DAILY-RECOVERY.md)。每日奖励和新增的每周事务、签到附件分别核验。
 
 使用[补充任务](../../../docs/DAILY-COVERAGE.md#终末地)核对每周事务、五仓尾款、六据点额度、线索库和限时药剂。先查当前页面与原账本，禁止凭提醒邮件用药。

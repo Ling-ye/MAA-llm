@@ -190,8 +190,9 @@ def native_shelf(root, src, *, saved_screen=None):
     return native_read(root,src,lambda frame,ocr:read_shelf(frame,ocr,official),saved_screen=saved_screen)
 
 
-def read_currency(frame,ocr):
-    for roi, expected in (([784,53,240,50],r"^金币之祝$"),([67,315,64,36],r"^五级$"),
+def read_currency(frame,ocr,reward="T-Creds"):
+    from endfield_weekly import title_check
+    for roi, expected in (title_check(reward),([67,315,64,36],r"^五级$"),
                           ([889,643,145,32],r"领取奖励消耗\s*80")):
         if not ocr(roi,expected):
             raise ValueError("Tier-five title, level or single reward cost not recognized")
@@ -201,7 +202,7 @@ def read_currency(frame,ocr):
     hit = re.fullmatch(r"(\d+)\s*/\s*360", raw or "")
     if not hit:
         raise ValueError("Natural sanity could not be read")
-    return {"tier":5,"reward":"T-Creds","sanity_cost":80,"sanity_remaining":int(hit[1]),
+    return {"tier":5,"reward":reward,"sanity_cost":80,"sanity_remaining":int(hit[1]),
             "single_reward_verified":True}
 
 

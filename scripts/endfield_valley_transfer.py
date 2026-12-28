@@ -222,6 +222,26 @@ def capped_valley_capsules(before, quote, review):
             and review.get("box_value")==size and review.get("cell") in ([1,1],[2,1]))
 
 
+def same_valley_buyers(first, reopened):
+    """Only the unused rows may animate. Compare the buyer names in their original slots."""
+    def buyers(pic):
+        buttons = pic.find("查看位置", (1050,135,1160,460))
+        if len(buttons) not in (2, 3):
+            return None
+        names = []
+        for i, button in enumerate(sorted(buttons, key=lambda item: item.center[1])):
+            y = 163 + 84*i
+            matches = pic.find(".+", (769,y-38,1050,y-7))
+            if abs(button.center[1]-y) > 10 or len(matches) != 1:
+                return None
+            names.append(matches[0].text)
+        if pic.find(".+", (770, 283 if len(names)==2 else 367, 1260, 455), .74):
+            return None
+        return names
+    initial = buyers(first)
+    return initial is not None and initial == buyers(reopened)
+
+
 def confirmed_capped_quote(root, target, before, quote, *, growing=False, canisters=False):
     """A reopened, identical native quote can prove packing, never the gross inventory debit."""
     from maa_source import PINS
@@ -296,24 +316,39 @@ def confirmed_capped_quote(root, target, before, quote, *, growing=False, canist
                 regions=[(53+dx,146,109+dx,171),(53+dx,168,106+dx,208),(55+dx,225,101+dx,241),
                          (1100,94,1254,137),(86,593,385,682),(133,608,316,676)]
             elif valley:
-                regions.append((1100,590,1258,634))
+                # A six-digit deposit shifts the animated ticket into the crop.
+                # Verify both original numbers directly before excluding the icon.
+                deposit = str(quote["quick_quote"]["deposit"])
+                if len(deposit)==6 and max(ImageStat.Stat(diff.crop((1100,608,1210,630))).mean)>2:
+                    from daily_vision import Frame
+                    from endfield_coverage import quick_quote
+                    for source in (run/"after.png",e.contained(root,dst["evidence"]["path"])):
+                        f=Frame(source.read_bytes(),"endfield")
+                        if (f.one(deposit,(1110,598,1249,641),.97).text != deposit
+                                or f.read((1141,604,1247,638),r"[1-9]\d{5}",scales=(3,4,5),threshold=.96) != deposit):
+                            return False
+                    if quick_quote(f)["deposit"] != int(deposit):
+                        return False
+                    regions.remove((1100,608,1210,630))
+                else:
+                    regions.append((1100,590,1258,634))
                 fourth=(692,361,1252,454)
                 if max(ImageStat.Stat(diff.crop(fourth)).mean)>2:
                     from daily_vision import Frame
                     from endfield_coverage import quick_quote
                     import numpy as np
                     a,b=[Frame(p.read_bytes(),"endfield") for p in (run/"after.png",e.contained(root,dst["evidence"]["path"]))]
+                    if not same_valley_buyers(a,b):
+                        return False
                     for pic in (a,b):
-                        if (len(pic.find("查看位置",(1050,135,1160,460)))!=2
-                                or pic.find(".+",(770,283,1260,455),.74)
-                                or pic.one(str(quote["quick_quote"]["deposit"]),(1110,598,1249,641)).score<.97):
+                        if pic.one(str(quote["quick_quote"]["deposit"]),(1110,598,1249,641)).score<.97:
                             return False
                     # First capture is during the button animation. Both deposits
                     # must match above, only the reopened quote can authorize input.
                     if quick_quote(b)["deposit"]!=quote["quick_quote"]["deposit"]:
                         return False
                     # Inactive empty rows show moving diagonal stripes. Require
-                    # the same blank placeholder and both bid rows above.
+                    # the same blank placeholder and the bid rows above.
                     left,right=[np.asarray(pic.image.crop(fourth),float) for pic in (a,b)]
                     if (np.mean(abs(left-right))>4 or min(left.std(),right.std())<5 or
                             np.corrcoef(left.flatten(),right.flatten())[0,1]<.96):

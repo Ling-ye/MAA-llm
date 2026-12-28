@@ -376,6 +376,8 @@ def claim(root, data, config, policy, now, request, version, *, observe=batch.in
             # Login is distinct from opening a dungeon, even if an old profile says otherwise.
             route.pop("opening_command", None)
             route["review_order"] = review_sequence(game, review)
+            if game == "endfield":
+                route["native_pipeline"]["command"] += " --run-id " + run["id"]
             if game == "azur":
                 route["manual_checklist"][0] = (
                     "先核同日武备和旧经验本回执，受保护记录不重放。只打当日武备获取 V，"
@@ -459,6 +461,7 @@ def confirm_native(root, game, event, proof, now, facts):
             details = batch.read(file)
             charge = details["currency_batch"]
             need(details.get("dot_intent") == event["intent_id"]
+                 and details["result_review"]["reward"]+"-V" == event["quote"]["target"]
                  and charge["sanity_start"] == event["quote"]["remaining"] and charge["count"] == event["count"]
                  and details["result_review"]["sanity_remaining"] == facts["stamina"]["remaining"],
                  "Endfield quote, balance or count changed")

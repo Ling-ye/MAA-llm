@@ -108,7 +108,13 @@ def cloud_review(root, game, day):
         result = audit(root, day)
         checks = result["checks"]
         cases = acceptance(root, day, audited=result)
-        return {"verified_complete": result["verified_complete"],
+        from endfield_weekly import target
+        from endfield_cloud import attempt_file, independent_recycle_failure
+        isolated = [key for key in ("recycle-valleyiv","recycle-wuling")
+                    if checks.get(key) == "failed" and independent_recycle_failure(
+                        root,day,attempt_file(root,day,key),"currency-highest")]
+        return {"verified_complete": result["verified_complete"], "stamina_target": target(day)+"-V",
+                "isolated_failures": isolated,
                 "case_checklist":cases["checklist"], "case_complete":cases["verified_complete"],
                 "recovery_candidates":cases["recovery_candidates"],
                 "do_not_repeat": [k for k, v in checks.items() if v != "missing"],

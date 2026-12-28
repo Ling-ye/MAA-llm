@@ -82,7 +82,8 @@ class DotRules(unittest.TestCase):
         for g,target,cost,value,expected,extra in (
             ("azur","常青之庇",120,201,1,dict(multiplier=3, manual_claim=True,tier=5)),
             ("arknights","PR-A-2",36,150,4,{}),
-            ("endfield","T-Creds-V",80,180,2,dict(multiplier=1))):
+            ("endfield","T-Creds-V",80,180,2,dict(multiplier=1)),
+            ("endfield","T-Creds-V",80,761,4,dict(multiplier=1))):
             choice = {"action":"read_live_balance","target":target}
             view = dict(remaining=value, natural_only=True, prior_settled=True,target=target,cost=cost,**extra)
             self.assertEqual(rules.quote(g,choice,view),expected)

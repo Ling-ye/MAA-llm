@@ -212,10 +212,13 @@ def review(root,day,*,audited=None):
                 detail += f'，补跑{batch["count"]}场，{batch["sanity_start"]}→{extra["result_review"]["sanity_remaining"]}'
             except ERRORS:
                 unresolved.append(path.name)
-        row("理智","五级金币之祝，单倍",detail,"补跑结果" if unresolved else "",
+        from endfield_weekly import LABELS
+        reward = record["result_review"]["reward"]
+        row("理智",("五级金币之祝" if reward=="T-Creds" else LABELS[reward]+"五级")+"，单倍",detail,"补跑结果" if unresolved else "",
             "补跑回执不完整或未核实，禁止重放" if unresolved else "")
     else:
-        group("理智","五级金币之祝",{step:"单倍结算"})
+        from endfield_weekly import target,LABELS
+        group("理智",LABELS[target(day)]+"五级",{step:"单倍结算"})
 
     for step in (nav.MONITORING,nav.CABINS):
         if step == nav.MONITORING and attempt_file(root,day,step).with_suffix(".tracked").exists():

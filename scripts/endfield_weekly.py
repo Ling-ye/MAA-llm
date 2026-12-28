@@ -1,10 +1,35 @@
-"""Preview the scheduled native ProtocolSpace options without starting a game."""
+"""Resolve the original seven-day ProtocolSpace rotation for MaaEnd CloudWeb."""
 from datetime import date
 import json
 
 from maa_source import checkout, definition
 from project_paths import config_path
 from runner import game_day
+
+
+TARGETS = ("OperatorEXP", "SkillUp", "T-Creds", "WeaponEXP", "Promotions", "WeaponTune", "T-Creds")
+LABELS = dict(zip(TARGETS, ("干员经验", "技能提升", "钱币收集", "武器经验", "干员进阶", "武器进阶", "钱币收集")))
+
+
+def target(day):
+    return TARGETS[date.fromisoformat(day).weekday()]
+
+
+def title_check(reward):
+    if reward == "T-Creds":
+        return [784,53,240,50], r"^金币之祝$"
+    return [21,9,338,45], r"协议空间[·.・]?" + LABELS[reward] + "$"
+
+
+def options(day):
+    from project_paths import PROJECT
+    definitions = definition(checkout("endfield") / "assets/tasks/ProtocolSpace.json")["option"]
+    plan = definition(config_path("endfield-weekly.json"))
+    chosen = select(plan, definitions, day)
+    baseline = select(definition(PROJECT / "config.example/endfield-weekly.json"), definitions, day)
+    if chosen != baseline or chosen[chosen["ProtocolSpaceTab"]] != target(day):
+        raise ValueError("Review changes to the authorized weekly stage or reward selection")
+    return chosen
 
 
 def select(plan, definitions, day):

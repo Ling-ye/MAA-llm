@@ -509,6 +509,9 @@ def route_plan(game, hits, policy, day=None, now=None):
             lines.insert(0, battle)
     if game == "endfield":
         from endfield_daily_scope import enabled
+        from endfield_daily import schedule
+        result["native_pipeline"] = schedule(day or game_day(now))
+        result["manual_checklist"].insert(0, "核准登录和窗口后，先运行 native_pipeline.command，从 regional-tickets 开始逐项验收。仅将剩余缺项交给 LLM，最后执行 native_pipeline.verify。")
         result["manual_checklist"].extend([
             "监测失败先读 acceptance 和原始六卡，已接且传送超时的室内作物、彩虹按 --resume-tracked 复核，不重接。只在原回执允许时继续独立信用任务。",
             "领取尾款后重读谷地券；只对超额部分按当场雅各布的遗产卡名、库存、单价和精确余额执行原授权。禁止使用昨天的格号。",
@@ -523,7 +526,7 @@ def route_plan(game, hits, policy, day=None, now=None):
                                   "进服另计时。认证失效或会话结束保留现场。用两区券页确认菜单响应。")
         result["manual_checklist"].extend([
             "使用 endfield_cloud.py acceptance 读取逐项证据和恢复候选。好友、监测、禁区待验时先用 verify-saved --step <原步骤> 预览。失败或未知不重放。",
-            "核对五级金币之祝每次 80 理智，单倍自然理智。结算后页面变化先看原回执，已出击只用 currency-check 补验。",
+            "按七日周表选择协议空间五级，单倍自然理智。结算画面变动时先看原回执，仅用 currency-check --weekly-plan 补验，不重复出击。",
             "信用先领后购。按原货位防重，同架同类分卡验收。重排须有唯一证据，不能只凭新格子购买。",
             "重建禁区用 exclusion-zone-rewards 检查维护奖励。区分实际到账、暂无奖励和未解锁，禁止提交建设物资。",
             "货仓逐仓审阅。数字和材料详情一致才预约，使用单材料数量调节，不点自动混装。只转交白色按钮，分开记录定金和尾款。",
