@@ -46,8 +46,11 @@ COMMISSION_SHAPES = frozenset({
 ACTIVITY_TEXT = "gf2-activity-text"
 ACTIVITY_RECT = (1075, 981, 1162, 1031)
 REST_BACK = "gf2-rest-back"
+GARDEN_BACK = "gf2-garden-back"
 FIXED_TEXT = {HOME_SHOP: (HOME_SHOP_RECT, HOME_SHOP_POINT), ANNIVERSARY_BACK: (ANNIVERSARY_RECT, ANNIVERSARY_POINT), REST_BACK: ((30, 28, 110, 102), (70, 65)), ACTIVITY_TEXT: (ACTIVITY_RECT, (1119, 1001)), TITLE_TEXT: (TITLE_RECT, (961, 913)), COMMISSION_TEXT: (COMMISSION_RECT, (1254, 1002))}
 
+
+FIXED_TEXT[GARDEN_BACK] = FIXED_TEXT[REST_BACK]
 
 # The updated unobstructed home label varies by a few 195-level boundary
 # pixels. Its exact neutral bright core plus occupied 3x3 tiles are unchanged
@@ -115,9 +118,12 @@ def check_meal_invite(reference, live):
              and sum(n for n,color in colors if max(color)<115)>100, "No active meal invitation")
 
 
-def rest_back(width, height, lumas):
+def rest_back(width, height, lumas, *, garden=False):
     need((width, height) == (80, 74) and len(lumas) == 5920, "Wrong return control crop")
-    core = {i for i, v in enumerate(lumas) if v >= 194}
+    core = {i for i, v in enumerate(lumas) if v >= (185 if garden else 194)}
+    if garden:
+        need(pixel_mask_digest(core) == "5dfe01667c9ea94332d7a9b10d60da762555686450eec97c04d628cd33015cff",
+             "Missing garden return chevron")
     need(180 <= len(core) <= 215 and
          all(abs(i%width - (29 + abs(i//width - 36.5))) <= 4 for i in core)
          and set(range(17, 57)) <= {i//width for i in core}, "Missing isolated return chevron")
@@ -340,7 +346,8 @@ def checked_png(data, anchor=None, profile="exact"):
             if profile != "exact":
                 for x in range(0,len(crop),stride):
                     r, g, b = crop[x:x+3]
-                    anchor_lumas.append(0 if profile == COMMISSION_TEXT and max(r,g,b)-min(r,g,b)>22
+                    anchor_lumas.append(min(r,g,b) if profile == GARDEN_BACK else
+                                        0 if profile == COMMISSION_TEXT and max(r,g,b)-min(r,g,b)>22
                                         else (54*r+183*g+19*b)//256)
             elif len(anchor_pixels)<2:
                 anchor_pixels.update(bytes(crop[x:x+3]) for x in range(0,len(crop),stride))
@@ -369,8 +376,8 @@ def checked_png(data, anchor=None, profile="exact"):
     if profile == ANNIVERSARY_BACK:
         from gf2_anniversary import overview_shape
         return list(dims),overview_shape(data)
-    if profile == REST_BACK:
-        return list(dims),rest_back(x2-x1,y2-y1,anchor_lumas)
+    if profile in (REST_BACK, GARDEN_BACK):
+        return list(dims),rest_back(x2-x1,y2-y1,anchor_lumas,garden=profile == GARDEN_BACK)
     if profile == ACTIVITY_TEXT:
         return list(dims),activity_text(x2-x1,y2-y1,anchor_lumas)
     if profile == COMMISSION_TEXT:

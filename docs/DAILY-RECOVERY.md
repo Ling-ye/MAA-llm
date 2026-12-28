@@ -24,6 +24,30 @@ A 为 PR-A-2 重装、医疗。B 为 PR-B-2 狙击、术师。C 为 PR-C-2 先�
 
 ## 少前 2
 
+### 蛋糕奖励已由监督者关闭
+
+只适用于原蛋糕预约仍为 reserved、最后一次提交仍指向它、原生关闭凭据缺失且监督关闭与结果凭据齐全的同日情况。用原配置和共享运行根执行 `python scripts/gf2_cake_review.py --reward <当时关闭操作引用的弹窗探针>`。先预览，核实同一实例、时序、相同弹窗、奖励数和余额增量后，加 `--record` 保存独立复核。原预约保持原样，读取时显示 `reviewed_effect`。没有重新领取或补造原生关闭回执的步骤。复核不符时保留现场。
+
+### 单盆收获和播种
+
+**日常自动栽培**先读 `workflow.py plan --game gf2` 的 `garden`。本机获得授权后，将 `config.example/gf2-garden.json` 复制到私有配置目录。两个开关默认关闭，`enabled` 控制栽培，`close_when_idle` 控制任务结束后空闲关闭。新配置按原批次版本规则生效。
+
+先核实烹调订单和原回执。从浇水订单进入「绿意栽培」，核对同一账号的培养页完整探针后运行一次：
+
+~~~powershell
+python scripts/workflow.py step --game gf2 --step garden-daily --mode execute --probe-proof <当前培养页探针>
+~~~
+
+此步骤从培养页开始，处理一盆。未成熟只按剩余次数浇水。成熟时核对同名收获和奖励弹窗，再经活动层确认空盆。可选三色堇、幽蓝美人、紫阳花和番茄。排除刚收获的品种和零库存。数量全部可见时优先数量最多的其他品种，同数按列表顺序。数量均不显示时选首个可用的不同品种。数量不全、收费、无法确认品种或出现异常时停止。禁止铲除、购买、施肥或重放。播种后检查新品种和栽培 0 天。只用原生 watering 浇水，回每日订单只领浇水一行，核对绿勾和指标增加。
+
+**中断后**先查原执行记录。以下单步仅用于明确授权的接续，不能从头重复提交。
+
+1. `python scripts/gf2_garden.py harvest --probe-proof <新鲜探针>` 只预览。看到盛放值 90、可收获及同名奖励后，才加 `--reviewed-free-action` 提交一次。核对奖励弹窗及空盆。
+2. 在栽培页进入空盆，检查种子清单。用同一命令换成 `select --seed <品种>`，使用新的全帧探针。已选中时跳过选择。
+3. 核对种子名、成熟产物、橙色边框和免费确认后，换成 `sow --seed <品种>`。等待动画结束，用新探针执行 `verify --seed <品种>` 核实同一株、栽培 0 天。每步只有加上述审核参数才保存，verify 不发游戏输入。播种过场黑屏后只复核，禁止再播。原始记录位于共享根的 `state/gf2-garden/<游戏日>/`。
+4. 另有浇水授权时，按原生 watering 核对 0/1 到 1/1。返回箭头可用专用 `gf2-garden-back` 轮廓单步核实。每日订单按 `commission-rest-rewards` 单行领取和验收。早先不能浇水的记录保留，日常汇总另验时间更晚的原生浇水凭据。
+
+
 - 回响计划第 8 格为自选。看到 `choice_required` 就保留，未建立预约。若旧预约已停留在未选弹窗，核实原会话及新鲜全帧后用 `mumu_guest.py cancel-echo-choice --game gf2 --probe-proof <probe> --reviewed-frame --execute`。仅识别七选一弹窗的取消键，必须返回同一可领行。已有取消提交时查原回执，禁止再点。
 - 自主循环后保存当天同实例的每日订单要务绿勾和班组已完成页。用 `daily_coverage.py verify-duty --game gf2 --evidence <订单探针> <要务探针>` 复核。对尚无要务记录的项目，可在标准 `squad-duty` 的 already_done 观察中提供 `cycle_order_probe`，把两帧分别放入 screens.orders 和 screens.primary，后者同时为 probe_proof。先复核实际完成标记。保留未单独观察到的部署及掉落，不替代手动要务提交后的结果验收。
 - 邮箱返回“无可领取物品或有道具库存达到上限”时只承认已检查，未证明清空或到账。禁止重领。使用固定版本内置 Python，避免载入其他游戏的 NumPy。

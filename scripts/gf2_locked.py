@@ -192,6 +192,10 @@ def close_locked(guest, ref, *, check=locked_session, pid_session=process_sessio
     need(guest.game in ("gf2", "arknights"), "Unexpected MuMu game")
     with game_lock(root, guest.game):
         no_pending(root)
+        if guest.game == "gf2":
+            from gf2_garden_daily import open_garden
+            from runner import game_day
+            need(not open_garden(root, game_day()), "Inspect unfinished garden visit before closing")
         coverage = completion_check(root, utcnow()) if completion_check is not None else None
         if coverage is not None:
             need(coverage["verified_complete"] or
@@ -330,6 +334,9 @@ def main(argv=None):
             else:
                 need(a.probe_proof and a.reviewed_frame, "fresh reviewed GF2 probe is required")
                 from mumu_daily import gf2_daily_completion
+                from gf2_garden_daily import policy
+                if not a.partial_close_reason and policy()["close_when_idle"]:
+                    a.partial_close_reason = "本次授权项目已结束，核实空闲后关闭专用实例，保留未完成项"
                 result = close_locked(guest, a.probe_proof, check=check, completion_check=gf2_daily_completion,
                                       partial_reason=a.partial_close_reason)
                 if a.close_idle_manager: result["manager"] = close_idle_manager(guest)

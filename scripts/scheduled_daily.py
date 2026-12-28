@@ -40,6 +40,7 @@ MANUAL_CHECKLIST = {
     "gf2": ("先核免费饮品和餐品。优先定向精研 2 次，每次 30 点。按每日订单只补缺次，见 2/2 再开自主循环。核对标准同调次数，禁自动补体。",
             "定向精研先核自主训练保存的关卡和配件效果。默认跳转未解锁自律不等于原配置不可用。余额自然恢复且确认未提交时按 docs/GF2-AUTONOMOUS.md 的 refresh-study 复核。已提交后出现升级 +30，核实奖励、体力和订单 2/2 后用 reconcile-study 补验，不重刷。同一模拟器重登后按 --session-review 复核三张新图。",
             "红枣茶用原预约和同一确认框核实免费次数。仅点击前被拒、已取消且原证据完整时按 docs/MUMU-EVIDENCE.md 的 review-cancelled-tea 复核，不能标为已喝。未决输入不重放。",
+            "查看 ledger_review.garden。启用后在烹调后从浇水订单前往培养页，核对账号和全帧，执行 garden-daily，成熟先收后换免费品种，再浇水并领单项。原记录待核时不重放，严禁铲除或购买。完成全部授权项后按 close_when_idle 关闭闲置游戏及专用实例并核实退出。",
             "浇水订单用 commission-rest-rewards 和 source-free-claim 核对同一行任务、1/1 和领取按钮。rest-room-order 仅用于休息室。用 echo-plan-signin 核实回响计划当日签到，另查周周乐和派遣各周档，已有领取记录仅复核，不能用战前补给或循环结算替代。",
             "战前补给按 docs/MUMU-EVIDENCE.md 绑定 slot 和 confirm_xy，点击前拒绝按 recover-prewar 复核，提交不明不重试。邮件到账但未清空按 reconcile-mail 复核。",
             "确认循环结束并核对奖励后复读体力。够一场时用已授权的最高可自律突破关消耗余量，不补体，不重放已提交的批次。",

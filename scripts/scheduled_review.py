@@ -74,6 +74,10 @@ def mumu_review(root, game, now):
         required = ("targeted-study", "rest-room-order", *GF2_DAILY_REQUIRED, *GF2_WEEKLY_CHECKS)
         result["unreviewed"] = [key for key in required if key not in result["do_not_repeat"]]
         result["order_routes"] = {"watering": "commission-rest-rewards", "rest_room": "rest-room-order"}
+        from gf2_garden_daily import plan as garden_plan, open_garden
+        result["garden"] = garden_plan()
+        if open_garden(root, day):
+            result["check_before_input"].append("garden-daily")
         result["tea_status"] = next((r["status"] for r in rows if r["id"] == "tea"), "unreviewed")
         result["echo_recovery"] = {
             "hold_before_reservation":[8],
@@ -86,6 +90,12 @@ def mumu_review(root, game, now):
                                   "watering", "commission-rest-rewards", "rest-room-order",
                                   "activity-review", "autonomous", "breakthrough-sweep", "daily-rewards"]
         batch = state["opt_in_activity_scope"].get("reviewed_material_batch")
+        if result["garden"]["enabled"]:
+            order = result["review_order"]
+            order.remove("watering")
+            order.insert(order.index("cooking")+1,"garden-daily")
+            if "commission-rest-rewards" in result["do_not_repeat"]:
+                result["do_not_repeat"].append("garden-daily")
         if batch:
             result["material_review_only"] = batch["scope"]["stage"]
     return result

@@ -292,6 +292,10 @@ def load_record(root, game, item, now):
              "observed_ineligible", "unknown"), "invalid state; do not retry")
     from supervised_evidence import verify_record_evidence
     verify_record_evidence(root, record)
+    if game == "gf2" and item == "tea-cake-earned" and record["status"] == "reserved":
+        from gf2_cake_review import reviewed
+        if reviewed(root, record):
+            return seal(dict(record, status="reviewed_effect", original=record["integrity_sha256"]))
     return record
 
 
@@ -317,6 +321,10 @@ def reported_state(root, game, now):
             record = review_record(root, game, item, now)
             row = {"id": item, "period": record["period"] if record and item in ONCE else period(item, now),
                    "status": record["status"] if record else "unreviewed"}
+            if game == "gf2" and item == "watering" and not record:
+                from gf2_native import journal_root, verified_scope
+                if (journal_root(root) / game_day(now) / "watering.json").is_file():
+                    row.update(verified_scope(root, item, now, binding(game)) or {})
             if game == "gf2" and material_reviewed(root, item, now, record):
                 row["resolution"] = "reviewed_no_submission"
             if item == "sanity-event-stage" and record and record.get("continuous") and record["status"] == "verified":
@@ -392,6 +400,13 @@ def gf2_daily_completion(root, now, *, bind=None):
                "status": "unreviewed"}
         try:
             record = review_record(root, "gf2", item, now)
+            if item == "watering" and not record:
+                from gf2_native import verified_scope
+                watering = verified_scope(root, item, now, bound)
+                if watering:
+                    row.update(watering)
+                    rows.append(row)
+                    continue
             if record is not None:
                 if item in ONCE:
                     row["period"] = record["period"]
@@ -428,6 +443,16 @@ def gf2_daily_completion(root, now, *, bind=None):
                         all_true(facts, "exact_ineligibility_visually_confirmed")
                         if item == "watering" and reason == "mature_existing_flower_not_waterable":
                             gf2_mature_flower_skip(facts)
+                            # Harvesting later that day can make watering possible again.
+                            from gf2_native import verified_scope
+                            watered = verified_scope(root, item, now, bound)
+                            if watered and watered["status"] == "native_effect_verified":
+                                receipt = read_json(contained(root, watered["receipt"]))
+                                need(stamp(receipt["before_image"]["captured_at"]) > seen,
+                                     "Watering precedes the mature plant observation")
+                                row.update(watered, prior_reason=row.pop("reason"))
+                                rows.append(row)
+                                continue
                         row["reason"] = reason
                         # A temporary inability to do a core action is not completion.
                         if reason in {"would_overflow", "stage_unavailable", "no_eligible_free_recipe"}:

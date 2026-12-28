@@ -17,6 +17,7 @@ GF_NATIVE_PHASES = ("mail", "dispatch", "dispatch-production", "daily-rewards", 
 GF_NATIVE = {f"native-{phase}":{"id":f"native-{phase}","adapter":"gf2-native","phase":phase}
              for phase in GF_NATIVE_PHASES}
 GF_PROFILE_STEPS = {step["id"]:step for step in (
+    {"id":"garden-daily","adapter":"gf2-garden"},
     {"id":"targeted-study","adapter":"gf2-ledger"},
     {"id":"rest-room-order","adapter":"gf2-ledger"},
     {"id":"squad-duty-order","adapter":"gf2-ledger"},
@@ -139,6 +140,11 @@ def step_command(game, step, args, mode):
         if mode == "execute" and runnable(sid):
             return ["endfield_cloud.py","run","--step",sid,"--execute","--home-evidence",get("home_evidence")] + extra
         raise ValueError("This phase requires a reviewed CloudWeb adapter or supervised review")
+    if adapter == "gf2-garden":
+        if (game != "gf2" or step != GF_PROFILE_STEPS["garden-daily"] or mode not in ("preview","execute")
+                or getattr(args,"xy",None) is not None):
+            raise ValueError("Garden requires a reviewed cultivation page, never manual coordinates")
+        return ["gf2_garden_daily.py"] + (["--reviewed-visit","--probe-proof",get("probe_proof")] if execute else [])
     if adapter == "gf2-cycle":
         if game != "gf2" or step != GF_PROFILE_STEPS.get(sid) or mode not in {"preview","execute"}:
             raise ValueError("Invalid GF2 profile step")
@@ -505,6 +511,15 @@ def main(argv=None):
                             raise ValueError("Incomplete autonomous checklist, missing "+anchor)
                         steps.insert(idx + int(anchor == "squad-duty"),
                                      {**entry, "command":step_command("gf2",entry,a,"preview")})
+                from gf2_garden_daily import plan as garden_plan
+                result["garden"] = garden_plan()
+                if result["garden"]["enabled"]:
+                    steps = result["steps"]
+                    entry = GF_PROFILE_STEPS["garden-daily"]
+                    steps[:] = [s for s in steps if s["id"] not in
+                                {"watering","native-watering","commission-rest-rewards","garden-daily"}]
+                    pos = next(i for i,s in enumerate(steps) if s["id"]=="cooking") + 1
+                    steps.insert(pos, {**entry,"command":step_command("gf2",entry,a,"preview")})
                 result["native_alternatives"] = [{**s,"command":step_command("gf2",s,a,"preview")}
                                                   for s in GF_NATIVE.values()
                                                   if all(item["id"] != s["id"] for item in result["steps"])]

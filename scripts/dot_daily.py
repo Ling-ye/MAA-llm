@@ -262,6 +262,11 @@ def review_sequence(game, audit):
         if game == "gf2":
             from mumu_daily import GF2_DAILY_REQUIRED, GF2_WEEKLY_CHECKS
             late = {"breakthrough-sweep", "tea", "cooking", "daily-rewards", "commission-rest-rewards"}
+            if audit.get("garden", {}).get("enabled"):
+                late.add("watering")
+                omit.add("commission-rest-rewards")
+            if audit.get("garden", {}).get("close_when_idle"):
+                stages.append("close-guest")
             early = [x for x in (*GF2_DAILY_REQUIRED, *GF2_WEEKLY_CHECKS) if x not in late]
             stages = early + stages
         else:
