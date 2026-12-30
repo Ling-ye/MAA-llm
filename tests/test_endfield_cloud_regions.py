@@ -286,6 +286,10 @@ class RegionalCloudTests(unittest.TestCase):
         self.assertEqual(transfer[1]["InNoticeRewards"]["action"], "DoNothing")
         self.assertNotIn("AutoDelivery", json.dumps(regions.DEPOT_SUBMIT))
         self.assertNotIn("ClaimDeliveryJobsClaimButton", json.dumps(regions.inspection_overrides("tail-list")))
+        patch = regions.inspection_overrides("tail-list")
+        self.assertIn("[JumpBack]SceneEnterMenuRegionalDevelopmentValleyIVDepotNode",
+                      patch["DailyTaskClaimDeliveryJobsMain"]["next"])
+        self.assertEqual(patch["ClaimDeliveryJobsInMyTransferredTab"]["next"], [])
 
     def test_only_pinned_terminal_monitor_failure_releases_unrelated_scopes(self):
         from endfield_extra_audit import sha

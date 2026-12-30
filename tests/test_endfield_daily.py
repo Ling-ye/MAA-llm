@@ -21,6 +21,34 @@ from dot_policy import route
 class WeeklyPipelineTests(unittest.TestCase):
     day = "2026-12-28"
 
+    def test_empty_tail_is_observation_only_after_both_frames(self):
+        key = "tail-wuling"
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            screen = root/"screen.png"
+            screen.write_bytes(b"synthetic")
+            def call(action, *args):
+                if action == "capture":
+                    return {"capture":str(screen)}
+                self.assertEqual(action,"inspect")
+                self.assertIn(args[1], ("depot-wuling","tail-list"))
+                return {"status":"page_reached","screen":str(screen)}
+            with patch.object(daily.cloud,"prior_attempts",return_value=[]), \
+                    patch.object(daily,"empty_tail_list") as check, \
+                    patch.object(daily,"game_day",return_value=self.day), \
+                    patch.object(daily.cloud,"shared_root",return_value=root), \
+                    patch.object(daily.cloud,"observe_extra") as observe:
+                check.side_effect = [None,ValueError("Existing order")]
+                with self.assertRaises(ValueError):
+                    daily.execute_one(root,self.day,key,{},call)
+                observe.assert_not_called()
+                check.side_effect = None
+                daily.execute_one(root,self.day,key,{},call)
+                observe.assert_called_once()
+                proof=observe.call_args.args[2]
+                self.assertEqual((proof["outcome"],proof["region"],proof["orders"]),
+                                 ("nothing_claimable","wuling",[]))
+
     def test_weekly_points_are_not_the_number_of_claims(self):
         before=dict(points=1,claimable=1,visible=[dict(status="领取",award=2)])
         self.assertEqual(weekly_change(before,dict(points=3,claimable=0),"points"),dict(points_gained=2))

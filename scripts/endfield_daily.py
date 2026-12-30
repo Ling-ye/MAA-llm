@@ -4,10 +4,11 @@ import json
 import subprocess
 import sys
 import time
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
 import endfield_cloud as cloud
+import endfield_collect as collect
 import endfield_weekly as weekly
 from endfield_cloud_audit import audit, checked_step
 from endfield_extra_audit import sha
@@ -19,10 +20,11 @@ from workflow import load_workflows
 
 # Keep operations that need individual quotes or per-region evidence separate.
 # One native shop invocation owns all its shelf, claim and refresh receipts.
+TAIL_PAGES = {"tail-valleyiv": ("depot-valley", 30000000), "tail-wuling": ("depot-wuling", 56000000)}
 NATIVE = ("regional-tickets", "signin-mail", "visit-friends", "currency-highest",
-          "safe-maintenance", "credit-review", "claim-daily-rewards",
-          "exclusion-zone-rewards", "recycle-wuling", "recycle-valleyiv",
-          "environment-monitoring", "dijiang-cabins", "elastic-sell", "elastic-buy", "weekly-rewards")
+          "safe-maintenance", "claim-daily-rewards", "recycle-wuling", "recycle-valleyiv",
+          *TAIL_PAGES, "credit-review", "exclusion-zone-rewards", "environment-monitoring", "dijiang-cabins",
+          "elastic-sell", "elastic-buy", "weekly-rewards", collect.STEP)
 SAVED = {"visit-friends", "environment-monitoring", "exclusion-zone-rewards"}
 RECYCLE = {"recycle-valleyiv", "recycle-wuling"}
 GOOD = {"verified", "verified_supervised", "verified_on_previous_route"}
@@ -47,6 +49,8 @@ def checklist():
     steps = [s["id"] for s in data["games"]["endfield"]["steps"]]
     keys = [s for s in steps if s not in {"launch", "close", "daily-audit", "recover-activity-rewards"}]
     keys.append("pass")
+    if collect.scheduled() and collect.STEP not in keys:
+        keys.append(collect.STEP)
     settings = profile("endfield")
     keys.extend(k for k in PAGES if settings.get(k.replace("-", "_")) is True and k not in keys)
     return keys
@@ -168,6 +172,18 @@ def reread_settlement(root, day, invoke):
                                result["sanity"],receipt=receipt)
 
 
+def empty_tail_list(image, key):
+    from daily_vision import Frame
+    from endfield_coverage import transfers
+    from endfield_cloud_regions import parse_ticket_display
+    page = Frame(image.read_bytes(), "endfield")
+    wallet = page.one(r"[\d,]+万?/[\d,]+万?", (1050, 0, 1260, 56)).text
+    if parse_ticket_display(key, wallet)["cap"] != TAIL_PAGES[key][1]:
+        raise ValueError("Wrong regional wallet on the transfer tab")
+    if transfers(page)["orders"]:
+        raise ValueError("Review the existing orders and any claimable tail before packing")
+
+
 def execute_one(root, day, key, checks, invoke):
     if checks.get(key) == "awaiting_visual_verification" and key in SAVED:
         return invoke("verify-saved", "--step", key)
@@ -191,6 +207,35 @@ def execute_one(root, day, key, checks, invoke):
         return run(["regional-recycle","--step",key], capture())
     if prior:
         raise ValueError("Check prior attempts: " + ", ".join(p.name for p in prior))
+    if key == collect.STEP:
+        collect.request(collect.scheduled())
+        bag = run(["inspect", "--page", "stock-valley"], capture())
+        if bag["status"] != "page_reached":
+            raise ValueError("Check the backpack before collection")
+        collect.require_space(fresh(bag["screen"]))
+        world = run(["inspect", "--page", "collect-world"], fresh(bag["screen"]))
+        if world["status"] != "page_reached":
+            raise ValueError("World not confirmed before collection")
+        return run(["run", "--step", key], fresh(world["screen"]))
+    if key in TAIL_PAGES:
+        image = capture()
+        for page in (TAIL_PAGES[key][0], "tail-list"):
+            view = run(["inspect", "--page", page], image)
+            if view["status"] != "page_reached":
+                raise ValueError("Review the depot and transferred orders tab")
+            image = fresh(view["screen"])
+        empty_tail_list(image, key)
+        second = capture()
+        empty_tail_list(second, key)
+        if game_day() != day or cloud.shared_root() != root:
+            raise RuntimeError("Day, STOP or ledger changed")
+        # Only an empty list is automatic. An order still needs its own payment evidence.
+        return cloud.observe_extra(root, key, dict(
+            game_day=day, phase="tail", region=key.removeprefix("tail-"), unit=None, cycle=0,
+            supervised=True, reviewed_at=datetime.now(timezone.utc).isoformat(), screen="transferred_orders",
+            orders=[], no_orders_visible=True, outcome="nothing_claimable",
+            first_frame={"path":str(image), "sha256":sha(image)},
+            evidence={"path":str(second), "sha256":sha(second)}))
     if key == "currency-highest":
         weekly.options(day)
         while True:

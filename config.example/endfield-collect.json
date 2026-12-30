@@ -1,0 +1,9 @@
+{
+  "enabled": false,
+  "routes": {
+    "AutoCollectValleyIVCommonItems": [],
+    "AutoCollectValleyIVRareItems": [],
+    "AutoCollectWulingCommonItems": [],
+    "AutoCollectWulingRareItems": []
+  }
+}

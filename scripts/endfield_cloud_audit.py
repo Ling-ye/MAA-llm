@@ -283,9 +283,19 @@ def checked_step(root, day, step, *, include_post_fight=True, receipt=None):
             raise ValueError("Maintenance reward evidence changed")
         if report["result_review"]["outcome"] == "not_unlocked":
             return "not_unlocked"
+    if step == "auto-collect":
+        import endfield_collect
+        endfield_collect.validate(run, report, report.get("result_review"), proof)
+        if receipt is None and (report.get("pending_routes") or (
+                "recovery" in report and report["recovery"]["batch"] < report["recovery"]["total"])):
+            return "partial_collection"
     if step in NATIVE_REVIEW:
         from endfield_mxu_basic import check_native_review
-        check_native_review(root, step, report.get("result_review", {}), day, fresh=False)
+        if step == "elastic-buy" and report.get("result_review", {}).get("two_region_skip") is True:
+            from endfield_stockpile import check_skipped_regions
+            check_skipped_regions(root, run, report, report["result_review"], day)
+        else:
+            check_native_review(root, step, report.get("result_review", {}), day, fresh=False)
         if step == "elastic-buy" and (report.get("quota_review_required") or report.get("recovery")):
             from endfield_stockpile import check_quota_review
             check_quota_review(report["result_review"])
@@ -333,6 +343,19 @@ def missing_step_status(root, day, step):
             check_native_review(root, step, report.get("visual_review", {}), day, fresh=False)
             return "verified_on_previous_route"
         return "previous_route_awaiting_review"
+    if step == "claim-daily-rewards" and not any(
+            (root/"state"/f"endfield-cloud-{day}-{key}.attempt.json").exists()
+            for key in ("recover-activity-rewards", "claim-daily-rewards-post-fight")):
+        # A player may have already collected everything. Only a bound inspection
+        # with all five ticks can settle a missing task; never replace a submission.
+        from endfield_acceptance import inspection
+        from endfield_cloud_vision import frame, recovered_activity
+        try:
+            image = inspection(root, day, "daily-orders")
+            if validate_activity(recovered_activity(frame(image))):
+                return "verified_supervised"
+        except (ImportError, OSError, ValueError, KeyError, RuntimeError, TypeError):
+            pass
     return "missing"
 
 
@@ -340,6 +363,9 @@ def audit(root, day):
     # Check the daily policy even if the local scheduler omitted a required step.
     steps = json.loads((PROJECT / "config.example/daily-workflows.json").read_text("utf8"))["games"]["endfield"]["steps"]
     state_dir = root / "state"
+    import endfield_collect
+    if endfield_collect.scheduled() or (state_dir / f"endfield-cloud-{day}-auto-collect.attempt.json").exists():
+        steps.append({"id": endfield_collect.STEP})
     refreshes = [c for c in range(4) if (state_dir / f"endfield-cloud-{day}-credit-refresh-{c}.attempt.json").is_file()]
     last_shelf = max(refreshes, default=-1) + 1
     prefix = f"endfield-cloud-{day}-"

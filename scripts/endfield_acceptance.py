@@ -276,6 +276,8 @@ def review(root,day,*,audited=None):
     else:
         group("好友","原生拜访",{step:"拜访余量"})
     group("帝江号快收及舱室","分别核对快收和各舱",{"safe-maintenance":"快收",nav.CABINS:"舱室"})
+    if "auto-collect" in checks:
+        group("野外自动采集","按本地选项核对各路线和掉落",{"auto-collect":"野外路线及收取"})
     if nav.CABINS in recoveries:
         rows[-1]["reason"] = "舱室仅导航失败，快收独立核对"
     if checks.get(nav.CABINS) == "recorded_limited":
@@ -354,7 +356,8 @@ def review(root,day,*,audited=None):
         group("重建禁区","维护奖励",{"exclusion-zone-rewards":"维护状态"})
     step = "claim-daily-rewards"
     if checks[step] in GOOD:
-        row("日活","积分与五档","100，五档已领")
+        row("日活","积分与五档","现场已满 100，五档已领，未重复领取"
+            if checks[step]=="verified_supervised" else "100，五档已领")
     else:
         def activity():
             if checks[step] == "partial_activity":

@@ -18,6 +18,7 @@ from endfield_extras import cloud_extra, cloud_extra_request
 import endfield_cloud_navigation as navigation
 import endfield_rebuilding as rebuilding
 import endfield_stockpile as stockpile
+import endfield_collect as collect
 import endfield_outposts as outposts
 from endfield_cloud_regions import REGIONAL_PAGES, inspection_overrides, match_regional_navigation, independent_monitor_failure
 from runner import atomic_json, exclusive_lock, game_lock, game_day
@@ -25,6 +26,7 @@ from runner import atomic_json, exclusive_lock, game_lock, game_day
 # Workflow step -> Project Interface definition. A supported upstream task can still
 # need a region-, order- or budget-specific adapter before it is safe to submit.
 TASKS = {
+    collect.STEP: "AutoCollect",
     outposts.STEP: "SellProduct",
     rebuilding.STEP: "ExclusionZoneRebuilding",
     "safe-maintenance": "DijiangRewards", "recover-activity-rewards": "DailyRewards",
@@ -38,7 +40,7 @@ TASKS = {
 }
 FAMILIES = {"tail-": "DeliveryJobs", "transfer-": "DeliveryJobs", "gift-": "AutoStockStaple",
             "credit-": "CreditShoppingN2"}
-IMPLEMENTED = {outposts.STEP, rebuilding.STEP, "safe-maintenance", "recover-activity-rewards", "environment-monitoring", "visit-friends",
+IMPLEMENTED = {collect.STEP, outposts.STEP, rebuilding.STEP, "safe-maintenance", "recover-activity-rewards", "environment-monitoring", "visit-friends",
                "dijiang-cabins", "recycle-valleyiv", "recycle-wuling", "inventory", "currency-highest", "inventory-currency-fallback", "elastic-buy", "elastic-sell", "claim-daily-rewards",
                "claim-daily-rewards-post-fight"}
 
@@ -139,6 +141,10 @@ def request(step, index, review=None):
     if not row["adapter_available"] or "entry" not in row:
         raise ValueError("This phase needs a reviewed CloudWeb adapter: " + step)
     entry, override = row["entry"], {}
+    if step == collect.STEP:
+        if entry != "AutoCollectSchedule":
+            raise ValueError("Unexpected AutoCollect entry")
+        return collect.request(collect.scheduled() if review is None else review)
     if step == "recover-activity-rewards":
         # Caller is already on the reviewed daily list. Force recognition before
         # exactly one click and terminate without navigating or claiming another row.
@@ -151,6 +157,9 @@ def request(step, index, review=None):
         override = {name: {"enabled": False} for name in ("DailyTaskCheckActivityStatus",
                     "DailyTaskUpgradeWeapon", "DailyTaskCreation", "DailyTaskAssemble",
                     "DailyTaskLevelUpOperator", "DailyTaskActivityFullCheck")}
+        # More than one claim can be visible. The upstream inverse check waits for
+        # every button to disappear after one click. Return to the list and re-detect.
+        override["DailyTaskClaimSingleReward"] = {"next": [], "max_hit": 12, "post_delay": 900}
     elif step == outposts.STEP:
         if entry != outposts.ENTRY:
             raise ValueError("Unexpected SellProduct entry")
@@ -234,6 +243,9 @@ def verify_visual(root, step, image, note, result=None, *, locked=False, receipt
         if image.stat().st_mtime < (run / "before.png").stat().st_mtime:
             raise ValueError("Observed image predates the task")
         from endfield_cloud_audit import NATIVE_REVIEW
+        if step == collect.STEP:
+            collect.validate(run, report, result, proof)
+            report["result_review"] = result
         if step == "currency-highest":
             from endfield_cloud_audit import validate_currency
             validate_currency(result, proof["sha256"], batch=report.get("currency_batch"))
@@ -247,7 +259,10 @@ def verify_visual(root, step, image, note, result=None, *, locked=False, receipt
             from endfield_mxu_basic import check_native_review
             if step == "elastic-buy" and (result or {}).get("controller") != "CloudWeb":
                 raise ValueError("Review CloudWeb elastic purchases by item and region")
-            check_native_review(root, step, result or {}, day)
+            if step == "elastic-buy" and result.get("two_region_skip") is True:
+                stockpile.check_skipped_regions(root, run, report, result, day)
+            else:
+                check_native_review(root, step, result or {}, day)
             if step == "elastic-buy" and report.get("quota_review_required"):
                 stockpile.check_quota_review(result)
             if any(Path(shot["path"]).stat().st_mtime < (run / "before.png").stat().st_mtime for shot in result["screens"].values()):
@@ -356,6 +371,8 @@ def current_credit_review(root, day):
 
 def active_attempt_file(root, day, step):
     original = attempt_file(root, day, step)
+    if step == collect.STEP:
+        return collect.continuation(root, day, original)[0]
     if step in ("recycle-valleyiv","recycle-wuling") and navigation.retry_file(original).exists():
         child = navigation.retry_file(original)
         if definition(child).get("recovery") != recycle_proof(root, day, step):
@@ -703,12 +720,125 @@ def recycle_proof(root, day, step):
     return {"entrance_only_sha256":navigation.digest(original)}
 
 
+def reviewed_login_gift(root, day, path, step):
+    """A separate supervised login gift never settles a native task or another gift."""
+    from datetime import datetime, timezone
+    from endfield_cloud_regions import groups
+    from supervised_evidence import contained, seal, sha, image_size
+
+    if path != root / "state" / f"endfield-celebration-daily-{day}.json":
+        return False
+    if step not in {collect.STEP, "regional-tickets", "visit-friends", "safe-maintenance", "dijiang-cabins",
+                    "environment-monitoring", "recycle-wuling", "recycle-valleyiv", "weekly-rewards",
+                    "currency-highest", "exclusion-zone-rewards", "claim-daily-rewards", "close",
+                    "claim-daily-rewards-post-fight", "recover-activity-rewards", "signin-mail",
+                    "elastic-buy", "elastic-sell", "tail-valleyiv", "tail-wuling", "outpost-trading",
+                    "transfer-OriginiumSciencePark", "transfer-OriginLodespring", "transfer-PowerPlateau",
+                    "transfer-WulingCity", "transfer-TestArea"} and not credit_step(step) and not (
+                        step.startswith("gift-") and step in groups()["gifts"]):
+        return False
+    try:
+        review = root / "evidence" / (path.stem + ".review.json")
+        def read(p):
+            if p.is_symlink() or contained(root, p) != p or p.stat().st_size > 65536:
+                raise ValueError("Invalid record")
+            data = json.loads(p.read_bytes())
+            if not isinstance(data, dict) or data != seal(data):
+                raise ValueError("Invalid receipt")
+            return data
+        original, verdict = read(path), read(review)
+        if (set(original) != {"before","check","pid","status","integrity_sha256"}
+                or original["status"] != "reserved_no_replay"
+                or type(original["pid"]) is not int or original["pid"] <= 0
+                or verdict["game_day"] != day or verdict["pid"] != original["pid"]
+                or verdict["scope"] != "anniversary-free-login-only"
+                or verdict["reviewed_same_account"] is not True
+                or verdict["free_claim_twice_seen"] is not True
+                or verdict["reward_seen"] is not True or verdict["no_other_input"] is not True):
+            return False
+        directory = Path(original["before"]).parent
+        if directory.parent != root / "runs" or not re.fullmatch(r"endfield-supervised-[a-f0-9]{32}", directory.name):
+            return False
+        before, check, result = (directory / f"{stem}.png" for stem in ("before","confirmed","after"))
+        if Path(original["before"]) != before or Path(original["check"]) != check:
+            return False
+        files = [before, check, path, result, review]
+        times = [p.stat().st_mtime for p in files]
+        if (times != sorted(times) or times[3]-times[0] > 120
+                or any(game_day(datetime.fromtimestamp(t, timezone.utc)) != day for t in times)):
+            return False
+        hashes = []
+        for image in (before, check, result):
+            if image.is_symlink() or contained(root, image) != image or image.stat().st_size > 8*1024*1024:
+                return False
+            data = image.read_bytes()
+            if not data.startswith(b"\x89PNG\r\n\x1a\n") or tuple(image_size(data)) != (1280,720):
+                return False
+            hashes.append(sha(data))
+        return (hashes[-1] not in hashes[:2] and verdict["frames"] == hashes
+                and verdict["reservation_sha256"] == sha(path.read_bytes()))
+    except (ValueError, OSError, KeyError, TypeError, RuntimeError, AttributeError):
+        return False
+
+
+def independent_cabin_result(root, day, candidate, step):
+    """A finished cabins job can await visual review without owning unrelated rewards or orders."""
+    from endfield_cloud_regions import groups
+    from endfield_extra_audit import png, sha, within
+    from endfield_cloud_vision import node_frames
+    key = navigation.CABINS
+    if candidate != attempt_file(root, day, key) or navigation.retry_file(candidate).exists():
+        return False
+    if step not in {collect.STEP, "claim-daily-rewards", "claim-daily-rewards-post-fight", "recover-activity-rewards",
+                    "elastic-sell", "elastic-buy", "tail-valleyiv", "tail-wuling",
+                    "recycle-valleyiv", "recycle-wuling"} and not (
+                        step.startswith("transfer-") and any(step in g for g in groups().values())):
+        return False
+    try:
+        row = definition(candidate)
+        if row.get("status") != "awaiting_visual_verification":
+            return False
+        run = within(row["run"], root / "runs")
+        entry, overrides = request(key, catalog("endfield"))
+        expected = dict(step=key, game_day=day, controller="CloudWeb", commit=PINS["endfield"][2], entry=entry)
+        if (entry != "DijiangRewards" or any(row.get(k) != v for k,v in expected.items())
+                or row["request_sha256"] != sha(run / "request.json")
+                or definition(run / "request.json") != dict(expected,
+                    pipeline_override=overrides | free_cloud_start(checkout("endfield")))):
+            return False
+        for name in ("before", "after"):
+            png({"path": run / (name+".png"), "sha256": row[name+"_sha256"]}, run)
+        log = "quick-collect-nodes.jsonl"
+        if not row.get("node_traces", {}).get(log):
+            return False
+        frames = node_frames(run, row, log, {"ControlNexus", "ReceptionRoomMain", "GrowthChamberMain", "MFGCabinMain"})
+        return (frames[0][0]["node"] == "ControlNexus" and len(frames) > 1
+                and len({event["task_id"] for event, _ in frames}) == 1)
+    except (ValueError, OSError, KeyError, TypeError, RuntimeError, AttributeError):
+        return False
+
+
 def prior_attempts(root, day, step):
     # Native PC tasks can overlap multiple cloud phases (in particular daily/maintenance).
     state = root / "state"
     own = active_attempt_file(root, day, step)
     resolved = {attempt_file(root, day, x) for x in navigation.STEPS
                 if navigation_reconciled(root, day, x) and (x != step or x in navigation.RETRYABLE)}
+    collection = attempt_file(root, day, collect.STEP)
+    if navigation.retry_file(collection).exists():
+        # A restored batch is still bound to its failed original. Never release
+        # the original on the strength of a file name or a partial result alone.
+        from endfield_cloud_audit import checked_step
+        for batch in state.glob(f"endfield-cloud-{day}-auto-collect.recovery*.attempt.json"):
+            fixed = batch.with_suffix(".map.json")
+            if fixed.exists() and active_attempt_file(root,day,collect.STEP) != collection:
+                if (definition(fixed).get("recovery",{}).get("capped_batch") == navigation.digest(batch)
+                        and checked_step(root,day,collect.STEP,receipt=fixed)=="verified"):
+                    resolved.add(batch)
+    if step != collect.STEP and navigation.retry_file(collection).exists():
+        from endfield_cloud_audit import checked_step
+        if checked_step(root, day, collect.STEP) == "verified":
+            resolved.add(collection)
     if step != "weekly-rewards":
         from endfield_weekly_recovery import settled
         if settled(root,day,PINS["endfield"][2]):
@@ -760,6 +890,8 @@ def prior_attempts(root, day, step):
             continue
         if p.name.startswith(f"endfield-reviewed-{day}-") and reviewed_mail_pair(root,day,p,step):
             continue
+        if reviewed_login_gift(root, day, p, step):
+            continue
         if p.name.startswith(("endfield-valley-", "endfield-wuling-")):
             from endfield_valley_transfer import read_record
             node = p.name.split(day + "-", 1)[1].split(".", 1)[0]
@@ -795,7 +927,8 @@ def prior_attempts(root, day, step):
             old.append(coordinated)
     unresolved = []
     for other in state.glob(f"endfield-cloud-{day}-*.attempt.json"):
-        if (other in resolved or independent_recycle_failure(root, day, other, step)
+        if (other in resolved or independent_cabin_result(root, day, other, step)
+                or independent_recycle_failure(root, day, other, step)
                 or independent_credit_timeout(root,day,other,step)
                 or independent_monitor_failure(root,day,other,step)
                 or stockpile.independent_quantity_failure(root, day, other, step)
@@ -897,6 +1030,8 @@ def attach_task_evidence(tasker, ctl, run, stack, step):
                 "sell-nodes.jsonl" if step == "elastic-sell" else "quick-collect-nodes.jsonl")
     if step in {"elastic-buy", navigation.MONITORING, rebuilding.STEP, outposts.STEP} or step.startswith("gift-"):
         filename = "regional-nodes.jsonl"
+    if step == collect.STEP:
+        filename = "auto-collect-nodes.jsonl"
     trace = stack.enter_context((run / filename).open("x", encoding="utf8"))
     prefix = "AutoSell" if step == "elastic-sell" else "DijiangRewardsFastCollect"
     frames = {"AutoSellScanValleyIVSwitchTabSuccess", "AutoSellScanWulingSwitchTabSuccess",
@@ -941,12 +1076,19 @@ def attach_task_evidence(tasker, ctl, run, stack, step):
                   "DijiangRewardsFastCollectClues", "DijiangRewardsFastCollectCluesSuccess",
                   "DijiangRewardsFastCollectAddItemData", "SceneNoticeRewardsConfirmClick"}
 
+    if step == collect.STEP:
+        prefix = ("AutoCollect", "__AutoCollect")
+        frames = {"AutoCollectFinish"}
+    if step in ("claim-daily-rewards", "claim-daily-rewards-post-fight"):
+        prefix = "DailyTask"
+        frames = {"DailyTaskClaimSingleReward", "DailyTaskClaimActivityRewards", "SceneNoticeRewardsConfirmClick", "DailyTaskComplete"}
+
     class TaskEvidence(ContextEventSink):
         def on_node_recognition(self, context, noti_type, detail):
             if noti_type != NotificationType.Succeeded or not (detail.name.startswith(prefix) or detail.name in frames):
                 return
             row = {"at": time.time(), "node": detail.name, "task_id": detail.task_id, "reco_id": detail.reco_id}
-            if detail.name in frames:
+            if detail.name in frames or (step == collect.STEP and detail.name.endswith(("1End","2End","3End","Failed"))):
                 try:
                     frame = ctl.cached_image
                     if frame is not None and frame.shape[:2] == (720, 1280):
@@ -1201,6 +1343,7 @@ def bind_source_tasker(src, root, run, profile, stack, *, use_agents=True, expec
 INSPECTION_ENTRIES = {
     **REGIONAL_PAGES,
     "world": "SceneAnyEnterWorld",
+    "collect-world": "SceneAnyEnterWorld",
     "friends": "SceneEnterMenuFriendsList",
     "daily-orders": "SceneEnterMenuOperationalManualDaily",
     "mail": "DailyEmailStart",
@@ -1298,6 +1441,8 @@ def inspect_page(root, src, page, review=None, *, expected_window=None, preview_
             raise ValueError("Missing source navigation entry: " + entry)
         overrides = free_cloud_start(src)
         overrides.update(inspection_overrides(page))
+        if page == "collect-world":
+            overrides.update(collect.leave_bag())
         if page=="weekly":
             overrides.update(weekly_navigation())
         if page in ("recycle-valley","recycle-wuling"):
@@ -1472,7 +1617,7 @@ def currency_prior(root, day, prior):
 
 def run_task(root, src, step, review, transaction=None, *, recover_valley=False, finish_form=False, resume_price=False,
              currency_batch=None, resume_monitoring=False, finish_monitor_maps=False, resume_tracked=False,
-             resume_credit=None, resume_stock=False, resume_recycle=False):
+             resume_credit=None, resume_stock=False, resume_recycle=False, resume_collect=False):
     from endfield_mxu_basic import digest, match_review
     index = catalog("endfield")
     entry, overrides = request(step, index, transaction)
@@ -1531,6 +1676,22 @@ def run_task(root, src, step, review, transaction=None, *, recover_valley=False,
             and transaction.get("screen") != "shelf"):
         overrides.update(navigation.credit_item_patch())
     recovery = None
+    pending_routes = []
+    if step == collect.STEP and transaction is None and not resume_collect:
+        pending_routes = collect.first_batch(overrides)
+    if resume_collect:
+        original = attempt_file(root,today,collect.STEP)
+        if (step != collect.STEP or receipt not in prior or set(prior) - {original,receipt}
+                or transaction is not None or any((resume_stock,resume_tracked,finish_monitor_maps,
+                    resume_monitoring,resume_price,finish_form,recover_valley,resume_credit,resume_recycle))):
+            raise ValueError("Resolve other work before continuing the selected field routes")
+        receipt, recovery = collect.continuation(root,today,original,advance=True)
+        previous = definition(Path(definition(original)["run"])/"request.json")
+        if (collect.starts(previous["pipeline_override"]) | set(previous.get("pending_routes",[]))
+                != collect.starts(overrides)):
+            raise ValueError("Collection selections changed")
+        collect.limit_to(overrides,collect.batch_routes(recovery))
+        blockers = []
     if resume_recycle:
         original = attempt_file(root,today,step)
         if (step not in ("recycle-valleyiv","recycle-wuling") or prior != [original]
@@ -1637,11 +1798,14 @@ def run_task(root, src, step, review, transaction=None, *, recover_valley=False,
                                            navigation.CURRENCY_READY, navigation.TIER_FIVE_ENTRY}
         if step == navigation.MONITORING:
             unknown -= {k for k in navigation.monitoring_patch() if k.startswith("DotMonitor")}
+        if step == collect.STEP:
+            unknown.discard("DotMonitorAreaOverview")
         if extra:
             unknown = {name for name in unknown if not name.startswith("Dot")}
         if unknown:
             raise ValueError("Pipeline nodes absent in this source: " + ", ".join(sorted(unknown)))
-        if step in {outposts.STEP, rebuilding.STEP, "elastic-sell", "elastic-buy", "environment-monitoring", "safe-maintenance", "dijiang-cabins", "recycle-valleyiv", "recycle-wuling"} or step.startswith(("tail-", "gift-")):
+        if step in {collect.STEP, outposts.STEP, rebuilding.STEP, "elastic-sell", "elastic-buy", "environment-monitoring", "safe-maintenance", "dijiang-cabins", "recycle-valleyiv", "recycle-wuling",
+                    "claim-daily-rewards", "claim-daily-rewards-post-fight"} or step.startswith(("tail-", "gift-")):
             attach_task_evidence(tasker, ctl, run, stack, step)
         before = capture(ctl, run / "before.png")
         match_review(before, review)
@@ -1651,6 +1815,8 @@ def run_task(root, src, step, review, transaction=None, *, recover_valley=False,
             raise ValueError("Recycle proof changed")
         if resume_stock and recovery != stockpile.recovery_proof(root, today):
             raise ValueError("Stockpile recovery evidence changed")
+        if resume_collect and (receipt,recovery) != collect.continuation(root,today,original,advance=True):
+            raise ValueError("Collection evidence changed before submission")
         if resume_price and recovery != price_failure_proof(root, today):
             raise RuntimeError("Changed price failure review before submit")
         report = {"game_day": today, "step": step, "entry": entry, "controller": "CloudWeb",
@@ -1680,19 +1846,22 @@ def run_task(root, src, step, review, transaction=None, *, recover_valley=False,
                 report["dot_intent"] = intent["intent_id"]
         if currency_batch is not None:
             report["currency_batch"] = currency_batch
+        if pending_routes:
+            report["pending_routes"] = pending_routes
         if recovery:
             report["recovery"] = recovery
         if extra:
             report["extra"] = extra
         atomic_json(run / "request.json", {"step": step, "game_day": today, "controller": "CloudWeb",
                     "commit": report["commit"], "entry": entry, "pipeline_override": overrides,
+                    **({"pending_routes":pending_routes} if pending_routes else {}),
                     **({"currency_batch":currency_batch} if currency_batch else {})})
         report["request_sha256"] = digest(run / "request.json")
         with receipt.open("x", encoding="utf8") as f:
             json.dump(report, f)
         try:
             job = tasker.post_task(entry, overrides)
-            deadline = time.monotonic() + (20 if step == "recover-activity-rewards" else 900)
+            deadline = time.monotonic() + {"recover-activity-rewards":20, collect.STEP:3600}.get(step, 900)
             while not job.done:
                 if (root / "STOP").exists() or time.monotonic() >= deadline or game_day() != today:
                     raise RuntimeError("Stopped or timed out after submission")
@@ -1759,11 +1928,14 @@ def main(argv=None):
     p.add_argument("--resume-price", action="store_true", help="One reviewed continuation before any sale")
     p.add_argument("--resume-monitoring", action="store_true")
     p.add_argument("--resume-tracked", action="store_true")
+    p.add_argument("--resume-collect", action="store_true", help="Continue the next verified unstarted collection batch")
     p.add_argument("--resume-stock", action="store_true",
                    help="Resume one proven pre-purchase quantity failure from a newly reviewed screen")
     p.add_argument("--finish-monitor-maps", action="store_true")
     p.add_argument("--execute", action="store_true")
     a = p.parse_args(argv)
+    if a.resume_collect and (a.action != "run" or a.step != collect.STEP or not a.execute):
+        p.error("--resume-collect requires run --step auto-collect --execute")
     if a.weekly_plan and a.action not in ("currency-auto","currency-check"):
         p.error("--weekly-plan requires currency-auto or currency-check")
     if a.step is None and a.action != "cultural-buy":
@@ -2055,7 +2227,7 @@ def main(argv=None):
                     elif a.home_evidence is None:
                         raise ValueError("Review a current cloud screenshot and supply --home-evidence")
                     else:
-                        report = run_task(root, src, a.step, a.home_evidence, transaction, resume_stock=a.resume_stock, resume_tracked=a.resume_tracked, resume_price=a.resume_price, recover_valley=a.recover_valley_scan, finish_form=a.finish_reviewed_sell, resume_monitoring=a.resume_monitoring, finish_monitor_maps=a.finish_monitor_maps)
+                        report = run_task(root, src, a.step, a.home_evidence, transaction, resume_collect=a.resume_collect, resume_stock=a.resume_stock, resume_tracked=a.resume_tracked, resume_price=a.resume_price, recover_valley=a.recover_valley_scan, finish_form=a.finish_reviewed_sell, resume_monitoring=a.resume_monitoring, finish_monitor_maps=a.finish_monitor_maps)
         output(report)
         if a.action in exploration and report.get("status") in ("blocked","unknown","failed"):
             return 2

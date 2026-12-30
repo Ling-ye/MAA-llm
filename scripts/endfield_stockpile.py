@@ -19,6 +19,15 @@ def skipped_valley_before_wuling(names):
                for i in range(1,13) for j in range(1,13))
 
 
+def bound_task_ids(rows):
+    # MaaEnd issues each OCR read as a separate child task.
+    reads = {"AutoStockpile"+key for key in ("GetQuota","GetQuotaAddition","FindMarketMark","GetGoods")}
+    ids = [e["task_id"] for e in rows if e["node"] in reads]
+    return (bool(ids) and all(type(e["task_id"]) is int and e["task_id"]>0 for e in rows)
+            and len({e["task_id"] for e in rows if e["node"] not in reads})==1
+            and ids==sorted(set(ids)) and min(ids)>rows[0]["task_id"])
+
+
 def quantity_failure(root, day, original):
     """Require a complete first attempted slider with no earlier buy or uncertain transaction."""
     expected = root / "state" / f"endfield-cloud-{day}-elastic-buy.attempt.json"
@@ -56,11 +65,8 @@ def quantity_failure(root, day, original):
     wuling = skipped_valley_before_wuling(names)
     if any(type(e.get("task_id")) is not int or e["task_id"] <= 0 for e in rows):
         raise ValueError("Missing or invalid stockpile task ID")
-    reads = {"AutoStockpile"+key for key in ("GetQuota","GetQuotaAddition","FindMarketMark","GetGoods")}
-    ids = [e["task_id"] for e in rows if e["node"] in reads]
     if wuling and (row.get("node_traces",{}).get(trace.name)!=digest(trace)
-                   or len({e["task_id"] for e in rows if e["node"] not in reads})!=1
-                   or ids!=sorted(set(ids)) or min(ids)<=rows[0]["task_id"]):
+                   or not bound_task_ids(rows)):
         raise ValueError("Unbound Wuling stockpile trace")
     if not wuling and (not 1 <= scans <= 12 or names != [
         "AutoStockpile" + name for name in prefix.split() + scan * scans + suffix.split()
@@ -94,6 +100,49 @@ def quota_need(current, capacity, replenishment):
             or not 0 <= current <= capacity or not 0 < replenishment <= capacity):
         raise ValueError("Check the current quota, capacity and next replenishment")
     return max(0, current + replenishment - capacity)
+
+
+def check_skipped_regions(root, run, report, review, day):
+    """Rounded wallet labels are only admissible for two proven non-purchases."""
+    from endfield_extra_audit import png
+    from endfield_cloud_vision import node_frames
+    from datetime import datetime, timezone
+    from runner import game_day
+    if (review.get("phase") != "elastic-buy" or review.get("game_day") != day
+            or review.get("controller") != "CloudWeb" or review.get("visually_reviewed") is not True
+            or report.get("entry") != "AutoStockpileMain" or report.get("recovery")):
+        raise ValueError("Expected a reviewed initial two-region stockpile run")
+    name = "regional-nodes.jsonl"
+    if not report.get("node_traces", {}).get(name):
+        raise ValueError("Missing bound stockpile trace")
+    shots = node_frames(run, report, name, {"AutoStockpileGetQuota"})
+    events = [json.loads(s) for s in (run/name).read_text("utf8").splitlines()]
+    names = [s["node"] for s in events]
+    plan = ["Main", "Start"]
+    for region in ("ValleyIV", "Wuling"):
+        plan += ["Elastic"+region, "Task", "GotoElasticGoods", "SelectMarket",
+                 "EnaureElasticClicked", "GetQuota", "GetQuotaAddition"]
+        while names[len(plan):len(plan)+2] == ["AutoStockpileFindMarketMark","AutoStockpileGetGoods"]:
+            plan += ["FindMarketMark","GetGoods"]
+        plan += ["Decision"+region,"ClearDecisionHitCount","RelayNodeDecision","Skip"]
+    if (names != ["AutoStockpile"+s for s in plan+["Done"]] or len(shots) != 2
+            or not bound_task_ids(events)):
+        raise ValueError("Not two complete skip decisions")
+    for region, (_, image) in zip(("valleyiv","wuling"), shots):
+        fact, screens = review["facts"][region], review["screens"]
+        quota, end = screens[region+"_quota"], screens[region]
+        png(quota,root)
+        png(end,root)
+        after = Path(end["path"]).stat().st_mtime
+        if (Path(quota["path"]).resolve() != image or after < (run/"after.png").stat().st_mtime
+                or game_day(datetime.fromtimestamp(after, timezone.utc)) != day
+                or fact["outcome"] != ("quota_used" if fact["quota_before"] == 0 else "no_eligible_goods")
+                or fact["quantity"] != 0 or fact["purchases"] != []
+                or not fact["balance_display_before"] or fact["balance_display_before"] != fact["balance_display_after"]):
+            raise ValueError("Inconsistent no-trade review")
+    if review["screens"]["valleyiv"]["sha256"] == review["screens"]["wuling"]["sha256"]:
+        raise ValueError("Need both end screens")
+    check_quota_review(review)
 
 
 def slider_patch():

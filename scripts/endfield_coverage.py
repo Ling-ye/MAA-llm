@@ -201,7 +201,8 @@ def quick_quote(f):
     value=f.one(r"[1-9]\d{3,6}",(1090,594,1256,646),.90)
     # The ticket icon intrudes into the recognition strip for longer deposits.
     if len(value.text) in (5, 6):
-        exact=f.read((1141,604,1247,638),r"[1-9]\d{4,5}",scales=(3,4,5),threshold=.96)
+        left = 1150 if len(value.text) == 5 else 1141
+        exact=f.read((left,604,1247,638),r"[1-9]\d{4,5}",scales=(3,4,5),threshold=.96)
     else:
         exact=f.read((1100,605,1247,638),r"[1-9]\d{3,6}",threshold=.96)
     need(exact==value.text,"Deposit OCR mismatch")
@@ -235,7 +236,7 @@ def transfers(f):
         amount=f.find(r"\d+([.]\d+)?万",(1059,y-12,1240,y+53))
         result[node]=dict(state=state,claimed=False,amount=amount[0].text if len(amount)==1 else None)
     if not result:
-        f.one(".*转交委托后将会出现在此处.*")
+        f.one(".*转交委托后将会?出现在此处.*")
     else:
         need(len(result)==len(f.find(r"已发布|运送中|已送达|已完成|待领取|已过期",(781,167,1010,650))),
              "Unmatched transferred order")

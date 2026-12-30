@@ -221,7 +221,8 @@ class NativeReview(unittest.TestCase):
             f.one.side_effect=label
             f.read.return_value=str(amount)
             self.assertEqual(quick_quote(f)["deposit"],amount)
-            self.assertEqual(f.read.call_args.args[0][0],1141 if len(str(amount)) in (5,6) else 1100)
+            self.assertEqual(f.read.call_args.args[0][0],{4:1100, 5:1150, 6:1141}[len(str(amount))])
+            self.assertEqual(f.read.call_args.kwargs["threshold"],.96)
             f.read.return_value="9999"
             with self.assertRaises(Blocked):
                 quick_quote(f)

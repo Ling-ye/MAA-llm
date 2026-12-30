@@ -133,11 +133,18 @@ def inspection_overrides(page):
         if page == "valley-hub":
             entry = "__ScenePrivateMapValleyIVTheHubEnterWorldValleyIVTheHubHubBase"
             patch[entry] = patch.pop(FAILED_NODE)
+            # Prefer the confirmed district and teleport button over another map
+            # candidate. The cloud latency overlay can hide the native checkmark.
+            patch[entry]["next"].remove(CLOUD_CONFIRM)
+            patch[entry]["next"].insert(0, CLOUD_CONFIRM)
             patch[CLOUD_CONFIRM]["all_of"][1].update(roi=[20,7,245,41],expected=["四号谷地.*枢纽区"])
+            patch[CLOUD_CONFIRM]["all_of"][3]["roi"] = [1141, 641, 71, 42]
         return patch
     if page == "tail-list":
         return {"DailyTaskClaimDeliveryJobsMain": {"next": ["ClaimDeliveryJobsInMyTransferredTab",
-                                                           "ClaimDeliveryJobsClickMyTransferredTab"]},
+                                                           "ClaimDeliveryJobsClickMyTransferredTab",
+                                                           "[JumpBack]SceneEnterMenuRegionalDevelopmentValleyIVDepotNode"]},
+                "ClaimDeliveryJobsClickMyTransferredTab": {"max_hit": 1, "next": ["ClaimDeliveryJobsInMyTransferredTab"]},
                 "ClaimDeliveryJobsInMyTransferredTab": {"next": []}}
     recycle = {"recycle-valley": "ValleyIV", "recycle-wuling": "Wuling"}
     return {"ResourceRecycleClickCollectPrompt" + recycle[page]: {"next": []}} if page in recycle else {}
@@ -796,7 +803,7 @@ def independent_monitor_failure(root, day, candidate, step):
     import endfield_cloud_navigation as nav
     original = root/"state"/f"endfield-cloud-{day}-environment-monitoring.attempt.json"
     if (candidate.name not in {p.name for p in (original,nav.retry_file(original),nav.maps_file(original))}
-            or step == nav.MONITORING or (step not in ("visit-friends", "dijiang-cabins", "close", "claim-daily-rewards", "claim-daily-rewards-post-fight")
+            or step == nav.MONITORING or (step not in ("auto-collect", "visit-friends", "dijiang-cabins", "close", "claim-daily-rewards", "claim-daily-rewards-post-fight")
                                            and not any(step in group for group in groups().values()))):
         return False
     try:
