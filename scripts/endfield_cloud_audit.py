@@ -312,6 +312,10 @@ def checked_step(root, day, step, *, include_post_fight=True, receipt=None):
         if outcome not in OUTCOMES[extra["phase"]] or ((outcome in NO_ACTION) != (status == "observed")):
             raise ValueError("Invalid phase outcome")
         verify_record_evidence(root, extra)
+        if step=="tail-wuling" and file==attempt_file(root,day,"tail-wuling-posted"):
+            from endfield_extras import posted_tail_result
+            if outcome!="claimed" or extra.get("result_review")!=posted_tail_result(root,run,report):
+                raise ValueError("Changed five-order settlement")
         if extra["phase"] == "credit-buy" and "-slot" in step:
             from endfield_cloud_shopping import slot_number
             offer = extra["review"]

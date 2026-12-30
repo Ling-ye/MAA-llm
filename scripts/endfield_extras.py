@@ -1168,6 +1168,104 @@ def cloud_extra(step):
     return None
 
 
+def completed_depots(image):
+    from daily_vision import Frame
+    from endfield_coverage import transfers
+    from endfield_valley_transfer import NODES, WULING
+    from endfield_cloud_regions import parse_ticket_display
+    panel = Frame(image.read_bytes(),"endfield")
+    orders = transfers(panel)["orders"]
+    wallet = panel.one(r"[\d,]+万?/[\d,]+万?",(1050,0,1260,56)).text
+    if parse_ticket_display("wuling",wallet)["cap"]!=56000000:
+        raise ValueError("Check the Wuling entry to the shared order list")
+    if set(orders) != set(NODES | WULING):
+        raise ValueError("Need exactly five completed deliveries")
+    panel.read((1133,652,1204,685),r"一键领取",scales=(3,4))
+    result = []
+    for node, value in orders.items():
+        if value["state"] != "已完成":
+            raise ValueError("An order has not been delivered")
+        depot = (NODES | WULING)[node]
+        y = panel.one(r"\("+depot+r"\)",(550,171,780,638)).center[1]
+        expiry = panel.one(r"\d+天\d+小时后奖励过期",(782,y+12,1008,y+45),.90)
+        result.append(dict(order_reference=node,state="claimable",expiry_text=expiry.text))
+    return result
+
+
+def posted_tail_proof(root, today, prior, review, image):
+    """A newly delivered order is distinct from an earlier empty observation."""
+    from endfield_cloud import attempt_file, definition
+    from endfield_cloud_audit import checked_step
+    from endfield_cloud_vision import node_frames
+    from endfield_extra_audit import sha, within
+    from endfield_valley_transfer import path, read_record
+    from maa_source import PINS
+    if (review.get("screen") != "transferred_orders" or review.get("region") != "wuling"
+            or len(review.get("orders",[]))!=5 or any(o.get("state")!="claimable" for o in review["orders"])):
+        raise ValueError("Review the newly completed shared order list")
+    moment = dt.datetime.fromisoformat(today+"T12:00:00+08:00")
+    originals = {}
+    for area in ("valleyiv","wuling"):
+        key = "tail-"+area
+        first = attempt_file(root,today,key)
+        row = definition(first)
+        if (row["status"]!="observed" or row["extra"]["outcome"]!="nothing_claimable"
+                or row["extra"]["review"]["orders"] or checked_step(root,today,key,receipt=first)!="verified"):
+            raise ValueError("First observation must be empty in both regions")
+        originals[key]=first
+    if originals["tail-wuling"] not in prior:
+        raise ValueError("Original empty observation missing")
+    # A terminal field run cannot have claimed any orders. Keep its failures.
+    for other in prior:
+        if other == originals["tail-wuling"]:
+            continue
+        data = definition(other)
+        if (data.get("step")!="auto-collect" or data.get("status")!="failed"
+                or data.get("game_day")!=today or data.get("controller")!="CloudWeb"
+                or data.get("commit")!=PINS["endfield"][2] or data.get("entry")!="AutoCollectResetFailures"):
+            raise ValueError("Unresolved work before tail claim")
+        run = within(data["run"],root/"runs")
+        if (not data.get("node_traces",{}).get("auto-collect-nodes.jsonl")
+                or any(data[k]!=sha(run/f) for k,f in (("before_sha256","before.png"),
+                       ("after_sha256","after.png"),("request_sha256","request.json")))):
+            raise ValueError("Incomplete collection evidence")
+        node_frames(run,data,"auto-collect-nodes.jsonl",{"AutoCollectFinish"})
+    rows = completed_depots(image)
+    if rows != review["orders"]:
+        raise ValueError("Wrong completed order references")
+    latest_empty = max(p.stat().st_mtime for p in originals.values())
+    for node in (o["order_reference"] for o in rows):
+        name = "transfer-"+node
+        target = path(root,node,moment)
+        if (checked_step(root,today,name)!="verified" or
+                read_record(target,node,moment)["status"]!="manual_transferred_pending"
+                or not latest_empty <= target.stat().st_mtime <= image.stat().st_mtime):
+            raise ValueError("Only this day's five subsequent posts may be settled")
+        originals[name] = target
+    return {name:sha(p) for name,p in originals.items()}
+
+
+def posted_tail_result(root, run, report):
+    from daily_vision import Frame
+    from endfield_cloud import attempt_file
+    from endfield_cloud_vision import node_frames, tail
+    from endfield_coverage import transfers
+    from endfield_extra_audit import sha
+    day = report["game_day"]
+    review = report["extra"]["review"]
+    first = attempt_file(root,day,"tail-wuling")
+    if (report["step"]!="tail-wuling" or report["entry"]!="DotTailStart"
+            or report["recovery"]["posted_orders"] != posted_tail_proof(root,day,[first],review,run/"before.png")
+            or not report["node_traces"].get("tail-nodes.jsonl")):
+        raise ValueError("Review the newly delivered orders and their original evidence")
+    clicks = node_frames(run,report,"tail-nodes.jsonl",{"ClaimDeliveryJobsClaimButton"})
+    if len(clicks)!=1 or transfers(Frame((run/"after.png").read_bytes(),"endfield"))["orders"]:
+        raise ValueError("Check the single claim and empty result list")
+    return dict(outcome="claimed", evidence_sha256=sha(run/"after.png"),
+                received_orders=[o["order_reference"] for o in review["orders"]],
+                amounts=tail(report,run))
+
+
 def cloud_extra_request(step, review):
     phase, region, unit, cycle = cloud_extra(step)
     if phase == "gifts" and cycle == REGULAR_GIFT:

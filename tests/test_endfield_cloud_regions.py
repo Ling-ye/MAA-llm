@@ -18,6 +18,8 @@ class RegionalCloudTests(unittest.TestCase):
             checks = rules[CLOUD_CONFIRM]["all_of"]
             self.assertEqual(checks[0],"__TeleportMapAny")
             self.assertEqual(checks[1]["expected"],["帝江号"])
+            self.assertEqual(checks[2]["roi"],[975,45,155,40])
+            self.assertEqual(checks[2]["expected"],["^协议传送点$"])
             self.assertEqual(checks[3]["expected"],["^传送$"])
             self.assertLess(sum(checks[3]["roi"][::2]),1220)
             self.assertEqual(rules[CLOUD_CONFIRM]["max_hit"],1)

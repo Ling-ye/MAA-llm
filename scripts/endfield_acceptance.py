@@ -114,6 +114,24 @@ def exit_verified(root,day):
     return data["game_day"] == day and evidence.get("exit_verified") is True
 
 
+def field_interruption(root,day):
+    from endfield_collect import TRACE, starts
+    record,run = load_run(root,day,"auto-collect")
+    if record["status"]!="failed" or not record.get("node_traces",{}).get(TRACE):
+        raise ValueError("缺少采集中断回执")
+    selected = starts(read(run/"request.json")["pipeline_override"])
+    routes = {s[:-5]+"End":s for s in selected}
+    errors = {"__"+s[:-5]+"Failed":s for s in selected}
+    frames = vision.node_frames(run,record,TRACE,set(routes)|set(errors)|{"AutoCollectFinish"})
+    names = {n["node"] for n,_ in frames}
+    done = {routes[s] for s in names & routes.keys()}
+    missing = {errors[s] for s in names & errors.keys()}
+    if "AutoCollectFinish" not in names or done & missing or done | missing != selected:
+        raise ValueError("未核实全部路线终态")
+    missing.update(record.get("recovery",{}).get("incomplete",[]))
+    return {"reached":len(done),"total":len(selected),"incomplete":sorted(missing)}
+
+
 def review(root,day,*,audited=None):
     result = audit(root,day) if audited is None else audited
     checks = result["checks"]
@@ -281,7 +299,14 @@ def review(root,day,*,audited=None):
     if checks.get(nav.CABINS) == "recorded_limited":
         rows[-1]["completed"] += "，舱室已核查"
         rows[-1].update(unfinished="会客室线索",reason="自有线索库 20/20 已满")
-    if checks.get("auto-collect")=="partial_collection":
+    if checks.get("auto-collect")=="failed" and (field:=probe("auto-collect",lambda:field_interruption(root,day))):
+        labels = {"AutoCollectWulingProtocolith1Start":"协议纹石路线 1",
+                  "AutoCollectWulingThornyYazhen1Start":"荆刺芽针路线 1"}
+        row("野外自动采集","末批路线终点及此前中断",
+            f'末批 {field["reached"]}/{field["total"]} 到达终点',
+            "、".join(labels.get(s,s) for s in field["incomplete"]),
+            "原生任务中断，已拾取的材料按背包核对，不重复采集")
+    elif checks.get("auto-collect")=="partial_collection":
         saved = read(active_attempt_file(root,day,"auto-collect"))
         batch = saved.get("recovery",{})
         missing = batch.get("incomplete",[])

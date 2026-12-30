@@ -57,8 +57,11 @@ def field_hud(path):
         identities = [account_id(t) for t,p in reads if p>.85 and "UID" in t]
         if len(identities)<2 or len(set(identities))!=1:
             raise ValueError("Uncertain account before depot navigation")
-        return identities[0], [np.asarray(rgb.crop(b)).ravel() for b in (
-            (51,49,166,166), (966,17,1220,56), (15,22,149,48))]
+        # The corners of the minimap bounding box are live scenery, not map pixels.
+        y,x = np.ogrid[-52:52,-52:52]
+        minimap = np.asarray(rgb.crop((57,57,161,161)))[x*x + y*y < 50**2]
+        return identities[0], [minimap.ravel(), np.asarray(rgb.crop((966,17,1220,56))).ravel(),
+                               np.asarray(rgb.crop((15,22,149,48))).ravel()]
 
 
 def match_depot_navigation(actual, reference):
@@ -169,6 +172,8 @@ def inspection_overrides(page):
         # when returning from a field route to the Dijiang warehouse.
         patch[FAILED_NODE]["next"].remove(CLOUD_CONFIRM)
         patch[FAILED_NODE]["next"].insert(0, CLOUD_CONFIRM)
+        # Exclude the curved antenna icon, which OCR can prepend as "(".
+        patch[CLOUD_CONFIRM]["all_of"][2]["roi"] = [975,45,155,40]
         patch[CLOUD_CONFIRM]["all_of"][3]["roi"] = [1141, 641, 71, 42]
         if page == "valley-hub":
             entry = "__ScenePrivateMapValleyIVTheHubEnterWorldValleyIVTheHubHubBase"

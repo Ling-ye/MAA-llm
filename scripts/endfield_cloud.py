@@ -285,6 +285,9 @@ def verify_visual(root, step, image, note, result=None, *, locked=False, receipt
         if "extra" in report:
             from endfield_extras import OUTCOMES, verify_mxu_effect
             extra = report["extra"]
+            if "posted_orders" in report.get("recovery",{}):
+                from endfield_extras import posted_tail_result
+                result = posted_tail_result(root,run,report)
             outcome = (result or {}).get("outcome")
             if outcome not in OUTCOMES[extra["phase"]]:
                 raise ValueError("Supply a phase-specific result review")
@@ -371,6 +374,10 @@ def current_credit_review(root, day):
 
 def active_attempt_file(root, day, step):
     original = attempt_file(root, day, step)
+    if step == "tail-wuling":
+        posted = attempt_file(root,day,"tail-wuling-posted")
+        if posted.exists():
+            return posted
     if step == collect.STEP:
         return collect.continuation(root, day, original)[0]
     if step in ("recycle-valleyiv","recycle-wuling") and navigation.retry_file(original).exists():
@@ -1691,6 +1698,15 @@ def run_task(root, src, step, review, transaction=None, *, recover_valley=False,
             and transaction.get("screen") != "shelf"):
         overrides.update(navigation.credit_item_patch())
     recovery = None
+    posted = step=="tail-wuling" and (transaction or {}).get("newly_completed_five") is True
+    if posted:
+        from endfield_extras import posted_tail_proof
+        receipt = attempt_file(root,today,"tail-wuling-posted")
+        if receipt.exists():
+            raise ValueError("New deliveries already reviewed for collection")
+        recovery = {"posted_orders":posted_tail_proof(root,today,prior,transaction,review)}
+        overrides["ClaimDeliveryJobsInMyTransferredTab"] = {"next":["ClaimDeliveryJobsClaimButton"]}
+        blockers = []
     pending_routes = []
     if step == collect.STEP and transaction is None and not resume_collect:
         pending_routes = collect.first_batch(overrides)
@@ -1826,6 +1842,8 @@ def run_task(root, src, step, review, transaction=None, *, recover_valley=False,
         match_review(before, review)
         if shared_root() != root or game_day() != today or prior_attempts(root, today, step) != prior:
             raise RuntimeError("Daily ledger or game day changed before submit")
+        if posted and recovery["posted_orders"] != posted_tail_proof(root,today,prior,transaction,before):
+            raise ValueError("Completed delivery list changed")
         if resume_recycle and recovery != recycle_proof(root,today,step):
             raise ValueError("Recycle proof changed")
         if resume_stock and recovery != stockpile.recovery_proof(root, today):
