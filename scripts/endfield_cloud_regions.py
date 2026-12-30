@@ -41,6 +41,41 @@ def match_regional_navigation(actual, reference):
                 raise RuntimeError("The reviewed regional navigation HUD changed")
 
 
+def field_hud(path):
+    from PIL import Image
+    import numpy as np
+    from endfield_cloud_vision import engine, frame, words
+    from endfield_explore import account_id
+    labels = words(frame(path))
+    if (not any(t=="探索" and x<150 and y<55 for x,y,t in labels)
+            or any(re.search("购买|确认|排队|背包|退出战斗", t) for _,_,t in labels)):
+        raise ValueError("Unconfirmed field scene before depot navigation")
+    with Image.open(path) as im:
+        rgb = im.convert("RGB")
+        uid = rgb.crop((12,695,111,716))
+        reads,_ = engine().text_rec([np.asarray(uid.resize((99*i,21*i))) for i in (3,4,5)])
+        identities = [account_id(t) for t,p in reads if p>.85 and "UID" in t]
+        if len(identities)<2 or len(set(identities))!=1:
+            raise ValueError("Uncertain account before depot navigation")
+        return identities[0], [np.asarray(rgb.crop(b)).ravel() for b in (
+            (51,49,166,166), (966,17,1220,56), (15,22,149,48))]
+
+
+def match_depot_navigation(actual, reference):
+    """Vegetation can cover most of a field frame. Only the depot trip may use this check."""
+    from endfield_mxu_basic import match_review
+    try:
+        return match_review(actual, reference)
+    except RuntimeError:
+        if not 0 <= time.time() - reference.stat().st_mtime <= 300:
+            raise
+    import numpy as np
+    owner, anchors = field_hud(reference)
+    current, live = field_hud(actual)
+    if owner != current or not all(np.corrcoef(a,b)[0,1] > .90 for a,b in zip(anchors,live)):
+        raise RuntimeError("Field account, minimap or action icons changed")
+
+
 def groups():
     from endfield_extras import policy
     spec = json.loads((PROJECT / "config.example/endfield-regional.json").read_text("utf8"))
@@ -130,15 +165,17 @@ def inspection_overrides(page):
     if page in ("stock-wuling", "stock-valley", "valley-hub"):
         from endfield_cloud_navigation import teleport_patch, FAILED_NODE, CLOUD_CONFIRM
         patch = teleport_patch()
+        # The latency badge overlaps the native checkmark both at the hub and
+        # when returning from a field route to the Dijiang warehouse.
+        patch[FAILED_NODE]["next"].remove(CLOUD_CONFIRM)
+        patch[FAILED_NODE]["next"].insert(0, CLOUD_CONFIRM)
+        patch[CLOUD_CONFIRM]["all_of"][3]["roi"] = [1141, 641, 71, 42]
         if page == "valley-hub":
             entry = "__ScenePrivateMapValleyIVTheHubEnterWorldValleyIVTheHubHubBase"
             patch[entry] = patch.pop(FAILED_NODE)
-            # Prefer the confirmed district and teleport button over another map
-            # candidate. The cloud latency overlay can hide the native checkmark.
-            patch[entry]["next"].remove(CLOUD_CONFIRM)
-            patch[entry]["next"].insert(0, CLOUD_CONFIRM)
             patch[CLOUD_CONFIRM]["all_of"][1].update(roi=[20,7,245,41],expected=["四号谷地.*枢纽区"])
-            patch[CLOUD_CONFIRM]["all_of"][3]["roi"] = [1141, 641, 71, 42]
+        else:
+            patch[CLOUD_CONFIRM]["all_of"][1]["roi"] = [20,7,245,41]
         return patch
     if page == "tail-list":
         return {"DailyTaskClaimDeliveryJobsMain": {"next": ["ClaimDeliveryJobsInMyTransferredTab",

@@ -77,13 +77,26 @@ def request(routes):
             "recognition":"And", "box_index":3, "all_of":[
                 "__TeleportMapAny",
                 {"recognition":"OCR","roi":[20,7,245,41],"expected":["四号谷地","武陵"]},
-                {"recognition":"OCR","roi":[950,45,180,40],"expected":["^协议传送点$"]},
+                {"recognition":"OCR","roi":[975,45,155,40],"expected":["^协议传送点$"]},
                 {"recognition":"OCR","roi":[1141,641,71,42],"expected":["^传送$"]},
             ]}]}
     from endfield_cloud_regions import inspection_overrides
     region = inspection_overrides("wuling-depot")
     for name in (OVERVIEW, "DotMonitorAreaOverview"):
         patch[name] = region[name]
+    # A route may stop at a player-built device. Never interact with, relocate,
+    # or remove equipment to clear the way.
+    from endfield_explore_cloud import movement_overrides
+    safe = movement_overrides({})
+    del safe["ExploreMove"]
+    patch.update(safe)
+    # Use the original walking target. A player zipline can lead into a blocked
+    # approach before the first collection point.
+    if "AutoCollectWulingRedBolete1Start" in patch:
+        name = "AutoCollectWulingRedBolete1Goto1"
+        walk = definition(assets/"resource/pipeline/AutoCollect/Wuling/WulingRedBolete1.json")[name]["action"]
+        walk["param"]["custom_action_param"]["zip"] = False
+        patch[name] = {"action":walk}
     # The hit counter is shared across the entire collection, not per teleport.
     patch["DotMonitorAreaOverview"]["max_hit"] = len(starts(patch))
     return "AutoCollectResetFailures", patch
@@ -95,7 +108,7 @@ def starts(patch):
             and value == {"enabled":True}}
 
 
-def overview_stops(events, nodes, expected):
+def overview_stops(events, nodes, expected, *, approach=False, interrupted=False):
     """Only a failed Start subtask still opening the map can be continued."""
     if len(events) < 2:
         raise ValueError("Missing collection event boundaries")
@@ -113,6 +126,10 @@ def overview_stops(events, nodes, expected):
     if (not failed or completed & failed or completed | failed != expected
             or set(observed)!=expected or len(observed)!=len(expected)):
         raise ValueError("Incomplete or ambiguous route outcomes")
+    if interrupted:
+        return interrupted_walk(events,nodes,failed)
+    if approach:
+        return approach_stops(events,nodes,expected,failed)
     for route in failed:
         hits = [n for n in nodes if n["node"].startswith(route[:-5])]
         # The two common plant routes have a DoNothing label before their teleport.
@@ -154,6 +171,78 @@ def overview_stops(events, nodes, expected):
     return sorted(failed)
 
 
+def interrupted_walk(events,nodes,failed):
+    """Isolate the two pure travel failures. Any interrupted mining stays partial."""
+    walk = "AutoCollectWulingRedBolete1"
+    teleport = "AutoCollectWulingRubyBolete1"
+    if failed != {walk+"Start",teleport+"Start","AutoCollectWulingProtocolith1Start"}:
+        raise ValueError("Different incomplete collection")
+    check_approach_path()
+    for name,labels in ((walk, ["Start","AssertLocation1","Goto1"]),(teleport, ["Start"])):
+        route = [n for n in nodes if n["node"].startswith(name)]
+        if [n["node"] for n in route]!=[name+s for s in labels] or len({n["task_id"] for n in route})!=1:
+            raise ValueError("Possible collection on the interrupted route")
+        task = route[0]["task_id"]
+        scope = [(k,d) for _,_,k,d in events if d.get("task_id")==task]
+        if (any(d.get("parent_task_id")!=events[0][3]["task_id"] for _,d in scope)
+                or [(k,d["name"],d.get("reco_id")) for k,d in scope[:-1]] != [
+                    (kind,n["node"],n["reco_id"]) for n in route for kind in (
+                        "Node.Action.Starting","Node.Action.Failed" if n==route[-1] else "Node.Action.Succeeded")]
+                or scope[-1][0]!="Node.PipelineNode.Failed" or scope[-1][1]["reason"]!="action_failed"):
+            raise ValueError("Missing terminal navigation failure")
+        if name == teleport and not any(k=="Node.PipelineNode.Failed" and d.get("parent_task_id")==task
+                and d["name"]=="__ScenePrivateMapWulingJingyuValleyEnterWorldWulingJingyuValleyTreadway"
+                and d["reason"]=="recognition_timeout" for _,_,k,d in events):
+            raise ValueError("Unconfirmed teleport failure")
+    return [walk+"Start",teleport+"Start"]
+
+
+def check_approach_path():
+    src = checkout("endfield")/"assets/resource/pipeline/AutoCollect/Wuling/WulingRedBolete1.json"
+    action = definition(src)["AutoCollectWulingRedBolete1Goto1"]["action"]["param"]
+    path = action["custom_action_param"]["path"]
+    if (action["custom_action"]!="MapNavigateAction" or len(path)!=2
+            or path[0]!={"action":"ZONE","zone_id":"Wuling_Base"}
+            or set(path[1])!={"action","target"} or path[1]["action"]!="NAVMESH"):
+        raise ValueError("The original approach may include a collection")
+
+
+def approach_stops(events, nodes, expected, failed):
+    """Prove a stopped approach with no pickup, followed only by map-open failures."""
+    first = "AutoCollectWulingRedBolete1"
+    if expected!=failed or first+"Start" not in failed or len(failed)<2:
+        raise ValueError("Not a navigation-only interruption")
+    check_approach_path()
+    names = [n["node"] for n in nodes if n["node"].startswith("AutoCollect")
+             and n["node"] not in {"AutoCollectResetFailures","AutoCollectResetMidSweepStash",
+                                   "AutoCollectLoop","AutoCollectEnd","AutoCollectFinish"}]
+    if (names[:3] != [first+"Start", first+"AssertLocation1", first+"Goto1"]
+            or sorted(names[3:]) != sorted(expected-{first+"Start"})
+            or [d["name"] for _,_,k,d in events if k=="Node.Action.Starting"
+                and d.get("name","").startswith(("AutoCollectValleyIV","AutoCollectWuling",
+                                                  "AutoCollectClick","AutoCollectDig"))] != names):
+        raise ValueError("Unexpected route or pickup action")
+    for route in expected:
+        hit = next(n for n in nodes if n["node"]==route)
+        actions = [(k,d) for _,_,k,d in events if d.get("task_id")==hit["task_id"]]
+        initial = route==first+"Start"
+        failure = [first+"Goto1",first+"AssertLocation1"] if initial else [route,route]
+        if (not actions or actions[0][1]["reco_id"]!=hit["reco_id"]
+                or any(d["parent_task_id"]!=events[0][3]["task_id"] for _,d in actions)
+                or [k for k,_ in actions] != ["Node.Action.Starting","Node.Action.Succeeded"]*(2 if initial else 0)
+                    + ["Node.Action.Starting","Node.Action.Failed","Node.PipelineNode.Failed"]
+                or [d["name"] for _,d in actions[-2:]]!=failure
+                or actions[-1][1]["reason"]!="action_failed"):
+            raise ValueError("Unexpected outcome during approach")
+        if not initial:
+            sub = [(k,d["name"]) for _,_,k,d in events if d.get("parent_task_id")==hit["task_id"]]
+            if sub[-3:] != [("Node.Action.Starting","__ScenePrivateWorldEnterMapAny"),
+                            ("Node.Action.Failed","__ScenePrivateWorldEnterMapAny"),
+                            ("Node.PipelineNode.Failed","SceneEnterMapAny")]:
+                raise ValueError("Expected a failed attempt to open the map")
+    return sorted(failed)
+
+
 def overview_recovery(root, day, original, *, record=False, capped_batch=False):
     from endfield_cloud_navigation import events_from_log
     from endfield_cloud_vision import node_frames
@@ -173,30 +262,38 @@ def overview_recovery(root, day, original, *, record=False, capped_batch=False):
     expected = starts(req["pipeline_override"])
     frames = node_frames(run,row,TRACE,{"AutoCollectFinish"} | {s[:-5]+"End" for s in expected})
     nodes = [json.loads(line) for line in (run/TRACE).read_text("utf8").splitlines()]
+    approach = capped_batch and any(n["node"]=="AutoCollectWulingRedBolete1Goto1" for n in nodes)
+    interrupted = approach and "capped_batch" in row["recovery"]
+    if interrupted and "AutoCollectWulingRedBolete1Goto1" in req["pipeline_override"]:
+        raise ValueError("A corrected approach cannot run again")
     path = run/"overview-events.json"
     first, last = [(run/n).stat().st_mtime for n in ("before.png","after.png")]
     if record and not path.exists():
         events = events_from_log(root/"cache/endfield-cloud/debug/maafw.log",first,last)
         if not events:
             raise ValueError("No original collection log")
-        overview_stops(events,nodes,expected)
+        overview_stops(events,nodes,expected,approach=approach,interrupted=interrupted)
         atomic_json(path,events)
     events = definition(path)
     if not events or any(not first-2<=datetime.fromisoformat(e[0]).timestamp()<=last+1 for e in events):
         raise ValueError("Missing or stale collection evidence")
-    subset = overview_stops(events,nodes,expected)
-    if capped_batch:
+    subset = overview_stops(events,nodes,expected,approach=approach,interrupted=interrupted)
+    incomplete = {"AutoCollectWulingProtocolith1Start"} if interrupted else set()
+    if capped_batch and expected != set(batch_routes(row["recovery"])):
+        raise ValueError("Failed batch changed")
+    if capped_batch and not approach:
         # Only the earlier single-use overview control is affected. Its replacement
         # must not itself qualify for another continuation.
         if (req["pipeline_override"]["DotMonitorAreaOverview"].get("max_hit") != 1
-                or expected != set(row["recovery"]["map_only"]) or len(subset) >= len(expected)
+                or len(subset) >= len(expected)
                 or sum(kind=="Node.Action.Succeeded" and action.get("name")=="DotMonitorAreaOverview"
                        for _,_,kind,action in events) != 1):
             raise ValueError("Not a batch affected by the single-use overview control")
     if {entry["node"] for entry,_ in frames} != {"AutoCollectFinish"} | {
-            name[:-5]+"End" for name in expected-set(subset)}:
+            name[:-5]+"End" for name in expected-set(subset)-incomplete}:
         raise ValueError("Missing original result frames")
-    return {"original_sha256":sha(original),"trace_sha256":sha(path),"map_only":subset}
+    return {"original_sha256":sha(original),"trace_sha256":sha(path),"map_only":subset,
+            **({"incomplete":sorted(incomplete)} if incomplete else {})}
 
 
 def batches(routes):
@@ -226,7 +323,7 @@ def batch_routes(link):
     return link["unstarted"] if "unstarted" in link else link["map_only"]
 
 
-def continuation(root, day, original, *, advance=False):
+def continuation(root, day, original, *, advance=False, linked=None):
     from endfield_cloud_navigation import retry_file
     from endfield_cloud_audit import checked_step
     from endfield_extra_audit import sha
@@ -246,22 +343,32 @@ def continuation(root, day, original, *, advance=False):
         raise ValueError("Pending collection routes changed")
     groups = list(batches(pending + proof.get("map_only",[])))
     previous = original
+    incomplete = []
     for i,group in enumerate(groups):
         child = first if not i else first.with_name(first.name.replace(".recovery.",f".recovery-{i+1}."))
         link = dict(proof, previous_sha256=sha(previous), batch=i+1, total=len(groups))
         link["unstarted" if pending else "map_only"] = group
+        if incomplete:
+            link["incomplete"] = incomplete
         if not child.exists():
             return (child,link) if advance else (previous,None)
         if definition(child).get("recovery") != link:
             raise ValueError("Original collection or preceding batch changed")
-        replacement = child.with_suffix(".map.json")
-        if definition(child).get("status") == "failed" and (advance or replacement.exists()):
+        for suffix in (".map.json",".walk.json"):
+            replacement = child.with_suffix(suffix)
+            if definition(child).get("status") != "failed" or not (advance or replacement.exists()):
+                break
             rem = overview_recovery(root,day,child,record=advance,capped_batch=True)
             link = dict(rem, batch=i+1, total=len(groups), capped_batch=sha(child))
+            incomplete.extend(rem.get("incomplete",[]))
+            if incomplete:
+                link["incomplete"] = sorted(set(incomplete))
             if not replacement.exists():
                 return replacement,link
             if definition(replacement).get("recovery") != link:
                 raise ValueError("Unlinked map continuation")
+            if linked is not None:
+                linked.add(child)
             child = replacement
         if checked_step(root,day,STEP,receipt=child) != "verified":
             if advance:

@@ -286,7 +286,7 @@ def checked_step(root, day, step, *, include_post_fight=True, receipt=None):
     if step == "auto-collect":
         import endfield_collect
         endfield_collect.validate(run, report, report.get("result_review"), proof)
-        if receipt is None and (report.get("pending_routes") or (
+        if receipt is None and (report.get("pending_routes") or report.get("recovery",{}).get("incomplete") or (
                 "recovery" in report and report["recovery"]["batch"] < report["recovery"]["total"])):
             return "partial_collection"
     if step in NATIVE_REVIEW:

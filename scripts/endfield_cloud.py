@@ -826,15 +826,10 @@ def prior_attempts(root, day, step):
                 if navigation_reconciled(root, day, x) and (x != step or x in navigation.RETRYABLE)}
     collection = attempt_file(root, day, collect.STEP)
     if navigation.retry_file(collection).exists():
-        # A restored batch is still bound to its failed original. Never release
-        # the original on the strength of a file name or a partial result alone.
-        from endfield_cloud_audit import checked_step
-        for batch in state.glob(f"endfield-cloud-{day}-auto-collect.recovery*.attempt.json"):
-            fixed = batch.with_suffix(".map.json")
-            if fixed.exists() and active_attempt_file(root,day,collect.STEP) != collection:
-                if (definition(fixed).get("recovery",{}).get("capped_batch") == navigation.digest(batch)
-                        and checked_step(root,day,collect.STEP,receipt=fixed)=="verified"):
-                    resolved.add(batch)
+        linked = set()
+        current,_ = collect.continuation(root,day,collection,linked=linked)
+        if step==collect.STEP or definition(current).get("status")=="visually_verified":
+            resolved.update(linked)
     if step != collect.STEP and navigation.retry_file(collection).exists():
         from endfield_cloud_audit import checked_step
         if checked_step(root, day, collect.STEP) == "verified":
@@ -942,6 +937,22 @@ def prior_attempts(root, day, step):
 
 def shell_exe(src):
     return src / "install/cloud-shell/maaend-cloud.exe"
+
+
+def shell_command(root, src):
+    from project_paths import settings
+    cache = root / "cache/endfield-cloud"
+    command = [str(shell_exe(src)), "--user-data-dir", str(cache/"WebView2")]
+    if settings().get("cloud_desktop") == "verified-rdp":
+        # A retained desktop may stop repainting the video while its overlay
+        # still changes. Use the same local-only renderer as exploration.
+        from endfield_explore_cloud import VIDEO_MIRROR
+        render = root / "runs" / ("endfield-cloud-render-"+uuid.uuid4().hex)
+        render.mkdir(parents=True)
+        script = render/"video-mirror.js"
+        script.write_text(VIDEO_MIRROR,encoding="utf8")
+        command.extend(["--inject",str(script)])
+    return command
 
 
 def window_pid(hwnd):
@@ -1423,7 +1434,8 @@ def inspect_page(root, src, page, review=None, *, expected_window=None, preview_
     run.mkdir(parents=True)
     ticket_page = page in {"tickets-valley", "tickets-wuling","valley-cultural"}
     panels={"signin","valley-cultural","recycle-valley","recycle-wuling"}
-    if (ticket_page or page in panels or page=="weekly") and expected_window is None:
+    depot_page = page in {"stock-valley","stock-wuling"}
+    if (ticket_page or page in panels or page=="weekly" or depot_page) and expected_window is None:
         hwnd = window(src)
         expected_window = (hwnd, window_pid(hwnd))
     with ExitStack() as stack:
@@ -1432,7 +1444,10 @@ def inspect_page(root, src, page, review=None, *, expected_window=None, preview_
         before = capture(ctl, run / "before.png")
         if review is not None:
             # Tier inspection stops at selection. Combat still matches the full reviewed frame.
-            if page in REGIONAL_PAGES or page in ("outskirts", "marker-stone","valley-cultural","currency-tier","weekly-tier"):
+            if depot_page:
+                from endfield_cloud_regions import match_depot_navigation
+                match_depot_navigation(before, review)
+            elif page in REGIONAL_PAGES or page in ("outskirts", "marker-stone","valley-cultural","currency-tier","weekly-tier"):
                 match_regional_navigation(before, review)
             else:
                 match_review(before, review)
@@ -2072,11 +2087,9 @@ def main(argv=None):
                         if target_inventory("endfield", host):
                             raise RuntimeError("An existing CloudWeb client is outside the verified window view")
                         check_endfield_cloud_launch()
-                        exe = shell_exe(src)
                         from launch_memory import before_launch
                         before_launch(root, "endfield")
-                        proc = subprocess.Popen([str(exe), "--user-data-dir", str(root / "cache/endfield-cloud/WebView2")],
-                                                cwd=src / "install")
+                        proc = subprocess.Popen(shell_command(root,src), cwd=src / "install")
                         report = {"status": "window_requested", "pid": proc.pid}
                     if a.enter_game:
                         active_window = wait_launch_frame(root,src)

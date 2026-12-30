@@ -18,6 +18,52 @@ class FieldRoutes(unittest.TestCase):
     dispatch = "__AutoCollectWulingSampleDispatch"
     start = "AutoCollectWulingSample1Start"
 
+    def test_only_verified_rdp_reuses_local_renderer(self):
+        from endfield_explore_cloud import VIDEO_MIRROR
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            with patch("project_paths.settings",return_value={}):
+                self.assertNotIn("--inject",cloud.shell_command(root,root))
+            with patch("project_paths.settings",return_value={"cloud_desktop":"verified-rdp"}):
+                cmd = cloud.shell_command(root,root)
+                self.assertEqual(cmd[-2],"--inject")
+                script = Path(cmd[-1])
+                self.assertTrue(script.is_relative_to(root/"runs"))
+                self.assertEqual(script.read_text(encoding="utf8"),VIDEO_MIRROR)
+
+    def test_interrupted_movement_never_allows_a_pickup_replay(self):
+        first = "AutoCollectWulingRedBolete1"
+        second = "AutoCollectWulingSample1Start"
+        names = [first+"Start", first+"AssertLocation1", first+"Goto1",second]
+        nodes = [{"node":n, "task_id":10 if i<3 else 20, "reco_id":i} for i,n in enumerate(names)]
+        expected = {names[0],second}
+        def event(k, name, task, parent, reco):
+            return ["time",7,k,dict(name=name, task_id=task, parent_task_id=parent,
+                                    reco_id=reco, reason="action_failed")]
+        events = [event("Tasker.Task.Starting","",1,0,0)]
+        for i,node in enumerate(nodes):
+            events.append(event("Node.Action.Starting",node["node"],node["task_id"],1,i))
+            if i==3:
+                for kind in ("Node.Action.Starting","Node.Action.Failed"):
+                    events.append(event(kind,"__ScenePrivateWorldEnterMapAny",30,20,4))
+                events.append(event("Node.PipelineNode.Failed","SceneEnterMapAny",30,20,5))
+            events.append(event("Node.Action.Succeeded" if i<2 else "Node.Action.Failed",
+                                node["node"],node["task_id"],1,i))
+            if i>=2:
+                events.append(event("Node.PipelineNode.Failed",names[1] if i==2 else second,node["task_id"],1,i))
+        path = [{"action":"ZONE","zone_id":"Wuling_Base"},{"action":"NAVMESH","target":[20,30]}]
+        pipeline = {names[2]:{"action":{"param":{"custom_action":"MapNavigateAction",
+                                                "custom_action_param":{"path":path}}}}}
+        with patch.object(collect,"definition",return_value=pipeline):
+            self.assertEqual(collect.approach_stops(events,nodes,expected,expected),sorted(expected))
+            with self.assertRaises(ValueError):
+                collect.approach_stops(events,nodes+[{"node":"AutoCollectClick"}],expected,expected)
+            with self.assertRaises(ValueError):
+                collect.approach_stops(events,nodes,expected,{second})
+            path.append([21,30,"COLLECT"])
+            with self.assertRaises(ValueError):
+                collect.approach_stops(events,nodes,expected,expected)
+
     def routes(self, selected):
         opts = {self.key: {"cases":[{"name":"sample", "pipeline_override":{
             self.dispatch:{"enabled":True}, self.start:{"enabled":True}}}]}}
@@ -33,6 +79,9 @@ class FieldRoutes(unittest.TestCase):
         self.assertEqual(overrides["AutoCollectLoop"]["next"], ["[JumpBack]"+self.dispatch,"AutoCollectFinish"])
         self.assertFalse(overrides["AutoCollectMidSweepStashCheck"]["enabled"])
         self.assertEqual(overrides[self.start], {"enabled":True})
+        self.assertEqual(overrides["MapNavigatorObstacleDevice"],{"action":"DoNothing","next":[]})
+        for action in ("Interact","DeleteDevice","MoveDevice","MoveAICCore"):
+            self.assertFalse(overrides["__MapNavigatorObstacleDevice_"+action]["enabled"])
         native, fallback = overrides["__ScenePrivateMapTeleportConfirm"]["any_of"]
         self.assertEqual(native,"TeleportButton")
         self.assertEqual(fallback["all_of"][0],"__TeleportMapAny")
@@ -54,6 +103,38 @@ class FieldRoutes(unittest.TestCase):
                           {"AutoCollectStashBackpackSubTask":["Yes"]}):
             with self.subTest(selection=selection), self.assertRaises(ValueError):
                 self.routes(selection)
+
+    def test_mixed_navigation_failure_never_selects_mining_or_completed_routes(self):
+        walk = "AutoCollectWulingRedBolete1"
+        tele = "AutoCollectWulingRubyBolete1"
+        mined = "AutoCollectWulingProtocolith1"
+        failed = {name+"Start" for name in (walk,tele,mined)}
+        events = [["time",7,"Tasker.Task.Starting",dict(task_id=1)]]
+        nodes = []
+        for task, labels in [(20,[walk+"Start",walk+"AssertLocation1",walk+"Goto1"]),
+                             (30,[tele+"Start"])]:
+            for i,name in enumerate(labels):
+                data=dict(task_id=task,name=name,parent_task_id=1,reco_id=task+i)
+                nodes.append(data)
+                events.append(["time",7,"Node.Action.Starting",data])
+                if task==30:
+                    events.append(["time",7,"Node.PipelineNode.Failed",dict(
+                        name="__ScenePrivateMapWulingJingyuValleyEnterWorldWulingJingyuValleyTreadway",
+                        parent_task_id=30,task_id=31,reason="recognition_timeout")])
+                events.append(["time",7,"Node.Action.Failed" if name==labels[-1]
+                               else "Node.Action.Succeeded",data])
+            events.append(["time",7,"Node.PipelineNode.Failed",dict(data,reason="action_failed")])
+        nodes.append(dict(node=mined+"Goto"))
+        for n in nodes[:-1]:
+            n["node"]=n["name"]
+        with patch.object(collect,"check_approach_path"):
+            self.assertEqual(collect.interrupted_walk(events,nodes,failed),[walk+"Start",tele+"Start"])
+            with self.assertRaises(ValueError):
+                collect.interrupted_walk(events,nodes+[dict(node=walk+"Goto2")],failed)
+            with self.assertRaises(ValueError):
+                collect.interrupted_walk(events,nodes+[dict(node=tele+"AssertLocation1")],failed)
+            with self.assertRaises(ValueError):
+                collect.interrupted_walk(events,nodes,failed|{"unknown"})
 
     def test_only_unstarted_routes_with_confirmed_map_failures(self):
         finished = "AutoCollectValleyIVExample1"

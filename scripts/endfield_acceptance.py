@@ -276,13 +276,22 @@ def review(root,day,*,audited=None):
     else:
         group("好友","原生拜访",{step:"拜访余量"})
     group("帝江号快收及舱室","分别核对快收和各舱",{"safe-maintenance":"快收",nav.CABINS:"舱室"})
-    if "auto-collect" in checks:
-        group("野外自动采集","按本地选项核对各路线和掉落",{"auto-collect":"野外路线及收取"})
     if nav.CABINS in recoveries:
         rows[-1]["reason"] = "舱室仅导航失败，快收独立核对"
     if checks.get(nav.CABINS) == "recorded_limited":
         rows[-1]["completed"] += "，舱室已核查"
         rows[-1].update(unfinished="会客室线索",reason="自有线索库 20/20 已满")
+    if checks.get("auto-collect")=="partial_collection":
+        saved = read(active_attempt_file(root,day,"auto-collect"))
+        batch = saved.get("recovery",{})
+        missing = batch.get("incomplete",[])
+        pending = bool(saved.get("pending_routes")) or batch.get("batch",0)<batch.get("total",0)
+        unfinished = (["后续批次"] if pending else []) + [
+            "协议纹石路线 1" if name=="AutoCollectWulingProtocolith1Start" else name for name in missing]
+        row("野外自动采集","按本地选项核对各路线和掉落","已验收批次的收取",
+            "、".join(unfinished),"中断路线不重放" if missing else "核准空位后继续下一批")
+    elif "auto-collect" in checks:
+        group("野外自动采集","按本地选项核对各路线和掉落",{"auto-collect":"野外路线及收取"})
     group("新装箱及转交","逐仓发布，尾款另计",{"transfer-"+k:v for k,v in zip(
         ("OriginiumSciencePark","OriginLodespring","PowerPlateau","WulingCity","TestArea"),
         ("源石研究园","矿脉源区","供能高地","武陵城","试验园区"))})

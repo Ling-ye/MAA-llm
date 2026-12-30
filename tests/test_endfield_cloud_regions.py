@@ -10,6 +10,36 @@ import endfield_cloud_regions as regions
 
 
 class RegionalCloudTests(unittest.TestCase):
+    def test_depot_confirmation_checks_region_and_avoids_badge(self):
+        from endfield_cloud_navigation import FAILED_NODE, CLOUD_CONFIRM
+        for page in ("stock-valley","stock-wuling"):
+            rules = regions.inspection_overrides(page)
+            self.assertEqual(rules[FAILED_NODE]["next"][0],CLOUD_CONFIRM)
+            checks = rules[CLOUD_CONFIRM]["all_of"]
+            self.assertEqual(checks[0],"__TeleportMapAny")
+            self.assertEqual(checks[1]["expected"],["帝江号"])
+            self.assertEqual(checks[3]["expected"],["^传送$"])
+            self.assertLess(sum(checks[3]["roi"][::2]),1220)
+            self.assertEqual(rules[CLOUD_CONFIRM]["max_hit"],1)
+
+    def test_animated_field_needs_same_user_and_all_three_anchors(self):
+        with TemporaryDirectory() as tmp:
+            ref,live = Path(tmp)/"a.png",Path(tmp)/"b.png"
+            Image.new("RGB",(1280,720),"white").save(ref)
+            Image.new("RGB",(1280,720),"black").save(live)
+            anchors = [[5,50,80]]*3
+            with patch.object(regions,"field_hud",return_value=("same",anchors)):
+                regions.match_depot_navigation(live,ref)
+            for current in (("other",anchors), ("same",[anchors[0],[80,50,5],anchors[2]])):
+                with patch.object(regions,"field_hud",side_effect=[("same",anchors),current]):
+                    with self.assertRaises(RuntimeError):
+                        regions.match_depot_navigation(live,ref)
+            with patch.object(regions.time,"time",return_value=ref.stat().st_mtime+301), \
+                    patch.object(regions,"field_hud") as check:
+                with self.assertRaises(RuntimeError):
+                    regions.match_depot_navigation(live,ref)
+                check.assert_not_called()
+
     def test_regional_balance_keeps_display_precision_and_real_cap(self):
         for place, text, cap, risk in (
             ("valleyiv", "2206万/3000万", 30_000_000, "not_near_cap"),
