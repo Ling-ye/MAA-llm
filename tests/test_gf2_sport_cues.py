@@ -5,7 +5,8 @@ from pathlib import Path
 from PIL import Image, ImageDraw
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
-from gf2_sport_cues import bench_state, broadcast_side, new_boxing_turn, paired_controls
+from gf2_sport_cues import (bench_next_side, bench_recovery_side, bench_state, broadcast_side, new_boxing_turn,
+                            paired_controls, running_controls)
 
 
 def scoreboard():
@@ -18,6 +19,20 @@ def scoreboard():
 
 
 class SportCues(unittest.TestCase):
+    def test_running_requires_both_feet_and_the_live_scoreboard(self):
+        ref=scoreboard()
+        draw=ImageDraw.Draw(ref)
+        for x in (94,705):
+            draw.ellipse((x-40,320,x+40,400), "#ee8e0c")
+            draw.ellipse((x-9,341,x+9,379), "white")
+        self.assertTrue(running_controls(ref.copy(),ref))
+        for roi in [(76,342,112,380),(667,332,749,410),(383,15,439,50),(311,24,367,57)]:
+            bad=ref.copy()
+            ImageDraw.Draw(bad).rectangle(roi,"#9bdb00")
+            self.assertFalse(running_controls(bad,ref))
+        self.assertFalse(running_controls(ref.convert("L"),ref))
+        self.assertFalse(running_controls(ref,scoreboard()))
+
     def test_both_controls_and_same_event_required(self):
         ref = scoreboard()
         draw = ImageDraw.Draw(ref)
@@ -39,6 +54,12 @@ class SportCues(unittest.TestCase):
             ImageDraw.Draw(ready).ellipse(box, "#9bdb00")
             ImageDraw.Draw(tired).ellipse(box, "#666666")
         paused = tired.copy()
+        self.assertIsNone(bench_next_side(paused,ready))
+        self.assertEqual(bench_next_side(ready,ready,"left"),"right")
+        ahead=ready.copy()
+        ImageDraw.Draw(ahead).rectangle((690,273,720,298),"#9bdb00")
+        self.assertEqual(bench_next_side(ahead,ready,"left"),"left")
+        self.assertIsNone(bench_next_side(ahead,ready,"unknown"))
         ImageDraw.Draw(tired).ellipse((160,202,240,282), "#2661f0")
         for pic, expected in [(ready,"ready"),(tired,"exhausted"),(paused,None),
                               (ready,"ready"),(tired,"exhausted")]:
@@ -52,6 +73,14 @@ class SportCues(unittest.TestCase):
         self.assertIsNone(bench_state(mixed,ready,tired))
         self.assertIsNone(bench_state(paused,ready,paused))
         self.assertIsNone(bench_state(tired,ready,tired.resize((400,225))))
+        other=paused.copy()
+        ImageDraw.Draw(other).ellipse((560,202,640,282), "#2661f0")
+        self.assertEqual(bench_recovery_side(tired,ready,other),"left")
+        self.assertEqual(bench_recovery_side(other,ready,tired),"right")
+        self.assertIsNone(bench_recovery_side(paused,ready,other))
+        self.assertIsNone(bench_recovery_side(mixed,ready,other))
+        ImageDraw.Draw(other).ellipse((160,202,240,282), "#2661f0")
+        self.assertIsNone(bench_recovery_side(other,ready,tired))
 
     def test_broadcast_rejects_a_changed_icon_or_ambiguous_turn(self):
         left, right = scoreboard(), scoreboard()

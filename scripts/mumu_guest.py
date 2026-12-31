@@ -51,6 +51,8 @@ FIXED_TEXT = {HOME_SHOP: (HOME_SHOP_RECT, HOME_SHOP_POINT), ANNIVERSARY_BACK: (A
 
 
 FIXED_TEXT[GARDEN_BACK] = FIXED_TEXT[REST_BACK]
+SMART_CLOSE="gf2-smart-close"
+FIXED_TEXT[SMART_CLOSE]=((1780,33,1860,83),(1820,58))
 
 # The updated unobstructed home label varies by a few 195-level boundary
 # pixels. Its exact neutral bright core plus occupied 3x3 tiles are unchanged
@@ -92,7 +94,7 @@ def check_rest_order(original, live, xy, *, duty=False):
     import io
     from PIL import Image
     with Image.open(io.BytesIO(original)) as a, Image.open(io.BytesIO(live)) as b:
-        offset = (-52 if list(xy) == [1710,416] else 248) if duty else 0
+        offset = ({(1710,416):-52,(1710,864):396}.get(tuple(xy),248) if duty else 0)
         need(a.size == b.size == (1920, 1080) and list(xy) == [1710, 468+offset],
              "Unexpected daily order layout")
         for box in ((595,408+offset,1060,525+offset), (1600,434+offset,1822,498+offset),
@@ -382,6 +384,13 @@ def checked_png(data, anchor=None, profile="exact"):
         return list(dims),activity_text(x2-x1,y2-y1,anchor_lumas)
     if profile == COMMISSION_TEXT:
         return list(dims),commission_text(x2-x1,y2-y1,anchor_lumas)
+    if profile == SMART_CLOSE:
+        core={i for i,v in enumerate(anchor_lumas) if v>147}
+        need(287<=len(core)<=345 and all(22<=i%80<=61 and 9<=i//80<=38 and
+             abs(.72*abs(i%80-41.5)-abs(i//80-23.5))<6 for i in core),"Check smart close icon")
+        xs,ys=[i%80 for i in core],[i//80 for i in core]
+        return list(dims),dict(pixels=core,box=(min(xs),min(ys),max(xs),max(ys)),
+                               center=(sum(xs)/len(core),sum(ys)/len(core)),digest=pixel_mask_digest(core))
     return list(dims),anchor_digest.hexdigest()
 
 
@@ -544,11 +553,10 @@ def guard_replay(root, *, prestart_candidate=None):
 
 def guard_native_overlap(root, item, now):
     """Block an old input path from replaying an isolated native daily phase."""
-    from gf2_native import MANUAL_LEDGER, journal_root
-    from runner import game_day
+    from gf2_native import MANUAL_LEDGER, phase_path
     for phase, affected in MANUAL_LEDGER.items():
         if item in affected:
-            path = journal_root(root)/game_day(now)/f"{phase}.json"
+            path = phase_path(root,phase,now)
             need(not path.exists(), "native GF2 already owns this scope; review the original receipt")
 
 
@@ -605,6 +613,12 @@ def check_first_daily_supply(original, reviewed, live, xy=(1682,380), *, duty=Fa
     layouts = {(1682,380): (370, (1640,358,1735,403), ((1627,311,1770,345),(1627,553,1770,587),(1627,795,1770,829))), (1688,622): (612,(1640,600,1735,645), ((1627,311,1770,345),(1627,553,1770,587),(1627,795,1770,829))), (1688,588): (578, (1640,566,1735,609), ((1627,278,1770,311), (1627,520,1770,553)))}
     if duty:
         layouts = {(1682,380): (370, (1640,358,1735,403), ((1627,311,1770,345),(1627,553,1770,587),(1627,795,1770,829)))}
+    elif tuple(xy)==(1688,864):
+        from daily_vision import Frame
+        from gf2_coverage import squad_daily_button
+        need(squad_daily_button(Frame(original,"gf2"))==list(xy),
+             "Only the daily refresh supply can use the third row")
+        layouts[(1688,864)]=(854,(1640,842,1735,887),layouts[(1682,380)][2])
     need(tuple(xy) in layouts, "Unknown reviewed individual supply row")
     red_y, text_box, timer_boxes = layouts[tuple(xy)]
     import io
@@ -672,7 +686,19 @@ def unchanged_duty_objective(first, second):
     return r<6 and g<3 and b<1
 
 
-def same_weekly_dispatch(original, current):
+WEEKLY_DISPATCH_X = {5: 205, 10: 349, 15: 493, 25: 637}
+
+
+def weekly_dispatch_target(item, facts):
+    tier = facts.get("tier")
+    progress = facts.get("progress")
+    need(type(tier) is int and tier in WEEKLY_DISPATCH_X and item == f"dispatch-weekly-{tier}"
+         and type(progress) is int and tier <= progress <= 25 and facts.get("exact_weekly_tier_only") is True,
+         "Review the exact unlocked weekly dispatch tier")
+    return [WEEKLY_DISPATCH_X[tier], 827]
+
+
+def same_weekly_dispatch(original, current, tier=25):
     """The map pulses and timers tick, but the reviewed tier marks must not change."""
     import io
     from PIL import Image, ImageChops, ImageStat
@@ -681,16 +707,18 @@ def same_weekly_dispatch(original, current):
         first,last=a.convert("RGB"),b.convert("RGB")
         diff=ImageChops.difference(first,last)
         need(max(ImageStat.Stat(diff).mean)<8,"Dispatch map changed")
-        for box in ((64,732,360,775),(54,778,690,902),(607,787,671,872),(1620,795,1864,856)):
+        need(type(tier) is int and tier in WEEKLY_DISPATCH_X, "Unknown dispatch tier")
+        x = WEEKLY_DISPATCH_X[tier]
+        for box in ((64,732,360,775),(54,778,690,902),(x-30,787,x+34,872),(1620,795,1864,856)):
             area=diff.crop(box)
             need(max(ImageStat.Stat(area).mean)<9 and max(hi for lo,hi in area.getextrema())<55,
                  "Dispatch count, tier or control changed")
         for frame in (first,last):
-            badge=frame.crop((652,783,673,805))
+            badge=frame.crop((x+15,783,x+36,805))
             pixels=badge.load()
             colors=(pixels[x,y] for x in range(badge.width) for y in range(badge.height))
             need(sum(r>215 and 70<g<183 and b<89 for r,g,b in colors)>=200,
-                 "Missing weekly dispatch tier 25 reward marker")
+                 f"Missing weekly dispatch tier {tier} reward marker")
 
 
 def gesture(root, guest, action, receipt, xy, *, reviewed, navigation, item, authorize=require_execution):
@@ -757,7 +785,7 @@ def gesture(root, guest, action, receipt, xy, *, reviewed, navigation, item, aut
                 need(action == "tap" and not expected.get("navigation_anchor") and not duty_order.get("navigation_anchor")
                      and duty_order["identity"] == expected["identity"] and before["day"] == game_day(utcnow())
                      and stamp(expected["captured_at"]) >= stamp(duty_order["captured_at"])
-                     and before["facts"]["confirm_xy"] == list(xy) and list(xy) in ([1710,716], [1710,416]),
+                     and before["facts"]["confirm_xy"] == list(xy) and list(xy) in ([1710,716], [1710,416], [1710,864]),
                      "Review the same completed squad duty order")
             if item == "rest-room-order":
                 from mumu_daily import game_day
@@ -781,7 +809,7 @@ def gesture(root, guest, action, receipt, xy, *, reviewed, navigation, item, aut
             if item in ("squad-daily-supply", "squad-duty-supply"):
                 from mumu_daily import game_day
                 facts = before["facts"]
-                need(action == "tap" and list(xy) == facts.get("confirm_xy") and list(xy) in (([1682,380],) if item=="squad-duty-supply" else ([1682,380], [1688,588], [1688,622]))
+                need(action == "tap" and list(xy) == facts.get("confirm_xy") and list(xy) in (([1682,380],) if item=="squad-duty-supply" else ([1682,380], [1688,588], [1688,622], [1688,864]))
                      and (facts.get("product"), facts.get("source")) == (("要务补给·一","委托触发") if item=="squad-duty-supply" else ("每日补给·五","每日刷新"))
                      and facts.get("location") == ["班组","补给","分配中"] and facts.get("claim_all") is False
                      and facts.get("selected_claim_available") is True and before["day"] == game_day(utcnow())
@@ -797,10 +825,18 @@ def gesture(root, guest, action, receipt, xy, *, reviewed, navigation, item, aut
                 facts = before["facts"]
                 need(action == "tap" and list(xy) == [959,957] and not expected.get("navigation_anchor")
                      and before["day"] == game_day(utcnow()) and "stage" in before["screens"]
-                     and facts.get("stage") in ("每日要务III", "每日要务V") and facts.get("deployed") == 5
+                     and facts.get("stage") in ("每日要务I","每日要务III","每日要务V") and facts.get("deployed") == 5
                      and facts.get("objective") == "全部歼灭" and facts.get("no_extra_spend") is True
                      and facts.get("current_duty_and_existing_team") is True,
-                     "Review the existing five-person squad on the free duty III or V deployment")
+                     "Review the existing five-person squad on the supported free daily duty")
+                if facts["stage"]=="每日要务I":
+                    from gf2_coverage import duty_stage
+                    from daily_vision import Frame
+                    stage = before["screens"]["stage"]
+                    start_page = Frame(contained(root,stage["path"]).read_bytes(),"gf2")
+                    need(start_page.digest==stage["sha256"] and duty_stage(start_page)["stage"]==facts["stage"]
+                         and stamp(stage["captured_at"])<stamp(before["screens"]["primary"]["captured_at"]),
+                         "Review the original duty I stage before deployment")
                 deployment = proof(root, before["guest_proof"]["path"], "gf2", guest.cfg, stamp(before["at"]))
                 need(deployment["identity"] == expected["identity"] and "navigation_anchor" not in deployment
                      and deployment["frame"]["sha256"] == before["screens"]["primary"]["sha256"]
@@ -888,6 +924,16 @@ def gesture(root, guest, action, receipt, xy, *, reviewed, navigation, item, aut
                 used=load(contained(root,f"state/guest-steps/{key}.json"))
                 anchor=expected.get("navigation_anchor",{})
                 allowed=(([70,65],[20,20,120,110]),([1244,813],[780,460,1360,857]),([1254,1002],[1210,981,1297,1031]))
+                if list(xy)==[1820,58]:
+                    need(anchor.get("profile")==SMART_CLOSE,"Use the smart menu close control")
+                    from daily_vision import Frame
+                    for raw in (contained(root,expected["frame"]["path"]).read_bytes(),guest.capture()[1]):
+                        menu=Frame(raw,"gf2")
+                        menu.reject_prompt()
+                        menu.one("智能导航光屏",(466,39,832,113))
+                        menu.one("活动层",(663,251,906,369))
+                        menu.one("好友",(792,564,959,691))
+                    allowed+=(([1820,58],list(FIXED_TEXT[SMART_CLOSE][0])),)
                 need(result==seal(result) and used==seal(used) and result["item"]==used["item"]=="cooking"
                      and result["original_probe"]==used["probe_sha256"]==key and expected["identity"]==origin["identity"]
                      and old["day"]==game_day(utcnow()) and action=="tap"
@@ -974,6 +1020,22 @@ def gesture(root, guest, action, receipt, xy, *, reviewed, navigation, item, aut
                 _, current_digest = checked_png(image,anchor["rect"])
                 need(current_digest == anchor["pixel_sha256"],
                      "reviewed navigation anchor changed; capture a new frame")
+        elif item == "dispatch-stored-puzzle":
+            from daily_vision import Frame
+            from gf2_coverage import stored_puzzle
+            from mumu_daily import game_day
+            storage=proof(root,before["guest_proof"]["path"],"gf2",guest.cfg,stamp(before["at"]))
+            facts=before["facts"]
+            need(action=="tap" and list(xy)==facts.get("confirm_xy")==[1240,820]
+                 and storage==expected and before["day"]==game_day(utcnow())
+                 and storage["frame"]["sha256"]==before["screens"]["primary"]["sha256"]
+                 and facts["selected_method"]=="快速取出调度室储存情报拼图",
+                 "Original free storage reservation required")
+            original=contained(root,storage["frame"]["path"]).read_bytes()
+            need(sha(original)==storage["frame"]["sha256"],"Storage reference changed")
+            quote=stored_puzzle(Frame(original,"gf2"))
+            need(quote==stored_puzzle(Frame(image,"gf2")) and all(facts.get(k)==v for k,v in quote.items()),
+                 "Storage amount, balance or selected option changed")
         elif item == "tea":
             from gf2_tea import check_confirmation
             need(action == "tap", "Tea only accepts a reviewed tap")
@@ -995,28 +1057,27 @@ def gesture(root, guest, action, receipt, xy, *, reviewed, navigation, item, aut
                  "Meal evidence changed")
             check_meal_invite(raw,reviewed_frame)
             check_meal_invite(raw,image)
-        elif item == "dispatch-weekly-25":
+        elif item and item.startswith("dispatch-weekly-"):
             from mumu_daily import game_day, period
             facts=before["facts"]
             weekly=proof(root,before["guest_proof"]["path"],"gf2",guest.cfg,stamp(before["at"]))
-            need(action=="tap" and list(xy)==facts.get("confirm_xy")==[637,827]
-                 and facts.get("tier")==facts.get("progress")==25 and facts.get("exact_weekly_tier_only") is True
+            need(action=="tap" and list(xy)==facts.get("confirm_xy")==weekly_dispatch_target(item,facts)
                  and weekly["identity"]==expected["identity"]==ident
                  and not weekly.get("navigation_anchor") and not expected.get("navigation_anchor")
                  and weekly["frame"]["sha256"]==before["screens"]["primary"]["sha256"]
                  and before["day"]==game_day(utcnow()) and row["period"]==period(item,utcnow())
                  and stamp(expected["captured_at"])>=stamp(weekly["captured_at"])
                  and 0<=(utcnow()-stamp(before["at"])).total_seconds()<=600,
-                 "Review the original weekly 25/25 dispatch reward")
+                 "Review the original weekly dispatch reward")
             raw=contained(root,weekly["frame"]["path"]).read_bytes()
             approved=contained(root,expected["frame"]["path"]).read_bytes()
             need(sha(raw)==weekly["frame"]["sha256"] and sha(approved)==expected["frame"]["sha256"],
                  "Dispatch evidence changed")
-            same_weekly_dispatch(raw,approved)
-            same_weekly_dispatch(raw,image)
-        elif item == "breakthrough-sweep" and before["facts"].get("stage")=="异维构象VII" and "higher" in before["screens"]:
+            same_weekly_dispatch(raw,approved,facts["tier"])
+            same_weekly_dispatch(raw,image,facts["tier"])
+        elif item == "breakthrough-sweep":
             from mumu_daily import game_day
-            from gf2_study_review import same_breakthrough
+            from gf2_study_review import TIERS, check_top_quote, same_breakthrough, sweep_evidence
             sweep=proof(root,before["guest_proof"]["path"],"gf2",guest.cfg,stamp(before["at"]))
             facts=before["facts"]
             need(action=="tap" and list(xy)==facts.get("confirm_xy") and len(xy)==2
@@ -1025,8 +1086,7 @@ def gesture(root, guest, action, receipt, xy, *, reviewed, navigation, item, aut
                  and stamp(expected["captured_at"])>=stamp(sweep["captured_at"])
                  and 0<=(utcnow()-stamp(before["at"])).total_seconds()<=300
                  and sweep["frame"]["sha256"]==before["screens"]["primary"]["sha256"]
-                 and {"stage","higher"} <= before["screens"].keys()
-                 and facts.get("stage")=="异维构象VII" and facts.get("cost_per_run")==20
+                 and sweep_evidence(facts.get("stage"),before["screens"]) and facts.get("cost_per_run")==20
                  and type(facts.get("runs")) is int and 1<=facts["runs"]<=12
                  and facts["cost"]==20*facts["runs"]<=facts["stamina"],
                  "Review highest available tier, exact cost and original sweep reservation")
@@ -1034,8 +1094,10 @@ def gesture(root, guest, action, receipt, xy, *, reviewed, navigation, item, aut
             approved=contained(root,expected["frame"]["path"]).read_bytes()
             need(sha(raw)==sweep["frame"]["sha256"] and sha(approved)==expected["frame"]["sha256"],
                  "Breakthrough proof changed")
-            same_breakthrough(raw,approved,xy)
-            same_breakthrough(raw,image,xy)
+            if facts["stage"]==TIERS[1]:
+                check_top_quote(root,before,raw)
+            same_breakthrough(raw,approved,xy,facts["stage"])
+            same_breakthrough(raw,image,xy,facts["stage"])
         elif item == "targeted-study" and sha(image) != expected["frame"]["sha256"]:
             from gf2_study_review import same_confirmation
             original = contained(root, expected["frame"]["path"]).read_bytes()
@@ -1066,6 +1128,10 @@ def gesture(root, guest, action, receipt, xy, *, reviewed, navigation, item, aut
             check_event_frame(item, reserved_frame, image, xy)
         elif item == "squad-duty-order":
             reserved_frame = contained(root, duty_order["frame"]["path"]).read_bytes()
+            if list(xy)==[1710,864]:
+                from daily_vision import Frame
+                from gf2_coverage import lower_duty_order
+                lower_duty_order(Frame(reserved_frame,"gf2"))
             check_rest_order(reserved_frame, contained(root, expected["frame"]["path"]).read_bytes(), xy, duty=True)
             check_rest_order(reserved_frame, image, xy, duty=True)
         elif item in ("squad-daily-supply","squad-duty-supply"):
@@ -1074,6 +1140,10 @@ def gesture(root, guest, action, receipt, xy, *, reviewed, navigation, item, aut
         elif item == "squad-duty":
             check_duty_deployment(contained(root, deployment["frame"]["path"]).read_bytes(),
                                   contained(root, expected["frame"]["path"]).read_bytes(), image)
+        elif (item and key_format(item) and not material_batch
+              and before["facts"].get("activity_scope",{}).get("difficulty")=="挑战模式·上篇"):
+            from gf2_challenge import check_start
+            check_start(root,before,expected,image,xy,utcnow())
         elif not reviewed_native:
             need(sha(image) == expected["frame"]["sha256"],
                  "guest state or frame changed; capture and review again")
@@ -1107,7 +1177,7 @@ def gesture(root, guest, action, receipt, xy, *, reviewed, navigation, item, aut
         elif item == "cooking":
             need(game_day(utcnow()) == before["day"], "Cooking day changed before submission")
             key_probe = meal_probe
-        elif item == "breakthrough-sweep" and before["facts"].get("stage")=="异维构象VII" and "higher" in before["screens"]:
+        elif item == "breakthrough-sweep":
             need(game_day(utcnow()) == before["day"], "Breakthrough day changed before submission")
             key_probe = sweep
         if item == "breakthrough-sweep" and "dot_intent" in before["facts"]:
@@ -1115,7 +1185,9 @@ def gesture(root, guest, action, receipt, xy, *, reviewed, navigation, item, aut
             verify_dot_sweep(root, utcnow(), before)
         if item == "squad-duty":
             key_probe = deployment
-        elif item == "dispatch-weekly-25":
+        elif item and item.startswith("dispatch-weekly-"):
+            need(row["period"]==period(item,utcnow()) and before["day"]==game_day(utcnow()),
+                 "Dispatch period changed before submission")
             key_probe = weekly
         elif item in ("squad-daily-supply","squad-duty-supply"):
             key_probe = supply
@@ -1261,6 +1333,32 @@ def frontline_once(root,guest,ref,authorize):
         return dict(submitted,reason=str(error),do_not_retry=True)
 
 
+def frontline_rows(root,guest,ref,authorize,limit):
+    """Each verified return is the only allowed starting page for the next row."""
+    from gf2_native import cycle_game_day
+    need(type(limit) is int and 1<=limit<=6,"Select up to six earned event rows")
+    if limit==1:
+        return frontline_once(root,guest,ref,authorize)
+    cycle=cycle_game_day()
+    claims=[]
+    for _ in range(limit):
+        try:
+            need(cycle_game_day()==cycle,"Check the Frontline reset")
+            result=frontline_once(root,guest,ref,authorize)
+            if result["status"]=="no_visible_first_claim":
+                return dict(result,claims=claims,probe=ref,game_action_performed=bool(claims))
+            if result["status"]!="verified":
+                return dict(result,claims=claims,do_not_retry=True)
+            need(result["probe"]!=ref and result["item"] not in (c["item"] for c in claims),
+                 "Unchanged Frontline page or repeated row")
+            claims.append(result)
+            ref=result["probe"]
+        except (RuntimeError,OSError,ValueError,KeyError,TypeError,subprocess.SubprocessError) as exc:
+            return dict(status="review_required",claims=claims,reason=str(exc),do_not_retry=True,
+                        game_action_performed=True if claims else None)
+    return dict(status="verified",points=claims[-1]["points"],claims=claims,probe=ref,game_action_performed=True)
+
+
 def main(argv=None, *, root=ROOT, load_config=config, command=run, authorize=require_execution):
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("action", choices=("probe","tap","swipe","ark-friend-step","acknowledge","source-daily-reward","source-free-claim","source-material-sweep","frontline-claim","cancel-echo-choice"))
@@ -1279,6 +1377,7 @@ def main(argv=None, *, root=ROOT, load_config=config, command=run, authorize=req
                    help="optional isolated dark control for a non-spending navigation tap")
     p.add_argument("--reason")
     p.add_argument("--friend-stage",choices=("friends","list","visit"))
+    p.add_argument("--max-rows",type=int,choices=range(1,7),help="Frontline only, one row by default")
     a=p.parse_args(argv)
     try:
         need(a.game in PACKAGES,"Endfield PC is not a MuMu guest; no ADB route enabled")
@@ -1286,6 +1385,7 @@ def main(argv=None, *, root=ROOT, load_config=config, command=run, authorize=req
         stop(root)
         guest=Guest(root,a.game,load_config(a.game),command=command)
         need(not a.friend_stage or a.action == "ark-friend-step", "Friend stage requires ark-friend-step")
+        need(a.max_rows is None or a.action=="frontline-claim","Row limit is for Frontline only")
         need(a.action in ("frontline-claim","cancel-echo-choice") or not (a.execute or a.reviewed_account_and_history),
              "Unexpected command flags")
         if a.action=="cancel-echo-choice":
@@ -1298,7 +1398,7 @@ def main(argv=None, *, root=ROOT, load_config=config, command=run, authorize=req
             need(a.execute and a.game=="gf2" and a.probe_proof and a.reviewed_frame and a.reviewed_account_and_history
                  and not (a.item or a.navigation or a.xy or a.reason or a.anchor) and a.anchor_profile=="exact",
                  "Review account, history, and the entire Frontline page before claiming its first row")
-            result=frontline_once(root,guest,a.probe_proof,authorize)
+            result=frontline_rows(root,guest,a.probe_proof,authorize,a.max_rows or 1)
         elif a.action == "probe":
             need(not (a.probe_proof or a.reviewed_frame or a.navigation or a.item or a.xy or a.reason),
                  "probe never accepts input arguments")
@@ -1324,7 +1424,7 @@ def main(argv=None, *, root=ROOT, load_config=config, command=run, authorize=req
                            navigation=a.navigation,item=a.item,authorize=authorize)
         print(json.dumps(result,ensure_ascii=False))
         return 3 if (result.get("status") in ("unknown_after_submission", "navigation_review_required")
-                     or a.action=="frontline-claim" and result.get("status")=="input_sent_effect_unverified") else 0
+                     or a.action=="frontline-claim" and result.get("status") in ("input_sent_effect_unverified","review_required")) else 0
     except (Blocked, OSError, ValueError, TypeError, KeyError, RuntimeError, AttributeError, ImportError, subprocess.SubprocessError, zlib.error) as exc:
         print(json.dumps({"status":"blocked","reason":str(exc),"game_action_performed":False},ensure_ascii=False))
         return 2

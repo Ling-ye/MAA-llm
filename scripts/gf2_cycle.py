@@ -57,8 +57,16 @@ NAV = {
     "enter-cooking": (([795,325,250,62],r"^美味烹调$"),),
     "enter-tea": (([795,325,250,62],r"^茶歇一刻\s*0\s*/\s*1$"),),
     "enter-squad": (HOME_CAMPAIGN, COMMISSION, ([896,640,69,47],r"^班组$")),
-    "enter-dispatch-production": (([690,75,208,54], r"^情报储备情况$"), ([60,280,150,40], r"^资源转化$"), ([60,195,150,45], r"^资源生产$")),
-    "enter-dispatch-gains": (([470,615,160,49], r"^调度考核$"), ([990,615,165,49], r"^调度商店$"), ([730,615,155,49], r"^调度收益$")),
+    "enter-dispatch-production": (([53,68,224,105], "^情报储备$"), ([53,256,228,115], "^资源转化$"), ([61,166,180,80], "^资源生产$")),
+    "enter-dispatch-gains": (([408,639,289,81], "^调度考核$"), ([981,615,238,80], "^调度商店$"), ([718,609,226,90], "^调度收益$")),
+    "enter-dispatch-exam": (([718,609,226,90], "^调度收益$"), ([981,615,238,80], "^调度商店$"), ([408,609,217,81], "^调度考核$")),
+    "enter-campaign": (COMMISSION, HOME_CAMPAIGN),
+    "enter-periodic": (ORDERS, ([14,84,309,84], "^日活跃度报酬$"), ([705,12,197,73], "^周期订单$")),
+    "enter-daily": (([705,12,197,73], "^周期订单$"), ([25,85,293,70], "^扩编实练$"),
+                    ([35,176,230,76], "^首领挑战$"), ORDERS),
+    "open-smart-screen": (HOME_CAMPAIGN, COMMISSION, HOME_FLOOR, ([896,640,69,47],r"^班组$")),
+    "open-smart-mail": (([527,39,245,78], "^智能导航光屏$"), ([581,562,111,97], "^班组$"),
+                        ([798,565,137,88], "^好友$"), ([1007,564,183,106], "^战役$")),
     "enter-cycle": (ORDERS, CYCLE_ENTRY),
     "dismiss-cycle-result": (END, END_CONFIRM),
     "return-cycle-home": (CYCLE_SETTING, START),
@@ -261,11 +269,17 @@ def require_cycle_preparation(root, now, ident, *, read=None, full=True):
         status = row.get("status")
         proof = row.get("after" if status == "verified" else "observation") or {}
         facts = proof.get("facts", {})
-        need(bool(ident) and status in {"verified", "observed_already_done"} and proof.get("guest_identity") == ident
+        same=proof.get("guest_identity")==ident
+        rechecked=None
+        if not same and item=="tea" and root and ident and status=="verified":
+            from gf2_tea_review import active_review
+            rechecked=active_review(root,row,now,ident)
+            same=rechecked is not None
+        need(bool(ident) and status in {"verified", "observed_already_done"} and same
              and (facts.get("effect_verified") is True if item == "tea" else
                   facts.get("active_meal_effect_reviewed") is True),
              "GF2 autonomous order: verify the active " + item + " on this guest first")
-        at = stamp(proof.get("at"))
+        at = rechecked or stamp(proof.get("at"))
         need(at <= now and cycle_game_day(at) == cycle_game_day(now) and
              (not approved or approved[-1] < at),
              "GF2 autonomous order: verify the drink before the meal on the same game day")
@@ -591,7 +605,7 @@ def main(argv=None):
                 def check():
                     stop(root)
                     need(guest.identity() == ident, "GF2 guest changed")
-                _,_,tasker,observe = native_session(root,src,guest,classifier=classify)
+                controller,_,tasker,observe = native_session(root,src,guest,classifier=classify)
                 if args.action == "run":
                     kwargs = {}
                     if args.session_review is not None:
@@ -615,6 +629,7 @@ def main(argv=None):
                     report = {"phase":args.phase,"facts":facts,"game_action_performed":False}
                 if args.action == "navigate":
                     recognition = None
+                    target = TARGETS.get(args.phase)
                     if args.phase in TEMPLATE_NAV:
                         file, name = TEMPLATE_NAV[args.phase]
                         source = definition(src/file)[name]
@@ -626,7 +641,17 @@ def main(argv=None):
                             recognition = {k:source[k] for k in ("recognition","template","green_mask","order_by")}
                     else:
                         need(args.phase in NAV and facts["state"]=="ready", "Exact navigation anchor was not verified")
-                    report = {"phase":args.phase,"action_id":click_once(tasker,root,"DotGF2Navigation",NAV.get(args.phase,()),check,target=TARGETS.get(args.phase),recognition=recognition),
+                        if args.phase in ("open-smart-screen","open-smart-mail"):
+                            from gf2_coverage import smart_icon
+                            def icon():
+                                return smart_icon(controller.cached_image[:,:,:3][:,:,::-1],
+                                                  mail=args.phase=="open-smart-mail")
+                            x,y=icon()
+                            need(observe(args.phase)["state"]=="ready" and icon()==(x,y),"Smart screen changed")
+                            target=[x-1,y-1,2,2]
+                        elif args.phase.startswith("enter-dispatch-") or args.phase in ("enter-campaign","enter-periodic","enter-daily"):
+                            need(observe(args.phase)["state"]=="ready", "Page changed before navigation")
+                    report = {"phase":args.phase,"action_id":click_once(tasker,root,"DotGF2Navigation",NAV.get(args.phase,()),check,target=target,recognition=recognition),
                               "navigation_sent":True,"game_action_performed":False}
         print(("MAA_WORKFLOW_RESULT=" if args.workflow_output else "")+json.dumps(report,ensure_ascii=False))
         return 3 if report.get("status") in {"effect_unverified", "cycle_monitor_deferred"} else 0

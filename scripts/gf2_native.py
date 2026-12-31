@@ -24,7 +24,7 @@ ROOT_NODES = {
     "watering": ("活动层/planting.json", ("Planting-ClickWater",)),
 }
 READ_ONLY = ("dispatch-weekly", "dispatch-stored-puzzle", "tea", "cooking", "shop", "squad", "event-material", "breakthrough")
-ALL_PHASES = (*ROOT_NODES, *READ_ONLY, *gf2_bonus.PHASES)
+ALL_PHASES = (*ROOT_NODES, *READ_ONLY, *gf2_bonus.PHASES, "conquest-turn")
 MANUAL_LEDGER = {
     "dispatch": ("dispatch-collect", "dispatch-redispatch"),
     "dispatch-production": ("dispatch-production",),
@@ -321,6 +321,20 @@ def cycle_game_day(now=None):
             - timedelta(hours=5)).date().isoformat()
 
 
+def phase_path(root, phase, now):
+    """Preserve the 04:00 archive while binding activity chests to the 05:00 cycle."""
+    from runner import game_day
+    day = game_day(now)
+    regular = journal_root(root)/day/(phase+".json")
+    cycle = cycle_game_day(now)
+    if phase!="daily-rewards" or day==cycle or regular.exists():
+        return regular
+    prior = journal_root(root)/cycle/regular.name
+    if prior.exists():
+        return prior
+    return regular.with_name(f"daily-rewards-{cycle}.json")
+
+
 def verified_prestart_cancellation(root, path, original):
     from supervised_evidence import seal, stamp, verify_record_evidence
     marker = path.with_name("cycle-prestart-cancel.json")
@@ -518,6 +532,10 @@ def guard_pending(root, now=None, *, prestart_candidate=None):
                     continue
             if path.name == "mail.json" and mail_resolution(root,path,data):
                 continue
+            if data.get("phase")=="daily-rewards" and path.stem.startswith("daily-rewards"):
+                from gf2_activity_level import resolution
+                if resolution(root,path,data):
+                    continue
             if path.name == "dispatch.json" and dispatch_no_input_resolution(root,path,data):
                 continue
             if verified_prestart_cancellation(root, path, data):
@@ -543,7 +561,7 @@ def verified_scope(root, phase, now, binding):
     from supervised_evidence import contained, need, stamp
 
     root=Path(root).resolve()
-    path=journal_root(root)/game_day(now)/(phase+".json")
+    path=phase_path(root,phase,now)
     if phase not in ROOT_NODES or not path.is_file():
         return None
     data=json.loads(path.read_text("utf8"))
@@ -567,6 +585,16 @@ def verified_scope(root, phase, now, binding):
                     "receipt":path.relative_to(root).as_posix(), "no_repeat":True,
                     "facts":{"reward_verified":resolution == "mail_reward_received_returned",
                              "mailbox_empty_verified":False}}
+    if phase=="daily-rewards" and data.get("status")=="effect_unverified":
+        from gf2_activity_level import resolution
+        checked=resolution(root,path,data)
+        if checked:
+            need(data["game_day"]==game_day(now) and data["activity_cycle"]==cycle_game_day(now),
+                 "Previous activity cycle")
+            return {"phase":phase,"day":game_day(now),"status":checked["status"],
+                    "receipt":path.relative_to(root).as_posix(),"no_repeat":True,
+                    "facts":{"state":"claimed","activity":checked["activity"],"goal":80,
+                             "claimed_tiers":checked["claimed_tiers"]}}
     need((data.get("status"),data.get("phase"),data.get("game_day"),data.get("source_commit"),
           data.get("game_action_performed"))==("native_effect_verified",phase,game_day(now),PINS["gf2"][2],True),
          "No valid terminal GF2 native receipt")
@@ -600,6 +628,8 @@ def verified_scope(root, phase, now, binding):
         need(any(x[1]=="DotGF2CloseReward" for x in events),
              "Watering reward close not proven")
     if phase=="daily-rewards":
+        need(all(cycle_game_day(t)==cycle_game_day(now) for t,_ in frames),
+             "Daily rewards belong to another 05:00 cycle")
         need(type(after.get("activity")) is int and after["activity"]>=80 and after.get("goal")==80
              and after.get("claimed_tiers")==[20,40,60,80],"Daily reward evidence incomplete")
     if phase=="dispatch":
@@ -619,7 +649,8 @@ def run_native(root, phase, guest, src):
 
     with game_lock(root, "gf2"):
         stop(root)
-        path=journal_root(root)/game_day()/f"{phase}.json"
+        opened = utcnow()
+        path=phase_path(root,phase,opened)
         if phase == "dispatch" and path.is_file():
             if dispatch_no_input_resolution(root, path, json.loads(path.read_text("utf8"))):
                 path = path.with_name("dispatch-confirmed-no-input-retry.json")
@@ -632,6 +663,10 @@ def run_native(root, phase, guest, src):
         guard_pending(root)
         for item in MANUAL_LEDGER[phase]:
             old=load_record(root,"gf2",item,utcnow())
+            if phase=="daily-rewards" and game_day(opened)!=cycle_game_day(opened):
+                earlier = load_record(root,"gf2",item,opened-timedelta(hours=1))
+                if earlier and earlier.get("status")!="observed_ineligible":
+                    raise RuntimeError("Current activity cycle already has a manual receipt")
             if old and old.get("status") == "reviewed_no_submission" and phase == item == "dispatch-production":
                 from gf2_no_input import check_no_input
                 check_no_input(root, old["history"][0], utcnow())
@@ -667,6 +702,10 @@ def run_native(root, phase, guest, src):
                     "daily_gate_updated":False}
         record={"status":"reserved_no_replay","phase":phase,"game_day":game_day(),"source_commit":PINS["gf2"][2],
                 "guest":ident,"before":before,"before_image":before_shot,"events":[],"daily_gate_updated":False}
+        if phase=="daily-rewards":
+            record["activity_cycle"]=cycle_game_day(opened)
+            if phase_path(root,phase,utcnow())!=path:
+                raise RuntimeError("Check order reset before submitting")
         save(path,record,exclusive=True)
         events=[]
         class Sink(ContextEventSink):
@@ -675,7 +714,8 @@ def run_native(root, phase, guest, src):
                     events.append((detail.task_id,detail.name))
         sid=tasker.add_context_sink(Sink())
         def act(wrapper, expected):
-            if guest.identity()!=ident or game_day()!=record["game_day"]:
+            if (guest.identity()!=ident or game_day()!=record["game_day"]
+                    or (phase=="daily-rewards" and cycle_game_day()!=record["activity_cycle"])):
                 raise RuntimeError("GF2 guest or game date changed before a confirmation")
             job=tasker.post_task(wrapper,graph)
             try:
@@ -759,7 +799,7 @@ def main():
     code=0
     try:
         src=verify("gf2")
-        if args.phase in gf2_bonus.PHASES:
+        if args.phase in gf2_bonus.PHASES or args.phase=="conquest-turn":
             if args.action=="plan" and not args.execute:
                 gf2_bonus.native_nodes(src)
                 report=dict(status="plan",phase=args.phase,requires_private_opt_in=True,
@@ -768,7 +808,11 @@ def main():
                 from mumu_guest import Guest, config
                 require_execution("gf2")
                 validate_binding(src)
-                report=gf2_bonus.run(root,src,Guest(root,"gf2",config("gf2")),args.phase,args.probe_proof)
+                guest=Guest(root,"gf2",config("gf2"))
+                if args.phase=="conquest-turn":
+                    report=gf2_bonus.conquest_turn(root,src,guest,args.probe_proof)
+                else:
+                    report=gf2_bonus.run(root,src,guest,args.phase,args.probe_proof)
                 if report["status"] in ("effect_unverified","battle_failed"):
                     code=3
             else:

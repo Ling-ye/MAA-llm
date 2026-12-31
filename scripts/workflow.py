@@ -17,6 +17,21 @@ GF_NATIVE_PHASES = ("mail", "dispatch", "dispatch-production", "daily-rewards", 
 GF_NATIVE = {f"native-{phase}":{"id":f"native-{phase}","adapter":"gf2-native","phase":phase}
              for phase in GF_NATIVE_PHASES}
 GF_PROFILE_STEPS = {step["id"]:step for step in (
+    {"id":"earned-orders","adapter":"gf2-earned"},
+    {"id":"achievements","adapter":"gf2-earned"},
+    {"id":"boss-goals","adapter":"gf2-earned"},
+    {"id":"destiny-goals","adapter":"gf2-earned"},
+    {"id":"frontier-bounty","adapter":"gf2-earned"},
+    {"id":"frontier-goals","adapter":"gf2-earned"},
+    {"id":"sports-rewards","adapter":"gf2-earned"},
+    {"id":"frontier-raid-orders","adapter":"gf2-earned"},
+    {"id":"plant-rewards","adapter":"gf2-earned"},
+    {"id":"exercise-chests","adapter":"gf2-earned"},
+    {"id":"squad-second-daily","adapter":"gf2-earned"},
+    {"id":"squad-second-duty","adapter":"gf2-earned"},
+    {"id":"exercise-attack","adapter":"gf2-exercise"},
+    {"id":"dispatch-milestones","adapter":"gf2-dispatch"},
+    {"id":"dispatch-assessment","adapter":"gf2-dispatch"},
     {"id":"garden-daily","adapter":"gf2-garden"},
     {"id":"targeted-study","adapter":"gf2-ledger"},
     {"id":"rest-room-order","adapter":"gf2-ledger"},
@@ -140,6 +155,22 @@ def step_command(game, step, args, mode):
         if mode == "execute" and runnable(sid):
             return ["endfield_cloud.py","run","--step",sid,"--execute","--home-evidence",get("home_evidence")] + extra
         raise ValueError("This phase requires a reviewed CloudWeb adapter or supervised review")
+    if adapter == "gf2-exercise":
+        if (game!="gf2" or step!=GF_PROFILE_STEPS["exercise-attack"] or mode not in ("preview","execute")
+                or getattr(args,"xy",None) is not None):
+            raise ValueError("Review the five attack cards first")
+        return ["gf2_exercise.py"] + (["--probe-proof",get("probe_proof"),"--execute"] if execute else [])
+    if adapter == "gf2-earned":
+        if (game!="gf2" or step!=GF_PROFILE_STEPS.get(sid) or mode not in ("preview","execute")
+                or getattr(args,"xy",None) is not None):
+            raise ValueError("Orders require a reviewed list without manual coordinates")
+        return ["gf2_earned.py","--phase",sid] + (["--probe-proof",get("probe_proof"),"--execute"] if execute else [])
+    if adapter == "gf2-dispatch":
+        scripts = {"dispatch-milestones":"gf2_dispatch_week.py", "dispatch-assessment":"gf2_earned.py"}
+        if (game!="gf2" or sid not in scripts or step!=GF_PROFILE_STEPS[sid]
+                or mode not in ("preview","execute") or getattr(args,"xy",None) is not None):
+            raise ValueError("Dispatch requires a reviewed page without manual coordinates")
+        return [scripts[sid]] + (["--probe-proof",get("probe_proof"),"--execute"] if execute else [])
     if adapter == "gf2-garden":
         if (game != "gf2" or step != GF_PROFILE_STEPS["garden-daily"] or mode not in ("preview","execute")
                 or getattr(args,"xy",None) is not None):
@@ -238,6 +269,20 @@ def invoke(command, retry, read_only, call=subprocess.run, sleep=time.sleep):
                                          **({"diagnostics":diagnostics} if diagnostics else {})}
         sleep(retry["delay_seconds"])
     raise AssertionError("unreachable")
+
+
+def settle_gf2_activity(code, response):
+    """Handle only a level interruption from the operation that just returned."""
+    item=response.get("result",{})
+    if (code!=3 or item.get("phase")!="daily-rewards" or item.get("status")!="effect_unverified"
+            or not item.get("result_image") or item.get("do_not_retry") is not True):
+        return code,response
+    try:
+        from gf2_activity_level import complete
+        outcome=complete(runtime_root(),None,native=item)
+    except (ImportError, OSError, KeyError, ValueError, TypeError, RuntimeError, subprocess.SubprocessError) as exc:
+        return code,{**response,"level_review":str(exc)}
+    return 0,{**response,"native_status":item["status"],"result":outcome}
 
 
 def windows_sessions():
@@ -476,6 +521,14 @@ def main(argv=None):
                 if "回响计划" not in review["signins"]:
                     excluded.add("echo-plan-signin")
                 steps = result["steps"] = [s for s in result["steps"] if s["id"] not in excluded]
+                if any(s["id"].startswith("dispatch-weekly-") for s in steps):
+                    insert = next(i for i,s in enumerate(steps) if s["id"].startswith("dispatch-weekly-"))
+                    steps[:] = [s for s in steps if not s["id"].startswith("dispatch-weekly-")
+                                and s["adapter"]!="gf2-dispatch"]
+                    for name in ("dispatch-milestones","dispatch-assessment"):
+                        entry = GF_PROFILE_STEPS[name]
+                        steps.insert(insert, {**entry,"command":step_command("gf2",entry,a,"preview")})
+                        insert += 1
                 insert = next((i for i,s in enumerate(steps) if s["id"] in
                                {"daily-rewards","verify-complete","close-guest"}),len(steps))
                 extra = ["rest-room-order","dorm-recreation-rewards"]
@@ -516,6 +569,11 @@ def main(argv=None):
                         steps.insert(idx + int(anchor == "squad-duty"),
                                      {**entry, "command":step_command("gf2",entry,a,"preview")})
                 from gf2_garden_daily import plan as garden_plan
+                if not any(s["id"]=="earned-orders" for s in steps):
+                    idx = next((i for i,s in enumerate(steps) if s["id"]=="daily-rewards"),None)
+                    if idx is not None:
+                        entry = GF_PROFILE_STEPS["earned-orders"]
+                        steps.insert(idx,{**entry,"command":step_command("gf2",entry,a,"preview")})
                 result["garden"] = garden_plan()
                 if result["garden"]["enabled"]:
                     steps = result["steps"]
@@ -565,6 +623,8 @@ def main(argv=None):
                         flags.insert(0, "-E")  # The cloud clients may supply an incompatible NumPy on PYTHONPATH.
                     code,result = invoke([python,*flags,str(PROJECT/"scripts"/cmd[0]),*cmd[1:]],
                                          data["retry"],read_only)
+                    if a.game=="gf2" and a.mode=="execute" and step==GF_NATIVE["native-daily-rewards"]:
+                        code,result=settle_gf2_activity(code,result)
             result.update(game=a.game,step=a.step)
     except (OSError, ValueError, KeyError, TypeError, RuntimeError, subprocess.TimeoutExpired, subprocess.CalledProcessError) as exc:
         code,result = 2,{"status":"blocked","reason":str(exc)}

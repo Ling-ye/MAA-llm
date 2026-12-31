@@ -3,6 +3,58 @@ import io
 
 from supervised_evidence import contained, need, stamp
 
+TIERS = ("异维构象VII", "异维构象VIII")
+
+
+def sweep_evidence(stage, screens):
+    if stage == TIERS[0]:
+        return {"stage","higher"} <= screens.keys()
+    return stage == TIERS[1] and "stage" in screens
+
+
+def top_tier(frame):
+    """On the final card, confirm selection, three gold objectives and enabled auto."""
+    import numpy as np
+    frame.reject_prompt()
+    frame.one("决策构象", (12,65,316,228))
+    frame.one("08", (44,583,152,678))
+    frame.one(TIERS[1], (142,594,419,650))
+    frame.one("推荐等级55", (138,634,403,688))
+    frame.one("作战奖励", (813,438,1046,519))
+    frame.one("20",(1035,567,1121,627))
+    frame.one("自律",(817,616,972,691))
+    image = np.asarray(frame.image,dtype=int)
+    r,g,b = image.transpose(2,0,1)
+    gold = (r>165)&(g>105)&(g<226)&(r-b>65)
+    need(gold[581:602,42:792].sum()>930 and image[632:655,843:870].mean()>180
+         and all(110 <= gold[y-12:y+13,842:878].sum() <= 215 for y in (230,261,293)),
+         "Final stage not selected, sweep unavailable or objectives incomplete")
+    return TIERS[1]
+
+
+def check_top_quote(root, before, raw):
+    from daily_vision import Frame
+    from supervised_evidence import sha
+    facts = before["facts"]
+    evidence = before["screens"]["stage"]
+    payload = contained(root,evidence["path"]).read_bytes()
+    need(sha(payload)==evidence["sha256"] and stamp(evidence["captured_at"]) <
+         stamp(before["screens"]["primary"]["captured_at"]), "Changed stage or quote order")
+    stage = Frame(payload,"gf2")
+    need(top_tier(stage)==facts["stage"],"Wrong stage")
+    quote = Frame(raw,"gf2")
+    quote.reject_prompt()
+    quote.one("自律准备",(520,69,785,170))
+    quote.one("自律作战次数",(462,213,835,278))
+    quote.one(str(facts["runs"]),(552,272,731,322))
+    quote.one("消耗",(530,406,661,484))
+    quote.one(str(facts["cost"]),(649,406,750,483))
+    quote.one(str(facts["stamina"])+"/240",(1107,0,1234,80))
+    quote.one("取消",(371,522,566,622))
+    quote.one("确认",(722,525,906,617))
+    need(facts.get("no_refill") is True and facts.get("natural_only") is True,
+         "Only quoted natural stamina")
+
 
 def verify_dot_sweep(root, now, before, previous=None):
     """The cycle receipt alone doesn't prove that the confirmation was dismissed."""
@@ -20,8 +72,8 @@ def verify_dot_sweep(root, now, before, previous=None):
     need(selected_profile()["profile"] == AUTONOMOUS and before.get("guest_proof")
          and before["day"] == cycle_game_day(now)
          and before["screens"]["primary"]["sha256"] == grant["before"]["sha256"]
-         and {"stage", "higher"} <= before["screens"].keys()
-         and facts["stage"] == quote["stage"] == "异维构象VII"
+         and sweep_evidence(facts["stage"],before["screens"])
+         and facts["stage"] == quote["stage"]
          and facts["stamina"] == quote["remaining"] and facts["cost_per_run"] == quote["cost"] == 20
          and type(facts["runs"]) is int and facts["runs"] == grant["count"]
          and 1 <= facts["runs"] <= 12 and facts["cost"] == 20 * facts["runs"]
@@ -64,14 +116,16 @@ def verify_dot_sweep(root, now, before, previous=None):
             pending.extend(entry.get("history", []))
 
 
-def same_breakthrough(old, fresh, xy):
+def same_breakthrough(old, fresh, xy, stage=TIERS[0]):
     """Keep the entire confirmation, stage name and natural balance fixed."""
     from PIL import Image
     with Image.open(io.BytesIO(old)) as a, Image.open(io.BytesIO(fresh)) as b:
         need(a.size == b.size == (1920,1080) and 1190 <= xy[0] <= 1290 and 832 <= xy[1] <= 884,
              "Unsupported breakthrough confirmation")
         a,b=a.convert("RGB"),b.convert("RGB")
-        for box in ((365,144,1552,942),(76,727,356,844),(1632,38,1825,75)):
+        need(stage in TIERS,"Unsupported breakthrough stage")
+        label = (76,727,356,844) if stage==TIERS[0] else (76,890,356,1029)
+        for box in ((365,144,1552,942),label,(1632,38,1825,75)):
             need(a.crop(box).tobytes()==b.crop(box).tobytes(),"Breakthrough quote, stage or stamina changed")
         low,high=b.crop((1190,832,1290,884)).convert("L").getextrema()
         need(low<90 and high>190,"No active confirmation")

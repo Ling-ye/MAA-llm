@@ -215,6 +215,8 @@ class GF2Tests(unittest.TestCase):
         self.assertEqual(native("boss-sweep",info)["state"],"empty")
         info[2]=(bonus.COST[0],"消耗2/1")
         self.assertEqual(native("boss-sweep",info)["state"],"ready")
+        for roi,title in ((bonus.NO_RECORD[0],"挑战目标0/5"),(bonus.ADVANCE[0],"进阶至下一层级")):
+            self.assertEqual(native("boss-sweep",info+[(roi,title)])["state"],"review_tier")
         self.assertEqual(native("boss-sweep",info+[([0,85,371,119],"选择首领")])["state"],"unknown")
         self.assertEqual(native("boss-sweep",info+[(bonus.DANGER[0],"购买")])["state"],"stop")
 
@@ -248,6 +250,51 @@ class GF2Tests(unittest.TestCase):
         self.assertTrue(all(graph[k]["action"]=="DoNothing" and not graph[k]["next"] for k in outcomes))
         self.assertNotIn("again",str(graph))
 
+    def test_conquest_needs_actionable_turn_and_the_off_switch(self):
+        source={bonus.AUTO:dict(action="Click",recognition="TemplateMatch",template="mock",
+                               order_by="Score",threshold=.8,green_mask=True),
+                **{name+"-通用战斗":dict(expected=["end"]) for name in ("任务完成","任务失败")}}
+        graph=bonus.battle_graph(bonus.conquest_nodes(source))
+        rule=graph[bonus.AUTO]
+        self.assertEqual(rule["recognition"],"And")
+        self.assertEqual(rule["all_of"][rule["box_index"]]["template"],"mock")
+        self.assertIn("行动结束",rule["all_of"][1]["expected"][0])
+        self.assertIn("开拓经验",rule["all_of"][0]["expected"][0])
+        objective=rule["all_of"][0]["expected"][0]
+        self.assertRegex("- 攻击首领获取开拓经验",objective)
+        self.assertRegex("攻击首领获取开拓经验",objective)
+        self.assertNotRegex("攻击首领获取挑战点数",objective)
+        self.assertEqual(rule["max_hit"],1)
+        self.assertEqual(source[bonus.AUTO]["recognition"],"TemplateMatch")
+        self.assertEqual(source["任务完成-通用战斗"]["expected"],["end"])
+
+    def test_drill_legacy_receipt_reserves_one_stage_and_duplicate_is_blocked(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder=Path(tmp)
+            def record(file,stage):
+                save(folder/(file+".json"),dict(phase="drill-battle",game_day=folder.name,
+                     reviewed=dict(stage=stage),status="battle_failed"),exclusive=True)
+            record("drill-battle","EW-01-1")
+            record("drill-battle-EW-01-2","EW-01-2")
+            self.assertEqual(set(bonus.drill_receipts(folder)),{"EW-01-1","EW-01-2"})
+            record("drill-battle-EW-01-1","EW-01-1")
+            with self.assertRaises(Blocked):
+                bonus.drill_receipts(folder)
+
+    def test_drill_rejects_mislabeled_receipts_and_keeps_unresolved_hold(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder=Path(tmp)
+            save(folder/"drill-battle-EW-01-1.json",dict(phase="drill-battle",game_day=folder.name,
+                 reviewed=dict(stage="EW-02-1"),status="reserved_no_replay"))
+            with self.assertRaises(Blocked):
+                bonus.drill_receipts(folder)
+            with patch.object(bonus,"drill_receipts",return_value={"EW-01-1":"a","EW-01-2":"b"}), \
+                    patch.object(bonus,"audit_one",side_effect=[dict(status="battle_failed"),
+                                                                dict(status="unresolved_no_replay")]):
+                out=bonus.audit(folder,"2026-12-25","drill-battle",NOW)
+                self.assertEqual(out["status"],"unresolved_no_replay")
+                self.assertEqual(out["stages"]["EW-01-1"]["status"],"battle_failed")
+
     def test_drill_deployment_stage_and_loss(self):
         hits=[(bonus.SQUAD[0],"部署人形"),(bonus.FULL[0],"4/5"),(bonus.START[0],"作战开始")]
         self.assertEqual(native("drill-battle",hits)["state"],"unknown")
@@ -258,6 +305,22 @@ class GF2Tests(unittest.TestCase):
         out=bonus.verified_result("drill-battle",start,["deployed"],fail)
         self.assertFalse(out["cleared"] or out["retry"])
         self.assertRaises(Blocked,bonus.verified_result,"drill-battle",start,["deployed"],dict(fail,stage="other"))
+
+    def test_drill_overview_counts_both_panels_and_separates_peak_level(self):
+        f=page(("周期订单",782,49),("扩编实练",98,127),("3/40",97,150),("首领挑战",107,210),
+               ("已挑战次数:1/3",132,241),("峰值推定",116,294),("激化等级:16/120",139,330),
+               ("逸趣导算",103,398),("逸趣导算进度:300/400",151,423),("当期实练奖励",413,218),
+               ("3/40",398,253),("激化实练奖励",408,288),("2/48",401,320))
+        self.assertEqual(gf.drill(f),dict(status="overview",current=3,remaining=37,enhanced=[2,48]))
+        summary=gf.periodic(f)
+        self.assertNotIn("peak",summary)
+        self.assertEqual(summary["peak_level"]["progress"],[16,120])
+        self.assertEqual(summary["enhanced"]["remaining"],46)
+        f._labels.append(Label("4/40",1,(396,248,405,255)))
+        with self.assertRaises(Blocked):
+            gf.drill(f)
+        with self.assertRaises(Blocked):
+            gf.periodic(f)
 
     def test_frontier_preview_and_paid_exclusion(self):
         labels=(("快速战斗",640,614),("50000",188,376),("80000",1111,376),("剩余补给：9/12",639,549))
@@ -277,6 +340,25 @@ class GF2Tests(unittest.TestCase):
         policy={"gift":{"recipient":"角色","item":"礼物","limit":4}}
         self.assertEqual(coverage.restricted_review("gf2","orders",info,policy)["review_gift"]["count"],2)
         self.assertFalse(coverage.restricted_review("gf2","orders",info,{})["premium_purchase"])
+
+    def test_duplicated_floor_title_keeps_both_goals_and_earned_signin(self):
+        f=page(("每日订单",615,49),("日活跃度报酬",114,126),("每日指标0/13",464,125),
+               ("0/80",236,192),("每日指标：活动层",578,231),("0/1",440,244),
+               ("在活动层中进行一次美味烹调",628,259),("每日指标：活动层",578,330),
+               ("0/1",440,345),("在活动层中绿意栽培浇水一次",629,358),
+               ("每日指标：签到",568,464),("1/1",440,479),("领取",1141,479))
+        info=gf.orders(f)
+        self.assertEqual(list(info["visible_goals"]),["美味烹调","绿意栽培浇水","签到"])
+        self.assertTrue(info["visible_rows"][-1]["claimable"])
+        self.assertEqual(info["unaccounted"],10)
+
+    def test_half_visible_footer_is_not_an_order(self):
+        labels=[("每日订单",615,49),("日活跃度报酬",114,126),("每日指标1/13",464,125),
+                ("20/80",236,192),("每日指标:契合度",578,294),("5/5",440,309),
+                ("领取",1141,308),("每日指标:休息室",578,592)]
+        self.assertEqual(gf.orders(page(*labels))["visible_goals"],{"契合度":[5,5]})
+        with self.assertRaises(Blocked):
+            gf.orders(page(*labels,("每日指标:作战",577,415)))
 
     def test_echo_exact_unique_target_only(self):
         info=gf.echo(page(("回响计划心智自选礼箱",610,125),("请在以上奖励中选择1项",621,500),

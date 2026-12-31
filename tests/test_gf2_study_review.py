@@ -23,6 +23,11 @@ class StudyTests(unittest.TestCase):
         xy=[1241,859]
         original=picture((10,12))
         same_breakthrough(original,picture((1870,26)),xy)
+        same_breakthrough(original,picture((1870,26)),xy,"异维构象VIII")
+        with self.assertRaises(Blocked):
+            same_breakthrough(original,picture((205,934)),xy,"异维构象VIII")
+        with self.assertRaises(Blocked):
+            same_breakthrough(original,original,xy,"异维构象IX")
         for pt in ((1750,56),(185,773),(960,427),(968,660),(1240,850)):
             with self.assertRaises(Blocked):
                 same_breakthrough(original,picture(pt),xy)

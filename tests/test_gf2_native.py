@@ -10,6 +10,25 @@ import gf2_native as gf
 
 
 class GF2NativeRecognition(unittest.TestCase):
+    def test_chests_keep_early_cycle_and_legacy_receipts(self):
+        now = datetime.fromisoformat("2026-12-31T04:50:00+08:00")
+        with tempfile.TemporaryDirectory() as work:
+            root = Path(work)
+            previous = gf.journal_root(root)/"2026-12-30"/"daily-rewards.json"
+            early = gf.phase_path(root,"daily-rewards",now)
+            current = gf.phase_path(root,"daily-rewards",now.replace(hour=5))
+            self.assertEqual(early.parent,current.parent)
+            self.assertNotEqual(early,current)
+            self.assertEqual(current.name,"daily-rewards.json")
+            previous.parent.mkdir(parents=True)
+            previous.touch()
+            self.assertEqual(gf.phase_path(root,"daily-rewards",now),previous)
+            self.assertEqual(gf.phase_path(root,"daily-rewards",now.replace(hour=5)),current)
+            current.parent.mkdir(parents=True)
+            current.touch()
+            self.assertEqual(gf.phase_path(root,"daily-rewards",now),current)
+            self.assertEqual(gf.phase_path(root,"dispatch",now).name,"dispatch.json")
+
     def test_natural_tick_needs_independent_progress_not_a_level_up(self):
         from gf2_study_review import check_natural_tick
         from supervised_evidence import Blocked

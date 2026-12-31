@@ -73,6 +73,22 @@ def cancel_echo(root, guest, probe, authorize):
         return dict(status="unknown_after_submission",reason=str(error),probe=ref,do_not_retry=True,game_action_performed=True)
 
 
+def duty_settlement(frame, stage, *, loot):
+    import re
+    codes={"每日要务I":"DW-1","每日要务III":"DW-3","每日要务V":"DW-5"}
+    need(stage in codes,"Unsupported daily duty")
+    frame.reject_prompt()
+    frame.one("任务完成",(811,54,1205,153))
+    frame.one(re.escape(codes[stage]+stage),(787,135,1231,197),.84)
+    need(not frame.find(".*(?:重新挑战|购买|复活|重试).*"),"Unexpected combat control")
+    if loot:
+        frame.one("作战奖励",(786,184,1227,530))
+        return frame.one("确认",(787,565,1258,702)).center
+    frame.one(r"指挥官等级\d+",(3,572,411,698))
+    need(not frame.find("确认|作战奖励"),"Unexpected result page")
+    return (920,676)
+
+
 def duty_result(order,banner):
     order.reject_prompt()
     banner.reject_prompt()

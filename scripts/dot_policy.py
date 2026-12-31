@@ -161,7 +161,7 @@ def quote(game, choice, view):
     if game == "gf2":
         need(view.get("cycle_verified") is True and view.get("study_verified") is True
              and view.get("highest_verified") is True and view.get("same_account") is True
-             and view.get("return_reviewed") is True and view.get("stage") == "异维构象VII"
+             and view.get("return_reviewed") is True and view.get("stage") in ("异维构象VII","异维构象VIII")
              and cost == 20 and value // cost <= 12,
              "Require the supported breakthrough quote after cycle confirmation")
     if game == "endfield":

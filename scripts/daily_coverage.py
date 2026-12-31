@@ -11,7 +11,9 @@ from supervised_evidence import Blocked, contained, need, stamp
 
 PAGES={
     "arknights":("annihilation","reception","chip-home"),
-    "gf2":("orders","periodic","drill","boss","peak","exercise","exercise-progress","frontier","cake","frontline","echo"),
+    "gf2":("orders","achievements","periodic","simulation","drill","boss","boss-roster","boss-deployment",
+           "boss-score","boss-goals","peak","exercise","exercise-progress","attack-list","plant-rewards","leisure",
+           "frontier","frontier-bounty","cake","frontline","frontline-full","echo","relic-warehouse","destiny-goals","dispatch-level"),
     "endfield":("medicine-notice","clue-storage","transfers","wallet","site","activity","weekly","overflow-card","signin-mail","quick-quote","gift-shelf"),
 }
 
@@ -37,9 +39,20 @@ def plan(game):
     if game=="gf2":
         from gf2_bonus import PHASES,enabled
         commands=[dict(item=k,enabled=enabled(k,p),
-                       command=f"gf2_native.py run --phase {k} --probe-proof <probe>") for k in PHASES]
+                       command=f"gf2_native.py run --phase {k} --probe-proof <probe>") for k in (*PHASES,"conquest-turn")]
         commands.append(dict(item="frontline",enabled=p.get("frontline_claims") is True,
                              command="mumu_guest.py frontline-claim --game gf2 --probe-proof <probe> --reviewed-frame --reviewed-account-and-history"))
+        limit=p.get("exercise_attack_limit")
+        commands.append(dict(item="exercise-attack",enabled=type(limit) is int and limit>0,
+                             command="workflow.py step --game gf2 --step exercise-attack --probe-proof <probe>"))
+        for name, key in (("frontier-bounty","frontier_rewards"),("frontier-goals","frontier_rewards"),
+                          ("sports-rewards","sports_rewards"),
+                          ("frontier-raid-orders","frontier_rewards"),("destiny-goals","destiny_goals"),
+                          ("boss-goals","boss_goals"),("achievements","achievements"),
+                          ("plant-rewards","plant_rewards"),("exercise-chests","exercise_rewards"),
+                          ("squad-second-daily","squad_second_daily"),("squad-second-duty","squad_second_duty")):
+            commands.append(dict(item=name,enabled=p.get(key) is True,
+                                 command=f"workflow.py step --game gf2 --step {name} --probe-proof <probe>"))
     if game=="endfield":
         commands=[dict(item="signin-mail",enabled=p.get("signin_mail") is True,
                        command="endfield_cloud.py signin-mail --home-evidence <frame>"),
@@ -98,9 +111,13 @@ def audit(root,game,now):
                                latest=rows[-1].get("result") if rows else None)
     if game=="gf2":
         from gf2_bonus import PHASES, audit as verify_phase
+        from gf2_earned import audit as verify_claims
+        from gf2_exercise import audit as verify_attacks
         from gf2_native import cycle_game_day
         day=cycle_game_day(now)
         items={k:verify_phase(root,day,k,now) for k in PHASES}
+        items.update(verify_claims(root,now))
+        items["exercise-attack"]=verify_attacks(root,now)
     if game=="endfield":
         from endfield_extras import audit_extra
         from maa_source import checkout

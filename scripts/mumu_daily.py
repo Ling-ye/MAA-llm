@@ -292,6 +292,17 @@ def load_record(root, game, item, now):
              "observed_ineligible", "unknown"), "invalid state; do not retry")
     from supervised_evidence import verify_record_evidence
     verify_record_evidence(root, record)
+    if game == "gf2" and item == RELIC_SUPPLY and record["status"] == "reserved":
+        from gf2_relic_review import reviewed, STATUS
+        if reviewed(root,record):
+            return seal(dict(record,status=STATUS,original=record["integrity_sha256"],
+                             reason="supply_control_still_visible_after_reopen",do_not_retry=True,
+                             reward_verified=False))
+    if game == "gf2" and item == "daily-free-box" and record["status"] == "reserved":
+        from gf2_box_review import reviewed
+        if reviewed(root, record):
+            return seal(dict(record,status="reviewed_effect",original=record["integrity_sha256"],
+                             sold_out_verified=False))
     if game == "gf2" and item == "tea-cake-earned" and record["status"] == "reserved":
         from gf2_cake_review import reviewed
         if reviewed(root, record):
@@ -400,11 +411,17 @@ def gf2_daily_completion(root, now, *, bind=None):
                "status": "unreviewed"}
         try:
             record = review_record(root, "gf2", item, now)
-            if item == "watering" and not record:
+            if item in ("watering","daily-rewards") and not record:
                 from gf2_native import verified_scope
-                watering = verified_scope(root, item, now, bound)
-                if watering:
-                    row.update(watering)
+                scope = verified_scope(root, item, now, bound)
+                if scope:
+                    if item=="daily-rewards":
+                        need(scope.get("phase")==item and scope.get("status") in
+                             ("native_effect_verified","activity_verified_after_level"),
+                             "Verify the independent daily activity receipt")
+                        results = scope["facts"]
+                        reward_progress = gf2_reward_result(dict(results,activity_goal=results["goal"]))
+                    row.update(scope)
                     rows.append(row)
                     continue
             if record is not None:
@@ -633,7 +650,7 @@ def duty_order_session(root, duty, obs):
     if (not renewed or facts.get("same_squad_and_account_reviewed") is not True
             or old["day"] != obs["day"] or old["binding"] != obs["binding"]
             or old["facts"].get("duty_completed_banner") is not True
-            or old["facts"].get("stage") != "每日要务V"):
+            or old["facts"].get("stage") not in ("每日要务I","每日要务V")):
         return False
     at = stamp(renewed["captured_at"])
     if not stamp(old["at"]) < at < stamp(obs["screens"]["primary"]["captured_at"]):
@@ -807,17 +824,17 @@ def specific_review(item, stage, data, record):
                  "reviewed event battle deadline passed; no alternative event")
     if item == "squad-duty" and stage == "reserve":
         need(data.get("guest_proof") and "stage" in data["screens"]
-             and f.get("stage") in ("每日要务III", "每日要务V") and f.get("deployed") == 5
+             and f.get("stage") in ("每日要务I", "每日要务III", "每日要务V") and f.get("deployed") == 5
              and f.get("objective") == "全部歼灭"
              and data["screens"]["stage"]["sha256"] != data["screens"]["primary"]["sha256"],
              "Review the exact daily duty and unchanged five-person deployment")
-    if item == "squad-duty" and before and before.get("stage") == "每日要务V":
+    if item == "squad-duty" and before and before.get("stage") in ("每日要务I","每日要务V"):
         shots = data["screens"]
         need(f.get("stage") == before["stage"] and data.get("guest_proof")
              and {"result", "reward", "primary"} <= shots.keys()
              and len({shots[k]["sha256"] for k in ("result", "reward", "primary")}) == 3
              and stamp(shots["result"]["captured_at"]) < stamp(shots["reward"]["captured_at"])
-             < stamp(shots["primary"]["captured_at"]), "Require duty V victory, loot, then completed banner")
+             < stamp(shots["primary"]["captured_at"]), "Require duty victory, loot, then completed banner")
     if item == "squad-duty-supply":
         need(f.get("location") == ["班组", "补给", "分配中"] and f.get("product") == "要务补给·一"
              and f.get("source") == "委托触发" and isinstance(f.get("item_reference"), str)
@@ -1100,7 +1117,7 @@ def mutate(root, game, item, action, review, reason, now, *, authorize=require_e
                 need(duty and duty.get("status") == "verified" and obs.get("guest_proof")
                      and duty_order_session(root, duty, obs)
                      and facts.get("label") == "每日指标：每日要务" and facts.get("progress") == "1/1"
-                     and facts.get("confirm_xy") in ([1710,716], [1710,416]) and integer(facts.get("orders_before")),
+                     and facts.get("confirm_xy") in ([1710,716], [1710,416], [1710,864]) and integer(facts.get("orders_before")),
                      "Need completed daily duty and its exact individual order")
             if item == "rest-room-order":
                 need(obs.get("guest_proof") and facts.get("confirm_xy") == [1710, 468]

@@ -1,0 +1,539 @@
+"""Collect earned GF2 rewards from a reviewed page. No purchases or team edits."""
+import argparse
+import json
+import re
+import time
+
+import mumu_guest as mg
+from daily_vision import Frame, guest_frame
+from gf2_locked import no_pending
+from gf2_native import cycle_game_day, journal_root
+from gf2_coverage import achievements, boss_goals, destiny_goals, orders, plant_rewards, exercise_progress, squad_second_day
+from gf2_coverage import frontier_bounty, frontier_goals, frontier_orders, RAID_TASKS
+from maa_source import verify
+from project_paths import require_execution, runtime_root
+from runner import game_day, game_lock
+from supervised_evidence import Blocked, need, save, seal, sha, stamp
+
+
+def yellow(frame, point):
+    x, y = point
+    pixels = frame.image.crop((x-38, y-12, x+38, y+12))
+    data = getattr(pixels, "get_flattened_data", pixels.getdata)()
+    need(sum(r>185 and 116<g<218 and b<98 for r,g,b in data) > 720, "Disabled reward")
+    return point
+
+
+def assessment(frame):
+    frame.reject_prompt()
+    frame.one("调度考核", (140,82,365,158))
+    frame.one("考核清单", (440,136,763,206))
+    frame.one("考核进度", (152,308,322,375))
+    name = frame.one("[一-龥·]{2,8}", (279,181,437,247)).text
+    count = frame.one("[0-3]/3", (346,306,453,377)).text
+    done = int(count[0])
+    rows = []
+    for i, title in enumerate(("等级提升", "心意赠礼", "作战记录")):
+        y = 234 + 102*i
+        frame.one(title, (440,y-30,649,y+26))
+        visible = frame.find("领取", (917,y-24,1096,y+43))
+        if visible:
+            need(len(visible) == 1, "Ambiguous assessment row")
+            a,b = map(int, frame.one("[0-9]+/[1-9][0-9]*", (663,y-25,782,y+26)).text.split("/"))
+            need(a == b, "Assessment objective incomplete")
+            yellow(frame, visible[0].center)
+            rows.append(title)
+    need(done + len(rows) <= 3, "Inconsistent assessment")
+    total = frame.find("领取", (167,471,433,562))
+    claimed = frame.find("已领取", (167,471,433,562))
+    need(len(total) + len(claimed) <= 1, "Conflicting assessment reward controls")
+    return dict(name=name, completed=done, rows=rows, total=bool(total), claimed=bool(claimed))
+
+
+def assessment_claim(frame):
+    state = assessment(frame)
+    if state["total"]:
+        need(state["completed"] == 3 and not state["rows"], "Complete the assessment first")
+        frame.one("已完成",(276,250,442,315))
+        frame.one("考核奖励",(149,367,345,418))
+        return state, yellow(frame, frame.one("领取",(167,471,433,562)).center)
+    need(state["rows"], "No earned assessment rewards")
+    hit = frame.one("一键领取", (833,479,1139,582))
+    return state, yellow(frame,hit.center)
+
+
+def reward_close(frame):
+    frame.reject_prompt()
+    frame.one("获得道具", (440,45,875,170))
+    return frame.one("点击空白处关闭", (410,553,892,707)).center
+
+
+def verify_assessment(before, after):
+    if before["total"]:
+        need(before["name"]==after["name"] and after["completed"]==3 and after["claimed"]
+             and not after["total"] and not after["rows"], "Check the final assessment reward")
+        return
+    need(before["rows"] and before["name"] == after["name"]
+         and after["completed"] == before["completed"] + len(before["rows"])
+         and not after["rows"], "Review assessment progression on the same member")
+
+
+def earned_orders(frame):
+    frame.reject_prompt()
+    state = orders(frame)
+    need(any(row["claimable"] for row in state["visible_rows"]), "No completed, unclaimed order in view")
+    control = frame.one("一{1,2}键领取",(934,608,1222,688))
+    return state, control.center
+
+
+def achievement_claim(frame):
+    state = achievements(frame)
+    need(state["available"] and state["claim_all"], "Select an earned achievement category first")
+    return state, frame.one("一{1,2}键领取",(968,615,1256,711)).center
+
+
+def boss_goal_claim(frame):
+    state=boss_goals(frame)
+    need(state["available"] and not state["claimed"],"No completed boss rating to claim")
+    return state,frame.one("领取",(954,147,1149,241)).center
+
+
+def destiny_claim(frame):
+    state=destiny_goals(frame)
+    need(state["earned"],"No completed upper challenge missions")
+    return state,frame.one("一{1,2}键领取",(971,605,1259,713)).center
+
+
+def sports_panel(frame):
+    frame.reject_prompt()
+    frame.one("奖励详情",(487,39,796,135))
+    tabs=("擂台挑战","运动转播站")
+    for name,x in zip(tabs,(369,932)):
+        frame.one(name,(x-157,133,x+164,216))
+    active=[]
+    for name,x in zip(tabs,(200,777)):
+        r,g,b=frame.image.getpixel((x,175))
+        if g>164 and r>125 and g-b>100:
+            active.append(name)
+    need(len(active)==1,"Review active sports tab")
+    return active[0]
+
+
+def sports_claim(frame):
+    tab=sports_panel(frame)
+    rows=[]
+    for control in frame.find("领取",(1053,231,1199,571)):
+        x,y=control.center
+        title=frame.one(r".+\([1-9]\d*/[1-9]\d*\)",(118,y-26,809,y+26))
+        name,count=title.text[:-1].rsplit("(",1)
+        value,goal=count.split("/")
+        need(value==goal and name not in rows and (
+             (tab=="擂台挑战" and re.fullmatch(r"训练.{1,9}一次|(?:卧推|跑步|拳击)挑战中挑战.{1,10}一次|任意海伦娜在.{2,4}挑战中同时战胜.{2,18}",name))
+             or (tab=="运动转播站" and re.fullmatch(r"已转播不同比赛3次|转播环节中触发任意道具[35]次",name))),
+             "Check sports objective and completed count")
+        rows.append(name)
+    need(rows,"No earned sports objectives")
+    return dict(tab=tab,rows=rows),frame.one("一{1,2}键领取",(834,557,1196,668)).center
+
+
+def influence_claim(frame):
+    state=frontier_goals(frame)
+    need(len(state["available"])==5,"Review the five unlocked influence rewards")
+    return state,frame.one("一{1,2}键领取",(942,633,1253,702)).center
+
+
+def raid_orders(frame):
+    state=frontier_orders(frame)
+    tasks=state["tasks"]
+    need(tasks.keys()==RAID_TASKS.keys(),"Review both suppression tasks")
+    key=next((k for k in RAID_TASKS if tasks[k]=="claimable"),None)
+    need(key,"No earned suppression task")
+    y=frame.one(RAID_TASKS[key],(188,202,630,505)).center[1]-15
+    return dict(key=key,tasks=tasks),frame.one("领取",(893,y-32,1080,y+32)).center
+
+
+def bounty_claim(frame):
+    state=frontier_bounty(frame)
+    need(state["available"] and state["claim_all"], "Review the visible bounty rows")
+    return state,frame.one("一{1,2}键领取",(986,621,1265,709)).center
+
+
+def check_amounts(phase,before,frame):
+    if phase=="frontier-raid-orders":
+        frame.one("15",(453,361,849,425))
+        frame.one("400" if before["key"]=="raid" else "50",(453,361,849,425))
+    if phase=="frontier-goals":
+        for n in (100,1500,30000):
+            frame.one(str(n),(177,351,1105,424))
+    if phase=="frontier-bounty":
+        coins={6000:150,12000:200,18000:250,25000:350,31000:500}
+        tiers=before["available"]
+        frame.one(str(10*len(tiers)),(410,363,908,421))
+        frame.one(str(sum(coins[t] for t in tiers)),(410,363,908,421))
+    if phase=="boss-goals":
+        frame.one(str(before["amount"]),(561,358,737,425))
+    if phase=="destiny-goals":
+        n=len(before["earned"])
+        for x,quantity in ((520,6000*n),(640,1000*n),(760,6000*n)):
+            frame.one(str(quantity),(x-49,365,x+49,418))
+
+
+def order_change(before, frame):
+    frame.reject_prompt()
+    after = orders(frame)
+    available = sum(row["claimable"] for row in before["visible_rows"])
+    need(available and after["total"] == before["total"]
+         and after["completed"] >= before["completed"] + available
+         and after["activity"] > before["activity"], "Orders or activity did not increase")
+    return after
+
+
+def plant_claim(frame):
+    rows = plant_rewards(frame)
+    tier = next((n for n in (7,30,60) if rows[n]["control"]),None)
+    need(tier is not None, "No earned plant reward")
+    return dict(tier=tier,value=rows[tier]["value"]), rows[tier]["control"]
+
+
+def second_daily(frame):
+    state = squad_second_day(frame)
+    return state,(1125,392)
+
+
+def second_duty(frame):
+    return squad_second_day(frame,duty=True),(1121,253)
+
+
+def check_first_supply(root, who, view, now, duty):
+    from mumu_daily import load_record
+    from gf2_coverage import squad_daily_button
+    from supervised_evidence import contained
+    old = load_record(root,"gf2","squad-duty-supply" if duty else "squad-daily-supply",now)
+    need(old and old["status"]=="verified" and
+         old["before"]["guest_identity"]==old["after"]["guest_identity"]==who,
+         "Verify the preceding day's supply on the same guest first")
+    pre = old["before"]
+    shot = pre["screens"]["primary"]
+    original = Frame(contained(root,shot["path"]).read_bytes(),"gf2")
+    need(original.digest==shot["sha256"], "Changed first supply")
+    if duty:
+        squad_second_day(original,duty=True,original=True)
+    else:
+        need(squad_daily_button(original)==[1688,864],"Need the original third-row offer")
+        original.one(r"(?:[01]?\d|2[0-3]):[0-5]\d:[0-5]\d",(1030,519,1221,564))
+    earned = old["after"]["screens"]["primary"]
+    post = Frame(contained(root,earned["path"]).read_bytes(),"gf2")
+    need(post.digest==earned["sha256"] and squad_second_day(post,duty=duty)==squad_second_day(view,duty=duty),
+         "Need a checked predecessor and a distinct second offer")
+
+
+def exercise_claim(frame):
+    import numpy as np
+    frame.reject_prompt()
+    info = exercise_progress(frame)
+    targets = []
+    for n,x in ((2,159),(4,289),(6,425)):
+        if info["tiers"][n]!="review":
+            continue
+        icon = np.asarray(frame.image.crop((x+10,598,x+37,628)),dtype=int)
+        r,g,b = icon.transpose(2,0,1)
+        need(120 <= ((r>205)&(g<170)&(g>77)&(b<90)).sum() <= 235,"Missing exercise marker")
+        targets.append((n,x))
+    need(targets,"No earned exercise chest")
+    return dict(points=info["points"],tickets=info["tickets"],tiers=[n for n,x in targets]), (targets[0][1],636)
+
+
+def result_for(phase, before, frame):
+    if phase=="sports-rewards":
+        need(sports_panel(frame)==before["tab"] and not frame.find("领取|一{1,2}键领取")
+             and frame.find(r".+\(\d+/\d+\)",(107,218,813,621)),"Check remaining sports rewards")
+        return dict(tab=before["tab"],cleared_rows=before["rows"])
+    if phase=="frontier-goals":
+        after=frontier_goals(frame)
+        need(before["available"]==after["claimed"] and not after["available"],
+             "Verify every influence reward")
+        return after
+    if phase=="frontier-raid-orders":
+        after=frontier_orders(frame)
+        expected=dict(before["tasks"])
+        expected[before["key"]]="claimed"
+        need(after["tasks"]==expected,"Check the exact suppression task and other row")
+        return after
+    if phase=="frontier-bounty":
+        after=frontier_bounty(frame)
+        need(all(before[k]==after[k] for k in ("zone","points","target"))
+             and before["available"] and not after["claim_all"] and not after["available"]
+             and set(before["claimed"]+before["available"])==set(after["claimed"]),
+             "Verify separate same-district bounty checks")
+        return after
+    if phase=="destiny-goals":
+        after=destiny_goals(frame)
+        need(before["earned"] and not after["earned"] and set(after["visible"]) & set(before["visible"]),
+             "Check LT chapter rewards")
+        return after
+    if phase=="boss-goals":
+        after=boss_goals(frame)
+        need(before["goal"]!=after["goal"] or after["claimed"], "Boss goal still available")
+        return after
+    if phase=="achievements":
+        after = achievements(frame)
+        need(after["title"]==before["title"] and after["limit"]==before["limit"]
+             and after["score"]>=before["score"]+before["available"]
+             and not after["claim_all"] and not after["available"], "Review the same achievement tab")
+        return after
+    if phase in ("squad-second-daily","squad-second-duty"):
+        return squad_second_day(frame,after=True,duty=phase=="squad-second-duty")
+    if phase=="plant-rewards":
+        after = plant_rewards(frame)[before["tier"]]
+        need(after["claimed"] and after["value"]==before["value"] and not after["control"],
+             "Check the same planting reward")
+        return after
+    if phase=="exercise-chests":
+        after = exercise_progress(frame)
+        need(before["points"]==after["points"] and before["tickets"]==after["tickets"]
+             and all(after["tiers"][n]=="claimed" for n in before["tiers"]),
+             "Review remaining exercise markers")
+        return after
+    after = assessment(frame)
+    verify_assessment(before,after)
+    return after
+
+
+READERS = {"assessment":assessment_claim,"earned-orders":earned_orders,"achievements":achievement_claim,
+           "sports-rewards":sports_claim,
+           "frontier-goals":influence_claim,"frontier-raid-orders":raid_orders,
+           "boss-goals":boss_goal_claim,"destiny-goals":destiny_claim,"frontier-bounty":bounty_claim,
+           "plant-rewards":plant_claim,"exercise-chests":exercise_claim,
+           "squad-second-daily":second_daily, "squad-second-duty":second_duty}
+
+
+def pending_result(root, day, key, who, phase):
+    need(re.fullmatch("[0-9a-f]{24}",key), "Invalid assessment id")
+    path = journal_root(root)/day/(phase+"-"+key+".json")
+    record = mg.load(path)
+    need(record == seal(record) and record["phase"] == phase
+         and record["status"] == "effect_unverified" and record["game_day"] == day
+         and record["identity"] == who and record["reward"]["probe"]
+         and sha(json.dumps(record["before"],sort_keys=True).encode("utf8"))[:24] == key,
+         "Original submitted assessment required")
+    first, before = guest_frame(root, record["current"]["probe"], "gf2", mg.utcnow(), archive=True)
+    hit, reward = guest_frame(root, record["reward"]["probe"], "gf2", mg.utcnow(), archive=True)
+    need(first["identity"] == who == hit["identity"]
+         and READERS[phase](before)[0] == record["before"]
+         and stamp(first["captured_at"]) < stamp(hit["captured_at"])
+         and hit["frame"] == record["reward"]["frame"], "Assessment evidence changed")
+    if record.get("dismiss_requested"):
+        settled=record["settled_reward"]
+        doc,shown=guest_frame(root,settled["probe"],"gf2",mg.utcnow(),archive=True)
+        need(doc["identity"]==who and doc["frame"]==settled["frame"]
+             and stamp(doc["captured_at"])>=stamp(hit["captured_at"]), "Changed reward after submission")
+        reward_close(shown)
+        check_amounts(phase,record["before"],shown)
+    return path, record, reward
+
+
+def run(root, ref, resume=None, *, expected=None, phase="assessment"):
+    need(phase in READERS,"Unsupported reward")
+    daily = phase=="earned-orders"
+    require_execution("gf2")
+    verify("gf2")
+    options = {"exercise-chests":"exercise_rewards","plant-rewards":"plant_rewards","achievements":"achievements",
+               "sports-rewards":"sports_rewards",
+               "frontier-goals":"frontier_rewards","frontier-raid-orders":"frontier_rewards",
+               "boss-goals":"boss_goals","destiny-goals":"destiny_goals","frontier-bounty":"frontier_rewards",
+               "squad-second-daily":"squad_second_daily","squad-second-duty":"squad_second_duty"}
+    supply = phase in ("squad-second-daily","squad-second-duty")
+    duty = phase=="squad-second-duty"
+    if phase in options and not resume:
+        from daily_coverage import profile
+        option = options[phase]
+        need(profile("gf2").get(option) is True,"Enable this reward in the private profile")
+    guest = mg.Guest(root,"gf2",mg.config("gf2"))
+    with game_lock(root,"gf2"):
+        day = game_day()
+        doc, reviewed = guest_frame(root,ref,"gf2",mg.utcnow())
+        who = doc["identity"]
+        cycle = cycle_game_day(stamp(doc["captured_at"]))
+        need(not daily or (not resume and cycle == cycle_game_day()), "Check the current order period")
+
+        def check():
+            mg.stop(root)
+            need(game_day()==day and guest.identity()==who, "Day or guest changed")
+            need(not daily or cycle == cycle_game_day(), "Order reset during visit")
+            if phase.startswith("frontier-"):
+                from gf2_modes import frontier_phase
+                need(frontier_phase(mg.utcnow())[0]=="征讨期","Review the current Frontier phase")
+            if phase=="sports-rewards":
+                from gf2_modes import review_modes
+                need("sports" in review_modes(mg.utcnow()),"Sports event closed")
+
+        def capture(delay=0):
+            time.sleep(delay)
+            shot = guest.capture()
+            need(shot[0]==who and day==game_day(), "Game changed during capture")
+            evidence = mg.record_frame(root,shot)
+            return evidence, Frame(shot[1],"gf2")
+
+        def press(xy, image):
+            check()
+            need(0 <= (mg.utcnow()-stamp(image["captured_at"])).total_seconds() < 15, "Stale control")
+            guest.adb("shell","input","tap", *(str(round(p*1.5)) for p in xy))
+
+        if resume:
+            path, record, hit = pending_result(root,day,resume,who,phase)
+            before = record["before"]
+            if not record.get("dismiss_requested"):
+                reward_close(reviewed)
+                prize, frame = capture()
+                cards = (372,290,910,420)
+                need(hit.image.crop(cards).tobytes() == reviewed.image.crop(cards).tobytes()
+                     == frame.image.crop(cards).tobytes(), "Original reward changed")
+        else:
+            no_pending(root)
+            inspect = READERS[phase]
+            before, point = inspect(reviewed)
+            if supply:
+                check_first_supply(root,who,reviewed,mg.utcnow(),duty)
+            need(expected is None or before == expected, "Assessment member changed")
+            current, live = capture()
+            fresh, xy = inspect(live)
+            if supply:
+                from supervised_evidence import contained
+                old=contained(root,doc["frame"]["path"]).read_bytes()
+                new=contained(root,current["frame"]["path"]).read_bytes()
+                mg.check_first_daily_supply(old,old,new,[1682,380] if duty else [1688,588],duty=duty)
+            need(fresh == before and max(abs(a-b) for a,b in zip(xy,point)) <= 4, "Reward changed")
+            need(mg.proof(root,ref,"gf2",guest.cfg,mg.utcnow())==doc,"Review changed")
+            key = sha(json.dumps(before,sort_keys=True).encode("utf8"))[:24]
+            if daily:
+                key = str(before["completed"])
+            path = journal_root(root)/(cycle if daily else day)/(phase+"-"+key+".json")
+            path.parent.mkdir(parents=True, exist_ok=True)
+            record = dict(phase=phase, game_day=day, identity=who, status="reserved_no_replay",
+                          reviewed=ref, before=before, current=current)
+            check()
+            save(path,record,exclusive=True)
+            press(xy,current)
+            prize, frame = capture(2.6)
+            record.update(reward=prize,status="effect_unverified")
+            save(path,record)
+            if daily:
+                check()
+                after = order_change(before,frame)
+                record.update(status="verified",after=after)
+                save(path,record)
+                return dict(status="verified",before=before,after=after,probe=prize["probe"])
+        if not record.get("dismiss_requested"):
+            if not frame.find("获得道具",(440,45,875,170)):
+                prize, frame = capture(1)
+            dismiss = reward_close(frame)
+            check_amounts(phase,before,frame)
+            record.update(dismiss_requested=True, settled_reward=prize)
+            save(path,record)
+            press(dismiss,prize)
+        check()
+        post, frame = capture(1.5)
+        if "after_image" in record:
+            record.setdefault("previous_reads",[]).append(record["after_image"])
+        record["after_image"] = post
+        save(path,record)
+        after = result_for(phase,before,frame)
+        if supply:
+            from gf2_coverage import supply_log_change
+            _,claim = guest_frame(root,record["current"]["probe"],"gf2",mg.utcnow(),archive=True)
+            after["log_amounts"]=supply_log_change(claim,frame)
+        record.update(after=after,status="verified")
+        save(path,record)
+        return dict(status="verified", before=before, after=after, probe=post["probe"])
+
+
+def collect(root, ref, resume=None):
+    result = run(root,ref,resume)
+    if not resume and result["after"]["total"] and result["after"]["completed"] == 3:
+        total = run(root,result["probe"],expected=result["after"])
+        total["objectives"] = result["before"]["rows"]
+        return total
+    return result
+
+
+def audit_claim(root, path, phase, now):
+    """Re-read the page and its return. Never infer completion from a tap."""
+    row=mg.load(path)
+    need(row==seal(row) and row["phase"]==phase, "Changed claim receipt")
+    if row["status"]!="verified":
+        return None
+    first,source=guest_frame(root,row["current"]["probe"],"gf2",now,archive=True)
+    origin,reviewed=guest_frame(root,row["reviewed"],"gf2",now,archive=True)
+    daily=phase=="earned-orders"
+    before=READERS[phase](source)[0]
+    # The initial assessment receipt covered earned rows only. Never infer a total claim.
+    legacy=(phase=="assessment" and set(row["before"])=={"name","completed","rows"})
+    if legacy:
+        need(before["rows"] and not before["total"] and not before["claimed"]
+             and "settled_reward" not in row and row["dismiss_requested"] is True,
+             "Unexpected early assessment shape")
+    recorded={k:before[k] for k in ("name","completed","rows")} if legacy else before
+    key=str(before["completed"]) if daily else sha(json.dumps(recorded,sort_keys=True).encode("utf8"))[:24]
+    at=stamp(first["captured_at"])
+    day=cycle_game_day(at) if daily else game_day(at)
+    need(first["identity"]==row["identity"]==origin["identity"] and row["game_day"]==game_day(at)
+         and first["frame"]==row["current"]["frame"] and stamp(origin["captured_at"])<=at
+         and path==journal_root(root)/day/f"{phase}-{key}.json"
+         and before==READERS[phase](reviewed)[0] and recorded==row["before"], "Claim origin changed")
+    overlay="reward" if legacy else "settled_reward"
+    for role in (("reward",) if daily else (overlay,"after_image")):
+        shot=row[role]
+        doc,frame=guest_frame(root,shot["probe"],"gf2",now,archive=True)
+        t=stamp(doc["captured_at"])
+        need(doc["identity"]==first["identity"] and doc["frame"]==shot["frame"] and at<t
+             and stamp(shot["captured_at"])==t and game_day(t)==row["game_day"]
+             and (not daily or cycle_game_day(t)==day),"Changed GF2 reward, day or guest")
+        at=t
+        if not daily and role==overlay:
+            reward_close(frame)
+            check_amounts(phase,before,frame)
+    after=order_change(before,frame) if daily else result_for(phase,before,frame)
+    if legacy:
+        after={k:after[k] for k in recorded}
+    if phase in ("squad-second-duty","squad-second-daily"):
+        from gf2_coverage import supply_log_change
+        amounts=supply_log_change(source,frame)
+        # Early daily supply receipts recorded only the two ticks. Still verify both log rows.
+        if phase!="squad-second-daily" or row["after"]!={"checked":2}:
+            after["log_amounts"]=amounts
+    need(json.loads(json.dumps(after))==row["after"],"Claim result changed for "+phase)
+    return after
+
+
+def audit(root, now):
+    results={}
+    for phase in READERS:
+        day=cycle_game_day(now) if phase=="earned-orders" else game_day(now)
+        files=sorted((journal_root(root)/day).glob(phase+"-*.json"))
+        rows=[audit_claim(root,p,phase,now) for p in files]
+        state="unattempted" if not rows else "unresolved_no_replay" if None in rows else "verified"
+        name="dispatch-assessment" if phase=="assessment" else phase
+        results[name]=dict(status=state,verified=sum(r is not None for r in rows))
+    return results
+
+
+if __name__ == "__main__":
+    p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument("--probe-proof")
+    p.add_argument("--phase",choices=READERS,default="assessment")
+    p.add_argument("--review-result", help="Review a submitted reward without repeating its claim")
+    p.add_argument("--execute",action="store_true")
+    args = p.parse_args()
+    if not args.execute:
+        print(json.dumps(dict(phase=args.phase,game_action_performed=False)))
+    else:
+        try:
+            need(args.probe_proof,"Review the current reward page first")
+            if args.phase!="assessment":
+                result = run(runtime_root(),args.probe_proof,args.review_result,phase=args.phase)
+            else:
+                result = collect(runtime_root(),args.probe_proof,args.review_result)
+            print(json.dumps(result,ensure_ascii=False))
+        except (Blocked, RuntimeError, ValueError, KeyError, OSError) as exc:
+            print(json.dumps(dict(status="review_required",reason=str(exc),do_not_retry=True),ensure_ascii=False))
+            raise SystemExit(2)

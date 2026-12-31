@@ -20,6 +20,8 @@ BOSS=([865,7,204,89],"^常规挑战$")
 TIER=([12,98,356,106],r"^当前层级\s*[1-9]/9$")
 COST=([923,576,332,54],r"^消耗\s*[0-3]/1$")
 BOSS_AUTO=([745,610,208,85],"^自律$")
+NO_RECORD=([901,294,361,75],r"^挑战目标\s*0/5$")
+ADVANCE=([933,343,336,133],"^进阶至下一层级$")
 READY=([452,70,370,106],"^自律准备$")
 CONFIRM=([671,505,293,112],"^确认$")
 REWARD_BASIS=([267,165,694,91],r"^将以难度.+获得过的最高点数计算奖励[：:]?$")
@@ -123,6 +125,8 @@ def classify(phase,scan):
         tier,cost=single(TIER),single(COST)
         if tier and cost:
             tickets=int(cost[-3])
+            if tickets and (single(NO_RECORD) or single(ADVANCE)):
+                return dict(state="review_tier",tier=tier,tickets=tickets)
             return dict(state="empty" if not tickets else "ready" if single(BOSS_AUTO) else "no_sweep",
                         tier=tier,tickets=tickets)
         return dict(state="unknown")
@@ -198,6 +202,70 @@ def session_settings(phase, now):
         return target
 
 
+CONQUEST_TURN=(([31,149,370,68],r"^[-－]?\s*攻击首领获取开拓经验$"),
+               ([1052,478,219,120],r"^行动结束$"))
+
+
+def conquest_nodes(nodes):
+    """The conquest toolbar can be visible before the first turn accepts input."""
+    from gf2_native import and_node
+    auto=nodes[AUTO]
+    need(auto["recognition"]=="TemplateMatch" and auto["green_mask"] is True and auto["action"]=="Click",
+         "Expected the pinned auto-off switch")
+    gate=and_node(CONQUEST_TURN,box_index=2)
+    gate["all_of"].append({k:auto[k] for k in ("recognition","template","threshold","green_mask","order_by")})
+    gate["all_of"][-1]["roi"]=[1055,10,66,59]
+    gate.update(action="Click",pre_delay=750)
+    finish="任务完成-通用战斗"
+    result={**nodes[finish],"expected":[*nodes[finish]["expected"],"^征讨(结束|完成|结算|结果)$","^挑战得分$"]}
+    return {**nodes,AUTO:gate,finish:result}
+
+
+def conquest_turn(root,src,guest,ref):
+    """Arm an already running raid. No deployment, ticket, replay or settlement actions."""
+    from gf2_locked import no_pending
+    from gf2_modes import frontier_phase
+    from gf2_native import native_session,cycle_game_day,guard_pending
+    from mumu_guest import stop,utcnow,proof,record_frame
+    from runner import game_day,game_lock
+    def panel(_,scan):
+        return all(len(scan(*label))==1 for label in CONQUEST_TURN)
+    def check():
+        stop(root)
+        session_settings("conquest-turn",utcnow())
+        need(day==cycle_game_day()==game_day() and guest.identity()==doc["identity"]
+             and frontier_phase(utcnow())[0]=="征讨期","Raid phase, game or session changed")
+    with game_lock(root,"gf2"):
+        no_pending(root)
+        guard_pending(root)
+        day=game_day()
+        doc=proof(root,ref,"gf2",guest.cfg,utcnow())
+        need(not doc.get("navigation_anchor") and doc["frame"]["raw_size"]==[1920,1080],
+             "Review a complete in-battle frame")
+        check()
+        nodes=conquest_nodes(native_nodes(src))
+        _,_,_,review=native_session(root,src,frame=contained(root,doc["frame"]["path"]),classifier=panel)
+        need(review("conquest-turn"),"Wait for the individual action menu in conquest")
+        ctl,res,tasker,observe=native_session(root,src,guest,classifier=panel)
+        check()
+        need(observe("conquest-turn") and proof(root,ref,"gf2",guest.cfg,utcnow())==doc,
+             "Live conquest turn required")
+        path=contained(root,"state/guest-steps/"+doc["integrity_sha256"]+"-conquest-turn.json")
+        row=dict(phase="conquest-turn",reviewed=ref,guest=doc["identity"],game_day=day,
+                 status="reserved_no_replay",do_not_retry=True)
+        save(path,row,exclusive=True)
+        try:
+            row["job"]=monitor_battle(tasker,nodes,check)
+            check()
+            shot=guest.capture()
+            need(shot[0]==doc["identity"],"Review terminal screen")
+            row.update(status="review_battle_result",probe=record_frame(root,shot)["probe"])
+        except Exception as exc:
+            row.update(status="effect_unverified",reason=str(exc))
+        save(path,row)
+        return row
+
+
 def battle_graph(nodes):
     # Keep the upstream off-switch template and terminal readers. Exclude
     # the default additional deployments, restarts and result-page clicks.
@@ -261,12 +329,40 @@ def receipt_result(phase,record):
     return verified_result(phase,before,steps,frames["after"]["facts"])
 
 
+def drill_receipts(folder):
+    """Include the original once-per-day receipt in per-stage replay protection."""
+    rows={}
+    for path in sorted(folder.glob("drill-battle*.json")):
+        row=json.loads(path.read_bytes())
+        stage=row.get("reviewed",{}).get("stage","")
+        need(row==seal(row) and row["phase"]=="drill-battle" and row["game_day"]==folder.name
+             and re.fullmatch(r"EW-[0-9]{2}-[1-9][0-9]?",stage) and stage not in rows
+             and path.stem in ("drill-battle","drill-battle-"+stage),"Check existing drill records")
+        rows[stage]=path
+    return rows
+
+
 def audit(root,day,phase,now):
-    from gf2_native import journal_root,cycle_game_day
+    from gf2_native import journal_root
+    need(phase in PHASES,"Unknown supplemental phase")
+    folder=journal_root(root)/day
+    if phase=="drill-battle":
+        records=drill_receipts(folder)
+        if not records:
+            return {"status":"unattempted"}
+        results={k:audit_one(root,day,phase,now,p) for k,p in records.items()}
+        if len(results)==1:
+            return next(iter(results.values()))
+        statuses={v["status"] for v in results.values()}
+        status=next(s for s in ("unresolved_no_replay","battle_failed","native_effect_verified") if s in statuses)
+        return dict(status=status,stages=results)
+    return audit_one(root,day,phase,now,folder/(phase+".json"))
+
+
+def audit_one(root,day,phase,now,path):
+    from gf2_native import cycle_game_day
     from mumu_guest import proof
     from mumu_daily import binding
-    need(phase in PHASES,"Unknown supplemental phase")
-    path=journal_root(root)/day/(phase+".json")
     if not path.is_file():
         return {"status":"unattempted"}
     row=json.loads(path.read_bytes())
@@ -322,7 +418,11 @@ def run(root,src,guest,phase,probe):
             need(guest.identity()==who and game_day()==day and session_settings(phase,utcnow())==season,
                  "Changed GF2 day, phase or guest")
         check()
-        path=journal_root(root)/day/(phase+".json")
+        folder=journal_root(root)/day
+        path=folder/(phase+".json")
+        if phase=="drill-battle":
+            need(season not in drill_receipts(folder),"Already attempted this drill stage")
+            path=folder/(phase+"-"+season+".json")
         need(not path.exists(),"Original phase already attempted, do not replay")
         nodes=native_nodes(src)
         _,_,_,review=native_session(root,src,frame=contained(root,approved["frame"]["path"]),classifier=classify)

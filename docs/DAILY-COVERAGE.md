@@ -34,15 +34,33 @@ python scripts/daily_coverage.py verify-reward --game gf2 --page exercise --evid
 
 ## 少前 2
 
+每日订单、危途见证、征程丰碑分别结算。活跃宝箱已领后，仍要复查订单行和两个成就页。若委托记住了周期订单标签，用 `gf2_cycle.py navigate --phase enter-daily --execute` 返回每日订单。
+
+在私有配置开启 `achievements` 后，进入有提示的成就分类。先用 `daily_coverage.py read --game gf2 --page achievements --frame <截图>` 核对。当前页有满进度的「领取」行和「一键领取」才能运行 `workflow.py step --game gf2 --step achievements --mode execute --probe-proof <探针>`。按同一页的总进度增加和领取按钮消失验收。危途见证看里程碑数，征程丰碑看战勋分。不会进入荣誉商行。
+
 使用固定 v2.8.6 MuMu 分支。原生阶段用该版本随附 Python，格式为 `scripts/gf2_native.py run --phase <阶段> --probe-proof <probe>`。保持旧 PC 版本门禁。先用 `orders` 和 `periodic` 分开看日指标、日活、周期进度与待领项。
+
+先核对需要单独留凭据的休息室、浇水、烹调和班组任务。其余任务用 `workflow.py step --game gf2 --step earned-orders --mode execute --probe-proof <完整委托探针>`。当前页至少有一条满进度且有「领取」的订单时，才按一次右下角「一键领取」。任务数和活跃度都要增长。已完成订单可能重排，继续向下查看未覆盖的行。活动层两行分别检查烹调和浇水，半行不充当成功证据。
+
+**日活宝箱独立验收**。达到 80 后用 `native-daily-rewards` 单独领取，核对四个勾和「已全部领取」。04 点至 05 点仍沿用上一轮日活防重，旧档和新档出现冲突时先查原记录。购买情报需要坍塌晶条，领取流程不代买，也不触发招募。
+
+从当前页面查单项时，使用 `workflow.py step --game gf2 --step <步骤> --mode execute --probe-proof <完整页面探针>`。每次只处理选中的步骤。活动层的 `plant-rewards` 需在私有配置启用 `plant_rewards`，演习的 `exercise-chests` 沿用 `exercise_rewards`。公开示例均不启用。
 
 | 页面 | 可执行阶段与限制 |
 | --- | --- |
-| `boss` | `boss-sweep` 仅常规自律。对照当前层、票数、准备次数和消耗值，见奖励后再查票数。歧路和击杀目标独立保留 |
-| `drill` | `drill-battle` 只进入配置的 `drill_stage` 首通页。原队部署 5/5 后复用原版开战与自动战斗，只打一次。按同关结算复核，目标金标与灰标逐项核对。普通和激化进度分别看周期页 |
+| `plant-rewards` | 按 7、30、60 天的计数、同一行按钮和绿勾判断。一次只领一行，领取后重新核对。这个奖励和浇水订单分开 |
+| `simulation`、`attack-list` | 横向查看模拟作战两端的倒计时。进攻对手列表必须完整显示五张卡、胜利加分、当前积分和演习券。只读取列表，不修改布防 |
+| `exercise-progress` | `exercise-chests` 检查 2、4、6 档的标记，只提交首个已达标的宝箱。结算后同一页已达标的箱子都须有绿勾，进度和券数不能变化 |
+| `dispatch-level` | 同调数据读门槛和总上限。超过升级门槛属于正常状态。分别报告缺少的数据量和建材数。升级后按实际储备上限重新算体力空间 |
+| `boss`、`boss-goals` | 先查待领奖励与可进阶状态。仅在常规挑战已有本层成绩时使用 `boss-sweep`。新层首次作战和升层均单独复核 |
+| `boss-roster`、`boss-deployment`、`boss-score` | [首领组队和评级](GF2-WEEKLY.md#常规首领如何避免漏领)分别核实空队、实战人形和本场分数。分数预览不等于已确认结算 |
+| `destiny-goals` | [奠基纪行](GF2-ANNIVERSARY-MODES.md#奠基纪行领奖)在独立挑战首通后还有一份任务奖励。核对三种道具各自的数量 |
+| `relic-warehouse` | 核对仓库空格和背包负重，结合[每日补给的实际页面](MUMU-EVIDENCE.md#危区探遗每日补给)判断是否可领 |
+| `drill` | `drill-battle` 一次只进入配置的 `drill_stage` 首通页。原队部署 5/5 后使用游戏内自动。按同关结算复核，目标金标与灰标逐项核对。普通和激化进度分别看周期页。同一游戏日按关号防重，原 `drill-battle.json` 仍占用对应关号。跨关须重新核对可首通页面、当前授权和配置 |
 | `peak`、`exercise`、`exercise-progress` | `peak-rewards`、`exercise-rewards` 仅领已达成的周期或参与奖励。撤离、拾取和战败停留复核。参与次数、剩余票、阶梯绿勾分别记录，无票不补 |
 | `frontier` | `frontier-orders`、`frontier-milestones` 在拓荒期核验事务和势力奖励。地图移动、补给、战前预览与结算评分分开读。挖掘和勘探分开计，以每日事务三行核实达成。仅拓荒期 2 的 `frontier-invest` 允许双重配置 `frontier_invest` 和 `frontier_region`，须同地区出现今日已投放 |
-| `frontline` | `mumu_guest.py frontline-claim` 按原活动账本仅取首行。确认账号、历史与完整页面后才可用两个复核参数。用积分精确增量验收，累计七日签到保留一次性记录 |
+| `frontier`、`frontier-bounty` | [征讨期](GF2-ANNIVERSARY-MODES.md#征讨期悬赏)的可领项单独用 `frontier-bounty`、`frontier-goals` 和 `frontier-raid-orders`。沿用 `frontier_rewards` 开关。逐战区、个人影响力进度和两项每日事务分别验收。已结束阶段的排名标记只读 |
+| `frontline`、`frontline-full` | 末档 1,000 分后仍可能有每日任务可领。五个宝箱和任务行分开查。`mumu_guest.py frontline-claim` 默认只取首行。可用 `--max-rows 4` 核对四项。每次仅使用上笔已验收的返回帧继续，逐笔检查积分变化。遇到未确认、已处理或切换账号就停 |
 | `cake`、`echo`、`orders` | 蛋糕继续走原免费入口，用到账差额验收。回响礼箱、契合度仅列出匹配 `echo_choice` 或 `gift` 的复核候选。保留人工确认，不代选或购买情报 |
 
 原生任务按阶段在 `state/gf2-native` 防重。04:00 至 05:00 不新增提交。验收脚本重读原始图片。缺失或不一致时检查原记录和现场。核心 `verify-gf2` 通过也要单列这些结果。

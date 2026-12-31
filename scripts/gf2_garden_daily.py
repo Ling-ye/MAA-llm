@@ -85,14 +85,18 @@ def cooking_claimed(frame):
 def lobby(frame):
     # The navigation icons are stationary over an animated lounge.
     frame.one(r"Lv\.\d+", (600,0,770,84))
-    for box, digest in (
-        ((776,14,818,70), "79b970f6efeb8045a87876477586cf7688b9499ee28537bf4b273665b8c1ba58"),
-        ((18,18,74,74), "a435ee27036446b691b387bf54f56a11c133273a1fabb878b39af9b63532498b"),
+    for box, digest, size, tiles in (
+        ((776,14,818,70), "79b970f6efeb8045a87876477586cf7688b9499ee28537bf4b273665b8c1ba58",
+         734, "f0c2fff4ad4e9b50b3c3465ce780a4c9629292df6ba2455d0ad1118f8041dca7"),
+        ((18,18,74,74), "a435ee27036446b691b387bf54f56a11c133273a1fabb878b39af9b63532498b",
+         405, "ee7be989113ab408d219fd30ccab4a63e10f6dc20b289d512262237603972ee3"),
     ):
         icon = frame.image.crop(box)
         pixels = getattr(icon, "get_flattened_data", icon.getdata)
         core = [i for i,c in enumerate(pixels()) if min(c)>195]
-        need(mg.pixel_mask_digest(core) == digest, "Missing activity-floor controls")
+        need(mg.pixel_mask_digest(core)==digest or
+             (abs(len(core)-size)<=2 and mg.occupied_tiles_digest(core,*icon.size)==tiles),
+             "Missing activity-floor controls")
 
 
 def navigation(frame, step):
@@ -118,6 +122,12 @@ def navigation(frame, step):
         frame.one("战役推进", (970,41,1240,150))
         return frame.one("委托", (765,620,900,715)).center
     raise Blocked("Unknown navigation step")
+
+
+def desktop_state():
+    state = guest_host_session()["state"]
+    # A disconnected guest can be reviewed over ADB, but its desktop lock is unknown.
+    return "unknown" if state == "disconnected" else state
 
 
 def native(script, *args):
@@ -207,7 +217,7 @@ class Visit:
             facts.update(current_exact_item_eligible=True, orders_before=count)
         else:
             facts.update(both_rest_rewards_accounted=True, orders_after=count)
-        review = dict(game="gf2", item=ORDER, day=self.day, desktop_state=guest_host_session()["state"],
+        review = dict(game="gf2", item=ORDER, day=self.day, desktop_state=desktop_state(),
                       transport="mumu", supervised=True, exact_mumu_instance_reviewed=True, adb_device=True,
                       official_package_reviewed=True, decoded_fresh_guest_frame=True, no_unhandled_prompt=True,
                       cross_transport_history_reviewed=True, correct_account_home_reviewed=True,

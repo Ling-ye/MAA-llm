@@ -7,6 +7,48 @@ from gf2_modes import encounter_preview
 
 TASKS = {"explore":"在任意区域进行1次拓荒行动","dig":"在拓荒时采集2个挖掘资源点",
          "rank_s":"以S级或以上评价完成1次拓荒行动"}
+RAID_TASKS = {"raid":"完成任意1次征讨行动","experience":"在1次征讨行动中获得1200点以上的开拓经验"}
+
+
+def dispatch_level(f):
+    f.reject_prompt()
+    f.one(r".?当前等级",(124,96,471,209),.84)
+    level=int(f.one(r"Lv\.\d+",(175,314,415,384)).text.split(".")[1])
+    # Exceeding the unlock threshold is valid. It is not the total capacity.
+    data,needed=map(int,f.one(r"\d+/[1-9]\d*",(189,365,405,427)).text.split("/"))
+    cap=f.one(r"同调数据上限\d+/\d+",(475,587,936,699)).text
+    have,cost=map(int,f.one(r"\d+/[1-9]\d*",(126,529,414,607)).text.split("/"))
+    need(read_pair(cap.removeprefix("同调数据上限"))[0]==data,"Check the sync total")
+    action=f.one("升级|升级预览",(118,599,448,702)).text
+    ready=data>=needed and have>=cost
+    need(not ready or action=="升级","Unexpected dispatch upgrade control")
+    return dict(level=level,data=data,materials=have,required=cost,missing_data=max(0,needed-data),
+                missing_materials=max(0,cost-have),can_preview_upgrade=ready)
+
+
+def stored_puzzle(f, *, after=False):
+    """Only the dispatch-room stock, never a refill key or the premium option."""
+    import numpy as np
+    f.one("情报拼图补充",(501,107,788,190))
+    f.one("快速取出调度室储存情报拼图",(385,350,883,410))
+    f.one("取消",(349,501,608,589))
+    f.one("确认",(711,504,944,588))
+    n,total=read_pair(f.one(r"\d+/\d+",(964,3,1135,88)).text)
+    paid=int(f.one(r"\d+",(1143,4,1270,82)).text)
+    stock,cap=read_pair(f.one(r"\d+/\d+",(30,395,225,463)).text)
+    if after:
+        need(stock==0,"Storage withdrawal did not empty the reviewed stock")
+    else:
+        need(stock>0 and n+stock<=total,"Empty storage or insufficient capacity")
+        f.one(str(stock),(356,297,458,352))
+    f.one("取出数量"+str(stock),(494,399,765,459))
+    f.one(str(paid),(793,292,956,354))
+    image=np.asarray(f.image,dtype=int)
+    r,g,b=image.transpose(2,0,1)
+    orange=(r>188)&(g>73)&(g<170)&(b<103)
+    need(orange[230:342,337:352].sum()>170 and orange[230:342,461:474].sum()>170,
+         "First storage option is not selected")
+    return dict(stored=stock,storage_capacity=cap,stamina=n,stamina_capacity=total,paid_balance=paid)
 
 
 def orders(f):
@@ -17,14 +59,123 @@ def orders(f):
     activity = int(f.one(r"\d+/80",(145,139,339,208)).text.split("/")[0])
     claimed = bool(f.find("已全部领取",(31,255,341,332)))
     need(not claimed or activity>=80,"Rewards disagree with activity")
-    goals={}
-    for label in f.find("每日指标:.+",(455,180,895,708)):
+    goals, rows = {}, []
+    for label in f.find("每日指标:.+",(455,148,895,625)):
         y=label.center[1]
-        goals[label.text.split(":",1)[1]]=read_pair(f.one(r"\d+/\d+",(370,y-29,489,y+45)).text)
-    unknown=count[1]-count[0]-sum(a<b for a,b in goals.values())
+        name = label.text.split(":",1)[1]
+        if name == "活动层":
+            if f.find(".*美味烹调.*",(458,y+12,941,y+51)):
+                name = "美味烹调"
+            elif f.find(".*栽培浇水.*",(458,y+12,941,y+51)):
+                name = "绿意栽培浇水"
+        counters = f.find(r"\d+/\d+",(370,y-29,489,y+45))
+        # The fixed footer can leave just the next title visible at the scroll edge.
+        if not counters and (y<181 or y>=578):
+            continue
+        need(len(counters)==1,"Unrecognized daily order counter")
+        progress = read_pair(counters[0].text)
+        claimable = bool(f.find("领取",(1032,y-26,1245,y+49)))
+        need(not claimable or progress[0]==progress[1],"Incomplete order with a claim button")
+        rows.append(dict(name=name,progress=progress,claimable=claimable))
+        if name not in goals:
+            goals[name] = progress
+    unknown=count[1]-count[0]-sum(row["progress"][0]<row["progress"][1] or row["claimable"] for row in rows)
     need(unknown>=0,"Daily count and visible rows disagree")
     return dict(completed=count[0],total=count[1],activity=activity,claimed_all=claimed,
-                visible_goals=goals,unaccounted=unknown)
+                visible_goals=goals,visible_rows=rows,unaccounted=unknown)
+
+
+def smart_screen_button(f):
+    """Animated background and moving character make whole-frame matching unreliable."""
+    import numpy as np
+    f.reject_prompt()
+    f.one("战役推进",(964,43,1240,151))
+    f.one("委托",(770,623,901,712))
+    f.one("班组",(891,629,997,700))
+    need(not f.find("智能导航光屏|邮件|公告|确认|取消"), "Not the closed home screen")
+    return smart_icon(np.asarray(f.image),mail=False)
+
+
+def smart_icon(rgb, *, mail):
+    import numpy as np
+    need(rgb.shape==(720,1280,3),"Only canonical GF2 screenshots")
+    if mail:
+        # The envelope has a bright top and base separated by a dark V-shaped seam.
+        r,g,b=rgb[131:160,953:989].astype(int).transpose(2,0,1)
+        light=(r>151)&(g>169)&(b>170)
+        need(236<=light.sum()<=477 and light[7:10,12:23].sum()>=23
+             and light[17:22,10:27].sum()>=61 and light[14:16,15:21].sum()<=6
+             and not light[:3].any() and not light[26:].any(),"Envelope is missing or changed")
+        return (970,145)
+    r,g,b=rgb[494:584,60:127].astype(int).transpose(2,0,1)
+    cyan=(g>170)&(b>180)&(b-r>35)
+    y,x=np.where(cyan)
+    need(218<=len(x)<=482 and 27<=x.mean()<=39 and 30<=y.mean()<=46
+         and 144<=cyan[22:58,18:47].sum()<=350, "Smart navigation icon unavailable")
+    return (92,532)
+
+
+def achievements(f):
+    """All-claim applies to the current tab, even when other categories are off screen."""
+    f.reject_prompt()
+    f.one("危途见证",(891,9,1068,84))
+    f.one("征程丰碑",(1071,9,1269,84))
+    title=f.one("里程碑|战勋记录",(17,98,286,168)).text
+    points,limit=read_pair(f.one(r"\d+/\d+",(1072,104,1267,169)).text)
+    buttons=f.find("领取",(1061,190,1248,607))
+    for label in buttons:
+        y=label.center[1]-(25 if title=="里程碑" else 35)
+        done,total=read_pair(f.one(r"\d+/\d+",(627,y-19,957,y+20)).text)
+        need(done==total,"Achievement progress incomplete")
+    batch=f.find("一{1,2}键领取",(968,615,1256,711))
+    need(len(batch)<=1 and not (buttons and not batch),"Unclear achievement action")
+    return dict(title=title,score=points,limit=limit,available=len(buttons),claim_all=bool(batch))
+
+
+def simulation(f):
+    """Return only fully visible cards. A badge never proves a reward is available."""
+    f.reject_prompt()
+    for label,x in (("剧情战役",595),("往期活动",777),("补给作战",960),("模拟作战",1141)):
+        f.one(label,(x-70,7,x+70,80))
+    cards = {}
+    for name in ("心智勘测","首领挑战","实兵演习","峰值推定","扩编实练","靶机测定"):
+        found = f.find(name,(26,564,1251,617))
+        if not found:
+            continue
+        need(len(found)==1,"Duplicate mode card")
+        x = found[0].center[0]
+        timer = f.one(r"全天开放|(?:\d+天)?(?:\d+小时)?后(?:本轮结束|结算|重置)",
+                      (x-85,618,x+142,673)).text
+        cards[name] = dict(window=timer,rewards="unknown")
+    need(cards,"No complete simulation card")
+    return cards
+
+
+def leisure(f):
+    import numpy as np
+    f.reject_prompt()
+    f.one("逸趣事件",(62,20,276,116))
+    f.one("今日逸趣值",(474,117,820,201))
+    total = read_pair(f.one(r"\d+/400",(342,97,478,194)).text,400)
+    today = read_pair(f.one(r"\d+/100",(1044,109,1225,202)).text,100)
+    r,g,b=np.asarray(f.image,dtype=int).transpose(2,0,1)
+    green=(g>145)&(g-r>45)&(g-b>15)
+    badge=(r>185)&(g>81)&(g<171)&(b<91)
+    tiers={}
+    for h in f.find("80|160|240|320|400",(88,254,193,648)):
+        threshold,y=int(h.text),h.center[1]
+        tick=green[y-15:y+16,401:433].sum()
+        mark=badge[y-45:y-17,441:473].sum()
+        need(threshold not in tiers and not (tick>=69 and mark>=95),"Conflicting leisure tier")
+        if threshold>total[0]:
+            need(tick<20 and mark<30,"Premature leisure reward")
+            tiers[threshold]="locked"
+        elif 69<=tick<=163:
+            tiers[threshold]="claimed"
+        else:
+            tiers[threshold]="ready" if 95<=mark<=225 else "unknown"
+    need(tiers,"No visible leisure milestones")
+    return dict(total=total,today=today,tiers=tiers)
 
 
 def periodic(f):
@@ -40,6 +191,8 @@ def periodic(f):
         need(read_pair(f.one(r"\d+/40",(300,238,610,273)).text,40)==rows["drill"],"Inconsistent drill counter")
         f.one("激化实练奖励",(300,265,666,314))
         rows["enhanced"]=read_pair(f.one(r"\d+/48",(300,306,556,359)).text,48)
+    if f.find(r"激化等级:\d+/120",(20,302,289,365)):
+        rows["peak_level"]=read_pair(f.one(r"激化等级:\d+/120",(20,302,289,365)).text.partition(":")[2],120)
     if f.find("周期报酬",(300,265,690,310)):
         rows["peak"]=read_pair(f.one(r"\d+/35",(300,305,610,358)).text,35)
     elif f.find(r"周期报酬:\d+/35",(20,302,289,365)):
@@ -51,8 +204,13 @@ def drill(f):
     import numpy as np
     if f.find("扩编实练"):
         f.one("当期实练奖励")
-        a,b=read_pair(f.one(r"\d+/40").text,40)
-        return dict(status="overview",current=a,remaining=b-a,enhanced=None)
+        progress={tuple(read_pair(x.text,40)) for x in f.find(r"\d+/40")}
+        need(len(progress)==1,"Conflicting drill progress")
+        a,b=progress.pop()
+        enhanced=None
+        if f.find("激化实练奖励"):
+            enhanced=read_pair(f.one(r"\d+/48").text,48)
+        return dict(status="overview",current=a,remaining=b-a,enhanced=enhanced)
     if f.find("任务失败"):
         stage=f.one(r"EW-\d{2}-\d{1,2}.*").text.split("模拟")[0]
         return dict(stage=stage,status="failed",retry=False)
@@ -83,6 +241,104 @@ def drill(f):
                 all_objectives=all(goals.values()),periodic_total_verified=False)
 
 
+def boss_roster(f):
+    """Read the active boss squad, without changing existing members."""
+    import numpy as np
+    f.reject_prompt()
+    f.one("敌方单位",(1031,3,1269,92))
+    f.one("作战效能",(47,627,273,716))
+    f.one("确定",(979,614,1259,708))
+    need(not f.find("提示|确认|取消|开始作战|拟练场景组"),"Not the boss roster")
+    r,g,b=np.asarray(f.image).transpose(2,0,1)
+    orange=(r>193)&(g>69)&(g<178)&(b<101)
+    squads=[]
+    active=[]
+    for i,y in enumerate((187,339,491),1):
+        group=f.find("小队",(569,y-84,663,y-26),.82)
+        if not group:
+            continue
+        need(i==len(squads)+1 and len(group)==1,"Ambiguous team order")
+        f.one(f"{i:02}",(562,y-50,665,y+8))
+        if orange[y-54:y+54,559:581].sum()>1450:
+            active.append(i)
+        squad=[]
+        for x in (702,791,880,969):
+            patch=np.asarray(f.image.crop((x-25,y-43,x+25,y+42)))
+            if patch.std()<9 and 158<patch.mean()<210:
+                squad.append(None)
+            else:
+                need(patch.std()>20,"Unrecognized slot")
+                squad.append(int(f.one(r"[1-9]\d{2,4}",(x-38,y+16,x+38,y+60),.80).text))
+        squads.append(squad)
+    need(len(squads) in (1,3) and len(active)==1,"Unknown number of boss teams")
+    cards=[]
+    for y in (235,374,514):
+        for x in (123,239,355,471):
+            score=int(f.one(r"[1-9]\d{2,4}",(x-48,y-21,x+48,y+24),.84).text)
+            u,v=x+36,y-101
+            mark=orange[v-14:v+14,u-14:u+14].sum()
+            need(mark<115 or 228<=mark<=423,"Ambiguous selection")
+            cards.append(dict(power=score,selected=bool(mark>=228),center=[x,y-59]))
+    return dict(mode="standard" if len(squads)==1 else "branch",squads=squads,active=active[0],cards=cards)
+
+
+def boss_deployment(f):
+    import numpy as np
+    f.reject_prompt()
+    f.one("可部署人形",(897,9,1134,82))
+    f.one("攻击首领获取挑战点数",(29,81,424,152))
+    if f.find(r"4/4[|丨]?作战效能",(532,6,751,76)):
+        f.one(r"4/4[|丨]?作战效能",(532,6,751,76))
+    else:
+        f.one("4/4",(554,9,645,73))
+        f.one("作战效能",(640,6,745,76))
+    f.one("作战开始",(495,590,791,687))
+    powers=[]
+    for x,y in ((1006,148),(1121,148),(1237,148),(1006,288)):
+        r,g,b=np.asarray(f.image.crop((x-14,y-15,x+14,y+14))).transpose(2,0,1)
+        need(228<=((r>192)&(g>70)&(g<178)&(b<110)).sum()<=423,"Check all four selections")
+        powers.append(int(f.one("[1-9][0-9]{2,4}",(x-85,y+81,x+5,y+122)).text))
+    f.one(str(sum(powers)),(737,5,863,75))
+    return dict(powers=powers,total=sum(powers))
+
+
+def boss_score(f):
+    f.reject_prompt()
+    f.one("任务完成",(824,59,1242,159))
+    stage=f.one("OT-[1-9]-[1-9]层级.+",(788,135,1260,195),.83).text
+    if not f.find("[-一—]?挑战点数[-一—]?",(842,354,1170,433),.81):
+        f.read((963,377,1054,416),"挑战点数")
+    else:
+        f.one("[-一—]?挑战点数[-一—]?",(842,354,1170,433),.81)
+    current=int(f.one("[1-9][0-9]*",(867,426,1152,483)).text)
+    if f.find("最高挑战点数:",(842,493,1195,570)):
+        best=f.read((917,498,1108,548),"最高挑战点数:0")
+    else:
+        best=f.one(r"最高挑战点数:\d+",(842,493,1195,570)).text
+    previous=int(best.split(":")[1])
+    f.one("重新挑战",(785,575,999,690))
+    f.one("确认结算",(1005,578,1237,692))
+    record=bool(f.find("新纪录!?",(875,454,1186,507)))
+    need(record==(current>previous),"Check whether the challenge improved the record")
+    return dict(stage=stage,score=current,previous=previous,new_record=record,settled=False)
+
+
+def boss_goals(f):
+    f.reject_prompt()
+    f.one("挑战目标",(515,43,769,132))
+    f.one("完成所有挑战目标后可提升挑战层级",(401,582,913,684))
+    first=f.one(r"挑战评级达到(?:一般|较好|良好|优秀|极佳)\(采集点数(?:达到|小于)\d+\)",
+                (133,146,571,215)).text
+    progress=f.one("[01]/1",(651,148,762,212)).text
+    amount=int(f.one(r"[1-9]\d{1,2}",(749,181,865,257)).text)
+    available=f.find("领取",(954,147,1149,241))
+    checked=f.green_tick(1048,198,18)
+    locked=f.find("未完成|未达成",(954,147,1149,241))
+    need(len(available)+int(checked)+len(locked)==1 and (progress=="0/1")==bool(locked),
+         "Ambiguous first challenge reward")
+    return dict(goal=first,amount=amount,available=bool(available),claimed=checked)
+
+
 def boss(f):
     f.one("常规挑战",(879,0,1080,84))
     f.one("歧路挑战",(1080,0,1280,84))
@@ -103,9 +359,20 @@ def boss(f):
     amount=f.one(r"消耗[0-3]/1",(920,565,1259,632)).text
     tickets=int(amount[-3])
     auto=bool(f.find("自律",(742,603,985,710)))
-    return dict(mode="standard",tier=read_pair(tier[4:]),objectives=read_pair(target[4:]),tickets=tickets,
-                status="no_ticket" if not tickets else "review_sweep" if auto else "no_sweep",
-                all_objectives=read_pair(target[4:])[0]==read_pair(target[4:])[1])
+    progress=read_pair(target[4:])
+    if f.find("可领取",(968,366,1232,508)):
+        status="review_earned"
+    elif f.find("进阶至下一层级",(946,344,1244,482)):
+        need(progress[0]==progress[1],"Incomplete tier")
+        status="review_advance"
+    elif not tickets:
+        status="no_ticket"
+    elif not progress[0]:
+        status="review_first_attempt"
+    else:
+        status="review_sweep" if auto else "no_sweep"
+    return dict(mode="standard",tier=read_pair(tier[4:]),objectives=progress,tickets=tickets,
+                status=status,all_objectives=progress[0]==progress[1])
 
 
 def peak(f):
@@ -156,12 +423,123 @@ def exercise(f):
     return dict(tiers=progress,tickets=read_pair(f.one(r"[0-3]/3",(1130,0,1280,72)).text,3)[0])
 
 
+ZONES=("十字区","红石区","旧镇区","白滩区","南区","普斯特地区")
+
+
+def frontier_roster(f):
+    """Conquest has five slots and a separate support bonus. Never infer a ticket balance here."""
+    import numpy as np
+    f.reject_prompt()
+    f.one("使用整备室配置",(38,96,469,179))
+    f.one("武装小组",(1070,429,1260,484))
+    f.one("出战",(1087,622,1238,694))
+    f.read((952,652,981,675),"[xX×]1",threshold=.85)
+    zone=f.one("战区·(?:"+"|".join(ZONES)+")",(622,126,1012,171)).text[3:]
+    score=f.one(r"\d+(?:/\d+)?",(613,80,821,127)).text
+    total=int(f.one(r"小队作战效能\d+",(523,430,774,491)).text[6:])
+    r,g,b=np.asarray(f.image).transpose(2,0,1)
+    orange=(r>193)&(g>69)&(g<178)&(b<101)
+    selected=[]
+    cards=[]
+    for y in (293,431,569):
+        for x in (109,223,337,451):
+            value=int(f.one(r"[1-9]\d{2,4}",(x-48,y-19,x+48,y+21),.84).text)
+            tick=orange[y-115:y-87,x+22:x+50].sum()
+            need(tick<115 or 228<=tick<=423,"Ambiguous conquest selection")
+            if tick>=228:
+                selected.append(value)
+            cards.append(dict(power=value,selected=bool(tick>=228),center=[x,y-59]))
+    lineup=[]
+    for x in (600,713,826,939,1052):
+        patch=np.asarray(f.image.crop((x-39,504,x+39,588)))
+        if 80<=patch.mean()<=102 and 27<=patch.std()<=39:
+            continue
+        lineup.append(int(f.one(r"[1-9]\d{2,4}",(x-47,581,x+47,627),.82).text))
+    need(sorted(lineup)==sorted(selected) and len(set(lineup))==len(lineup)
+         and total==15000+sum(lineup),"Check the members and support bonus")
+    return dict(status="raid_roster",zone=zone,score=score,lineup=lineup,total=total,cards=cards)
+
+
+def frontier_bounty(f):
+    """A bounty claim affects the selected district only."""
+    f.reject_prompt()
+    zone=f.one("战区·(?:"+"|".join(ZONES)+")",(403,130,851,185)).text[3:]
+    active=[]
+    for i,name in enumerate(ZONES):
+        y=126+i*76
+        f.one("战区·"+name,(32,y-28,310,y+26),.84)
+        if min(f.image.getpixel((81,y-15)))>210:
+            active.append(name)
+    need(active==[zone],"Unconfirmed bounty district")
+    score=f.one(r"\d+(?:/\d+)?",(441,92,699,136)).text
+    limits=(6000,12000,18000,25000,31000)
+    if "/" in score:
+        points,target=read_pair(score)
+        need(target==next((n for n in limits if n>points),None),"Unexpected next bounty tier")
+    else:
+        points,target=int(score),None
+        need(points>=limits[-1],"Missing next bounty tier")
+    available,claimed=[],[]
+    for i,(title,limit) in enumerate(zip(("常规","优越","破格","超群"),limits)):
+        y=282+102*i
+        f.one(title+"报酬",(344,y-27,520,y+26))
+        progress=read_pair(f.one(r"\d+/\d+",(627,y-22,841,y+28)).text,limit)
+        need(progress[0]==min(points,limit),"Conflicting bounty bar")
+        area=(1069,y-17,1246,y+48)
+        ready=f.find("领取",area)
+        locked=f.find("未达成",area)
+        tick=f.green_tick(1154,y+18,14)
+        need(len(ready)+len(locked)+int(tick)==1 and bool(locked)==(points<limit),
+             "Inconsistent bounty status")
+        if ready:
+            available.append(limit)
+        if tick:
+            claimed.append(limit)
+    button=f.find("一{1,2}键领取",(986,621,1265,709))
+    need(len(button)<=1 and (not available or button),"Missing district claim")
+    # The fifth row is below the fold. Require the combined payout too.
+    if target is None:
+        (available if button else claimed).append(limits[-1])
+    return dict(zone=zone,points=points,target=target,available=available,claimed=claimed,
+                claim_all=bool(button))
+
+
+def frontier_goals(f, *, history=False):
+    f.reject_prompt()
+    f.one("开拓目标",(848,1,1073,83))
+    f.one("拓界事件",(35,88,319,133))
+    phase=f.one("拓荒期[12]" if history else "征讨期",(44,127,231,185)).text
+    # After collecting, the action bar disappears and the list moves down.
+    top=f.one("奖励总览",(460,129,715,251)).center[1]+59
+    f.one("势力排名奖励",(118,632,370,703))
+    available,claimed=[],[]
+    for i,level in enumerate((20,40,60,80,100)):
+        y=top+i*92
+        f.one(f"本势力影响力指数达到{level}%",(455,y-24,826,y+24))
+        claim=f.find("领取",(1061,y-22,1205,y+22))
+        done=f.green_tick(1132,y,14)
+        need(len(claim)+int(done)==1,"Check all five influence goals")
+        (available if claim else claimed).append(level)
+    need(bool(available)==bool(f.find("一{1,2}键领取",(942,633,1253,702))),"Verify influence action bar")
+    if history:
+        import numpy as np
+        f.one("已结束",(340,128,468,183))
+        r,g,b=np.asarray(f.image.crop((334,637,357,657)),dtype=int).transpose(2,0,1)
+        pixels=((r>205)&(g<170)&(g>77)&(b<90)).sum()
+        need(pixels<12 or 135<=pixels<=235,"Unclear rank notification")
+        return dict(phase=phase,available=available,claimed=claimed,
+                    rank_marker=bool(pixels>=135),rank_rewards="unknown")
+    return dict(available=available,claimed=claimed)
+
+
 def frontier_orders(f):
+    f.reject_prompt()
     f.one("事务清单",(487,60,817,142))
     f.one("每日事务",(254,131,568,192))
     f.one("地区开拓",(698,131,1018,192))
     result={}
-    for key,text in TASKS.items():
+    tasks=RAID_TASKS if f.find(RAID_TASKS["raid"],(188,202,630,505)) else TASKS
+    for key,text in tasks.items():
         y=f.one(text,(188,202,630,505)).center[1]-15
         locked=f.find("未达成",(893,y-32,1080,y+32))
         button=f.find("领取",(893,y-32,1080,y+32))
@@ -172,6 +550,23 @@ def frontier_orders(f):
 
 
 def frontier(f):
+    if f.find("任务完成") and f.find("开拓经验"):
+        f.reject_prompt()
+        f.one("任务完成",(817,57,1176,154))
+        zone=f.one("战区·(?:"+"|".join(ZONES)+")",(776,143,1236,206)).text[3:]
+        f.one("开拓经验",(853,265,1160,316))
+        score=int(f.one(r"\d+",(906,311,1116,367)).text)
+        f.one("作战奖励",(837,421,1189,492))
+        f.one("重新挑战",(800,589,989,692))
+        f.one("确认",(1011,598,1212,688))
+        return dict(status="raid_preview",zone=zone,experience=score,threshold_met=score>=1200,
+                    rewards="unknown",retry=False)
+    if f.find("武装小组") and f.find("出战"):
+        return frontier_roster(f)
+    if f.find("拓界事件") and f.find("已结束"):
+        return frontier_goals(f,history=True)
+    if f.find("拓界事件") and f.find("征讨期") and f.find("奖励总览",(460,129,715,251)):
+        return frontier_goals(f)
     if f.find("事务清单"):
         return frontier_orders(f)
     if f.find("拓荒结束",(403,78,878,178)):
@@ -192,7 +587,7 @@ def frontier(f):
                         invested=bool(f.find("今日已投放",(825,375,1278,489))),
                         influence=int(f.one(r"\d+",(1054,255,1252,335)).text))
         f.one("奖励总览",(437,292,841,389))
-        return dict(status="milestones",phase=f.one(r"拓荒期[12]",(21,111,270,182)).text,
+        return dict(status="milestones",phase=f.one(r"拓荒期[12]|征讨期",(21,111,270,182)).text,
                     progress=f.one(r"\d+%",(407,162,618,227)).text,
                     claim_all=bool(f.find("一键领取",(913,602,1262,714))))
     if f.find(r"(?:挖掘|勘探)点.*",(846,0,1279,80)):
@@ -245,6 +640,53 @@ def check_free_rewards(phase, before, after):
     raise ValueError("Unsupported periodic claim")
 
 
+def destiny_goals(f):
+    """Read only full LT mission rows. Story and supply tabs share this layout."""
+    import numpy as np
+    f.reject_prompt()
+    for i,title in enumerate(("剧情模式·上篇","物资模式·上篇","挑战模式·上篇")):
+        f.one(title,(29,92+86*i,291,175+86*i))
+    rows=f.find(r"通关挑战模式关卡LT-1-[1-5]",(305,124,661,563),.85)
+    need(rows,"Open the upper challenge tab")
+    earned=[]
+    visible=[]
+    for label in rows:
+        stage=label.text.split("关卡")[1]
+        need(stage not in visible,"Duplicate LT objective")
+        visible.append(stage)
+        y=label.center[1]-27
+        button=f.find("领取",(1056,y,1247,y+53))
+        if not button:
+            continue
+        need(len(button)==1,"Conflicting LT claim buttons")
+        if not f.find("1/1",(676,y-25,751,y+22)):
+            f.read((700,y-14,750,y+14),"1/1",threshold=.83)
+        r,g,b=np.asarray(f.image.crop((337,y+48,726,y+66))).transpose(2,0,1)
+        need(((r>180)&(g<173)&(b<113)).sum()>2400,"LT bar not full")
+        for x,amount in ((800,"1000"),(886,"6000"),(971,"6000")):
+            f.one(amount,(x-36,y+22,x+36,y+72))
+        earned.append(stage)
+    batch=f.find("一{1,2}键领取",(971,605,1259,713))
+    need(len(batch)==int(bool(earned)) and len(earned)==len(f.find("领取",(1052,110,1258,591))),
+         "Check remaining LT rows")
+    return dict(earned=earned,visible=visible)
+
+
+def relic_warehouse(f):
+    """Warehouse slots and expedition weight are independent limits."""
+    f.reject_prompt()
+    f.one("仓库",(52,4,268,76))
+    f.one("转移全部",(148,598,406,707))
+    f.one("整理背包",(384,601,611,705))
+    slots=f.one(r"仓库\(\d+/\d+\)",(687,59,962,165)).text
+    used,cap=read_pair(slots[3:-1])
+    kg=f.one(r"(?:KG?|kg)?\d+\.\d/\d+\.\d",(436,54,645,139)).text
+    weight,maximum=map(float,re.findall(r"\d+\.\d",kg))
+    need(maximum>0,"Invalid backpack weight")
+    return dict(used=used,capacity=cap,free_slots=cap-used,weight=weight,maximum=maximum,
+                overweight=weight>maximum,claim_status="unknown")
+
+
 def cake(f):
     f.one("获取蛋糕",(490,75,884,155))
     f.one("其他途径",(901,75,1250,155))
@@ -254,11 +696,11 @@ def cake(f):
         got,cap=read_pair(f.one(r"蛋糕领取情况:\d+/30",(999,y-21,1254,y+21)).text.split(":")[1],30)
         f.one("前往活动层寻找获取",(489,y+19,940,y+105))
         return dict(balance=balance,treasure=got,remaining=cap-got)
-    f.one("资深猎人",(501,196,846,269))
-    f.one("茶歇时光",(501,359,848,422))
     earned=0
     result={}
-    for key,y,goal in (("hunter",234,5),("tea",396,1)):
+    # Earned tasks move to the top. Read counters relative to their own titles.
+    for key,name,goal in (("hunter","资深猎人",5),("tea","茶歇时光",1)):
+        y=f.one(name,(501,166,850,506)).center[1]
         completed=read_pair(f.one(r"已完成\d+/\d+",(530,y+54,822,y+115)).text[3:],goal)[0]
         received=read_pair(f.one(r"蛋糕领取情况:\d+/\d+",(918,y-25,1254,y+26)).text.split(":")[1],goal*5)[0]
         delta=completed*5-received
@@ -270,6 +712,172 @@ def cake(f):
     return dict(balance=balance,earned=earned,**result)
 
 
+def lower_duty_order(f):
+    f.reject_prompt()
+    f.one("每日订单",(470,5,730,82))
+    f.one("每日指标:每日要务",(476,536,831,582))
+    f.one("在每日要务中获胜一次",(467,578,877,608))
+    f.one("1/1",(378,544,472,603))
+    f.one("领取",(1064,553,1219,599))
+    f.one("一键领取",(940,612,1220,686))
+    return [1710,864]
+
+
+def duty_stage(f):
+    f.reject_prompt()
+    f.one("每日要务",(16,12,315,91))
+    stage = f.one("每日要务(?:I|III|V)",(832,89,1152,166),.85).text
+    f.one("敌方单位",(847,302,1131,396))
+    f.one("作战目标",(824,210,1130,261))
+    f.one("全部歼灭",(824,256,1165,315))
+    f.one("每日要务奖励",(824,423,1211,504))
+    control = f.one("开始作战",(896,565,1211,669))
+    need(not f.find(".*(?:消耗|购买|补充|付费).*",(769,511,1279,706)),"Unreviewed duty cost")
+    return dict(stage=stage,objective="全部歼灭",control=control.center)
+
+
+def squad_daily_button(f):
+    f.reject_prompt()
+    f.one("班组领取记录",(34,55,397,145))
+    f.one("分配中",(549,50,844,143))
+    f.one("领取全部",(821,600,1236,704))
+    title=f.one(r"[1|I]?每日补给·五",(506,124,844,516))
+    y=title.center[1]
+    f.one("来源:每日刷新",(1040,y-22,1246,y+22))
+    button=f.one("领取",(1030,y+72,1222,y+122))
+    target=min(((1682,380),(1688,588),(1688,622),(1688,864)),
+               key=lambda xy: abs(xy[1]/1.5-button.center[1]))
+    need(all(abs(a/1.5-b)<7 for a,b in zip(target,button.center)),
+         "Daily supply outside the reviewed individual rows")
+    return list(target)
+
+
+def squad_second_day(f, *, after=False, duty=False, original=False):
+    """Bind the remaining offer to two different, simultaneously visible supply cards."""
+    import numpy as np
+    f.reject_prompt()
+    f.one("班组领取记录",(34,55,397,145))
+    f.one("分配中",(549,50,844,143))
+    if not after:
+        f.one("领取全部",(821,600,1236,704))
+    f.one(r"\d{1,2}/\d{1,2}",(30,131,174,188))
+    need(not original or (duty and not after),"Unexpected supply history")
+    positions=(155,316) if duty else (293,454)
+    for y in positions:
+        if duty:
+            f.read((541,y-16,664,y+15),"要务补给·一")
+        else:
+            f.one(r"[1|I]?每日补给·五",(507,y-20,810,y+22))
+        f.one("来源:委托触发" if duty else "来源:每日刷新",(1040,y-21,1245,y+20))
+        r,g,b=np.asarray(f.image.crop((1061,y+86,1192,y+112)),dtype=int).transpose(2,0,1)
+        green=((g>120)&(g-r>36)&(g-b>19)).mean()>.6
+        red=((r>112)&(r-g>41)&(r-b>38)).mean()>.6
+        buttons=f.find("领取",(1031,y+74,1221,y+126))
+        if after or (y==positions[1] and not original):
+            need(green and not red and not buttons,"Original daily supply is not checked")
+        else:
+            need(red and not green and len(buttons)==1,"Missing second daily offer")
+            if not duty:
+                f.one(r"(?:2[4-9]|3[0-9]|4[0-7]):[0-5]\d:[0-5]\d",(1030,y+44,1221,y+83))
+    return dict(checked=0 if original else 2 if after else 1)
+
+
+def supply_log_change(before, after):
+    def entry(frame,y):
+        name=frame.one(".+",(116,y-22,310,y+23)).text
+        amounts=[frame.one(r"[1-9]\d*",(left,y-24,right,y+20),.82).text
+                 for left,right in ((312,400),(403,502))]
+        return name,amounts
+    first = entry(before,204)
+    fresh, displaced = entry(after,204),entry(after,263)
+    need(fresh[0]==first[0] and displaced==first,"Need both personal log entries after the claim")
+    return list(map(int,fresh[1]))
+
+
+def attack_list(f):
+    """The five attack targets are separate from our formation and defense editor."""
+    f.reject_prompt()
+    need(not f.find(".*(?:布设防御|部署人形|我的人形|编辑防御|防守编队|防御编队|作战开始|确认|购买).*",threshold=.75),
+         "Not the attack list")
+    tickets = read_pair(f.one("[0-3]/3",(1150,6,1277,78)).text,3)[0]
+    f.one("刷新",(1078,622,1268,715))
+    f.one("免费[0-5]/5",(922,620,1075,710))
+    targets,finished = [], []
+    for i in range(5):
+        x = 88 + i*248
+        f.one("作战效能",(x-54,365,x+55,407))
+        f.one("当前积分",(x-54,434,x+55,473))
+        power = f.one("[1-9][0-9]{1,5}",(x-55,400,x+55,433))
+        area=(x-51,316,x+127,368)
+        if f.find("挑战成功|挑战失败",area):
+            f.one("挑战成功|挑战失败",area)
+            need(not f.find(r"胜利\+.*",area),"Contradictory attack card")
+            finished.append(i+1)
+            continue
+        gain = f.one(r"胜利\+[1-9][0-9]?",(x-51,316,x+57,368))
+        targets.append(dict(power=int(power.text),points=int(gain.text.split("+")[1]),center=power.center))
+    return dict(tickets=tickets, targets=targets,finished=finished)
+
+
+def opponent_detail(f, power):
+    from supervised_evidence import sha
+    f.reject_prompt()
+    f.one("对手信息",(11,243,258,335))
+    f.one("当前积分",(174,445,363,504))
+    f.one("作战效能",(175,380,366,436))
+    f.one(str(power),(197,429,367,469))
+    f.one("进攻消耗:?",(934,459,1081,546))
+    f.one("点击空白处关闭",(472,621,793,713))
+    # Both the ticket icon and the quantity 1 must match. No currency fallback.
+    need(sha(f.image.crop((1068,480,1149,521)).tobytes())==
+         "aa5aff41482d5db5140078d6faec9c2a5ecb10476090b780c7aaacf6c7a8eff6",
+         "One existing exercise ticket required")
+    return f.one("进攻",(968,529,1201,601)).center
+
+
+def exercise_squad(f):
+    import numpy as np
+    f.reject_prompt()
+    f.one("可部署人形",(900,0,1175,82))
+    f.one("部署时间",(451,56,624,104))
+    f.one("全部歼灭",(43,78,211,149))
+    f.one("(?:部署人形)?4/4",(423,9,647,76))
+    timer = f.one(r"0[01]:[0-5]\d",(699,58,851,113)).text
+    minutes, seconds=map(int,timer.split(":"))
+    need(minutes*60+seconds>12,"Deployment about to expire")
+    team=[]
+    for x,y in ((1006,148),(1119,148),(1242,148),(1006,287)):
+        r,g,b=np.asarray(f.image.crop((x-18,y-12,x+17,y+23)),dtype=int).transpose(2,0,1)
+        need(225<=((r>201)&(g>65)&(g<182)&(b<91)).sum()<=391,
+             "Existing squad not fully selected")
+        team.append(int(f.one(r"[1-9]\d{1,5}",(x-95,y+78,x+7,y+122)).text))
+    total=f.one(r"(?:作战效能)?[1-9]\d{2,5}",(650,7,861,70)).text
+    red,green,blue=f.image.getpixel((430,641))
+    need(int(total.removeprefix("作战效能"))==sum(team) and red>185 and green>119 and blue<90,
+         "Deployment not settled or inconsistent")
+    return team,f.one("作战开始",(507,581,812,689)).center
+
+
+def plant_rewards(f):
+    f.reject_prompt()
+    f.one("种植奖励",(493,30,804,121))
+    f.one("花朵盛放值",(151,160,463,265))
+    rows = {}
+    for label in f.find(r"累[积计]浇灌(?:7|30|60)天\(\d+/\d+\)",(421,121,829,505)):
+        days, done, total = map(int,re.findall(r"\d+",label.text))
+        need(days==total and days not in rows, "Conflicting plant reward counter")
+        y = label.center[1]+41
+        area = (937,y-28,1129,y+28)
+        ready = f.find("领取",area)
+        locked = f.find("未达成",area)
+        tick = f.green_tick(1028,y,15)
+        need(len(ready)+len(locked)+int(tick)==1 and bool(locked)==(done<days),
+             "Plant counter and reward control disagree")
+        rows[days] = dict(value=done,claimed=tick,control=ready[0].center if ready else None)
+    need(set(rows)=={7,30,60},"Need the three repeatable plant counters")
+    return rows
+
+
 def exercise_progress(f):
     import numpy as np
     f.one("演习记录")
@@ -278,7 +886,7 @@ def exercise_progress(f):
     points=int(f.one(r"演习进度:\d+").text.split(":")[1])
     tiers={}
     for n,x in ((2,159),(4,289),(6,425)):
-        f.read((x-15,662,x+15,698) if n!=6 else (x-14,665,x+14,692),str(n))
+        f.read((x-9,667,x+9,687),str(n))
         icon=np.asarray(f.image.crop((x-13,624,x+14,649)),dtype=int)
         r,g,b=icon.transpose(2,0,1)
         green=(g-r>45)&(g-b>15)&(g>125)
@@ -286,6 +894,23 @@ def exercise_progress(f):
         need(not tick or points>=n,"Premature exercise tick")
         tiers[n]="claimed" if tick else "review" if points>=n else "locked"
     return dict(points=points,tiers=tiers,tickets=read_pair(f.one(r"[0-3]/3",(1123,7,1280,68)).text,3)[0])
+
+
+def frontline_full(f):
+    import numpy as np
+    f.reject_prompt()
+    f.one(r"[1I■]?前线召集令",(23,74,321,149),.85)
+    f.one("POINTS",(0,554,147,599))
+    points=int(f.one(r"\d{1,5}",(20,600,161,672)).text)
+    need(points>=1000,"Final chest not reached")
+    f.one("已领取",(1019,575,1225,656))
+    for n,x in enumerate((223,373,522,671,820),1):
+        f.one(str(200*n),(x-58,663,x+55,715))
+        r,g,b=np.asarray(f.image.crop((x-17,598,x+17,630)),dtype=int).transpose(2,0,1)
+        tick=(g>128)&(g-r>25)&(g-b>12)
+        need(87<=tick.sum()<=187 and tick[21:28,8:17].any() and tick[8:16,19:31].any(),
+             "Confirm all five Frontline chests")
+    return dict(points=points,claimed=[200,400,600,800,1000])
 
 
 def frontline(f):

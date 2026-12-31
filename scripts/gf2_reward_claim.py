@@ -161,7 +161,7 @@ def finish_reward(item, *, action="dismiss"):
     from gf2_zero_stamina import MATERIAL_SCOPE, daily_material_scope, destiny_scope, scope_key
     from maa_source import verify
     from mumu_daily import load_record
-    from mumu_guest import Guest, config, load, record_frame, stop, unresolved, utcnow
+    from mumu_guest import Guest, config, load, record_frame, stop, unresolved, utcnow, WEEKLY_DISPATCH_X
     from project_paths import require_execution, runtime_root
     from runner import game_lock, game_day
     from supervised_evidence import contained, save, seal
@@ -169,7 +169,9 @@ def finish_reward(item, *, action="dismiss"):
     require_execution("gf2")
     day = game_day()
     daily_maps = {scope_key(s):s["stage"].split()[0] for s in (daily_material_scope(day), destiny_scope(day))}
-    need(item in (*ITEMS, *daily_maps, scope_key(MATERIAL_SCOPE), CAKE, GLORY, "squad-daily-supply", "squad-duty-supply", "tea", "cooking", "targeted-study"),
+    weekly = item in {f"dispatch-weekly-{tier}" for tier in WEEKLY_DISPATCH_X}
+    sweep = item == "breakthrough-sweep"
+    need(((weekly or sweep) and action == "dismiss") or item in (*ITEMS, *daily_maps, scope_key(MATERIAL_SCOPE), CAKE, GLORY, "squad-daily-supply", "squad-duty-supply", "tea", "cooking", "targeted-study"),
          "Unsupported reward dismissal")
     with game_lock(root, "gf2"):
         row = load_record(root, "gf2", item, utcnow())
@@ -298,13 +300,25 @@ def finish_reward(item, *, action="dismiss"):
                 need(last["probe_sha256"] == source["integrity_sha256"] and last["action"] == "source-free-claim",
                      "Require the original native Suomi submission")
                 overlay, close = RELIC_REWARD
-        if item in ("squad-daily-supply", "squad-duty-supply", "targeted-study"):
+        if weekly or sweep or item in ("squad-daily-supply", "squad-duty-supply", "targeted-study"):
             from mumu_guest import proof
             before=row["before"]
             original=proof(root,before["guest_proof"]["path"],"gf2",guest.cfg,stamp(before["at"]))
             need(last["action"] == "tap" and last["probe_sha256"] == original["integrity_sha256"]
                  and original["identity"] == ident and original["frame"]["sha256"] == before["screens"]["primary"]["sha256"],
-                 "Require original individual supply submission")
+                 "Require original individual submission")
+            if weekly:
+                from mumu_guest import weekly_dispatch_target
+                from mumu_daily import period
+                need(row["period"] == period(item,utcnow())
+                     and before["facts"]["confirm_xy"] == weekly_dispatch_target(item,before["facts"]),
+                     "Dispatch tier or period changed")
+            if sweep:
+                from gf2_study_review import sweep_evidence
+                facts = before["facts"]
+                need(sweep_evidence(facts.get("stage"),before["screens"])
+                     and facts["cost_per_run"]==20 and facts["cost"]==20*facts["runs"]<=facts["stamina"],
+                     "Unrecognized sweep or mismatched cost")
         def is_reward(phase, scan):
             return all(len(scan(*anchor)) == 1 for anchor in (overlay,close))
         ctl, res, tasker, observe = native_session(root,verify("gf2"),guest,classifier=is_reward)
