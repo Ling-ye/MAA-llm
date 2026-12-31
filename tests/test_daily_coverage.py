@@ -384,6 +384,23 @@ class GF2Tests(unittest.TestCase):
         with self.assertRaises(Blocked):
             gf.periodic(f)
 
+    def test_extreme_peak_split_level_is_independent_of_normal_rewards(self):
+        base=(("周期订单",797,48),("扩编实练",99,127),("16/40",95,152),("首领挑战",100,215),
+              ("已挑战次数:2/3",128,240),("峰值推定",99,303),("逸趣导算",99,391),
+              ("逸趣导算进度:200/400",155,416),("周期报酬",380,292),("5/35",368,323),
+              ("极限峰值",409,447),("推定进度",380,518),("21/40",383,547),("8/40",384,581))
+        split=(("激化等级:",101,328),("29/120",176,327))
+        last=("0/40",384,615)
+        for level in (split,(("激化等级:29/120",139,330),)):
+            summary=gf.periodic(page(*base,*level,last))
+            self.assertEqual(summary["peak"]["progress"],[5,35])
+            self.assertEqual(summary["peak_level"]["remaining"],91)
+            self.assertEqual([summary[f"extreme_{i}"]["progress"][0] for i in range(1,4)],[21,8,0])
+            self.assertEqual(summary["extreme_1"]["rewards"],"unknown")
+        for bad in ((),(("1/40",384,615),),(last,last),(last,("29/120",175,333)),
+                    (last,("激化等级:29/120",125,330))):
+            self.assertRaises(Blocked,gf.periodic,page(*base,*split,*bad))
+
     def test_frontier_preview_and_paid_exclusion(self):
         labels=(("快速战斗",640,614),("50000",188,376),("80000",1111,376),("剩余补给：9/12",639,549))
         self.assertFalse(gf.frontier(page(*labels,("战斗失败",640,101)))["can_quick"])

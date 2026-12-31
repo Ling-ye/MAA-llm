@@ -191,8 +191,21 @@ def periodic(f):
         need(read_pair(f.one(r"\d+/40",(300,238,610,273)).text,40)==rows["drill"],"Inconsistent drill counter")
         f.one("激化实练奖励",(300,265,666,314))
         rows["enhanced"]=read_pair(f.one(r"\d+/48",(300,306,556,359)).text,48)
-    if f.find(r"激化等级:\d+/120",(20,302,289,365)):
-        rows["peak_level"]=read_pair(f.one(r"激化等级:\d+/120",(20,302,289,365)).text.partition(":")[2],120)
+    # The sidebar sometimes renders the label and the coloured fraction as separate OCR runs.
+    level=f.find(r"激化等级:(?:\d+/\d+)?",(20,302,289,365))
+    if level:
+        need(len(level)==1,"Ambiguous extreme peak level")
+        y=level[0].center[1]
+        values=f.find(r"\d+/\d+",(145,y-12,289,y+13))
+        inline=level[0].text.partition(":")[2]
+        need(bool(inline)+len(values)==1,"Missing or conflicting extreme peak level")
+        rows["peak_level"]=read_pair(inline or values[0].text,120)
+    if f.find("极限峰值",(308,412,652,472)):
+        f.one("推定进度",(309,490,575,535))
+        for i,y in enumerate((547,581,615),1):
+            rows[f"extreme_{i}"]=read_pair(f.one(r"\d+/\d+",(317,y-15,573,y+16)).text,40)
+        total=sum(rows[f"extreme_{i}"][0] for i in range(1,4))
+        need(rows.get("peak_level")==[total,120],"Extreme peak groups disagree with sidebar")
     if f.find("周期报酬",(300,265,690,310)):
         rows["peak"]=read_pair(f.one(r"\d+/35",(300,305,610,358)).text,35)
     elif f.find(r"周期报酬:\d+/35",(20,302,289,365)):
