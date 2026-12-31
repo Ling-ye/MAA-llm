@@ -306,6 +306,21 @@ class GF2Tests(unittest.TestCase):
         self.assertFalse(out["cleared"] or out["retry"])
         self.assertRaises(Blocked,bonus.verified_result,"drill-battle",start,["deployed"],dict(fail,stage="other"))
 
+    def test_cake_pickup_is_bound_to_the_golden_icon_in_its_row(self):
+        from PIL import Image, ImageDraw
+        frame=page(("半夏衔雾",855,300),("其他对话",854,360))
+        frame.image=Image.new("RGB",(1280,720),(40,40,40))
+        pen=ImageDraw.Draw(frame.image)
+        with patch.object(frame,"read",side_effect=["Lv.31","Lv.31","半夏衔雾"]):
+            pen.rectangle((785,351,799,370),fill=(231,191,153))
+            self.assertRaises(Blocked,gf.cake_pickup,frame)
+            pen.rectangle((785,291,799,310),fill=(231,191,153))
+            observed=gf.cake_pickup(frame)
+            self.assertEqual(observed["interaction"],[884,300])
+            self.assertFalse(observed["reward_verified"])
+            frame._labels.append(Label("确认",1,(700,341,759,379)))
+            self.assertRaises(Blocked,gf.cake_pickup,frame)
+
     def test_drill_mark_on_translucent_tinted_panel(self):
         from PIL import Image, ImageDraw
         for color,passed in (((231,173,21),True),((157,156,155),False)):

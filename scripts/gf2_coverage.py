@@ -695,6 +695,22 @@ def relic_warehouse(f):
                 overweight=weight>maximum,claim_status="unknown")
 
 
+def cake_pickup(f):
+    """Read the cake interaction itself, excluding nearby doll dialogue rows."""
+    import numpy as np
+    f.reject_prompt()
+    # The gold icon and divider can join the OCR label. Read the text alone at two scales.
+    y=f.one("[!I|]?半夏衔雾",(820,218,990,486),.85).center[1]
+    need(len(f.find(".*半夏衔雾",threshold=.8))==1 and
+         not f.find(r".*(?:领取|助力|购买|确定|确认|兑换|详情|重置).*"),"Review the free floor pickup")
+    level=f.read((666,25,730,59),r"Lv\.\d{1,3}",threshold=.83)
+    r,g,b=np.asarray(f.image.crop((774,y-15,811,y+15)),dtype=int).transpose(2,0,1)
+    gold=(r>155)&(g>121)&(r-b>25)&(r-b<102)
+    need(254<=gold.sum()<=353 and gold[17:28].sum()>101,"Require the same-row gold cake icon")
+    item=f.read((836,y-16,932,y+17),"半夏衔雾")
+    return dict(level=level,item=item,interaction=[884,y],reward_verified=False)
+
+
 def cake(f):
     f.one("获取蛋糕",(490,75,884,155))
     f.one("其他途径",(901,75,1250,155))

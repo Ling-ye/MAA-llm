@@ -13,7 +13,7 @@ PAGES={
     "arknights":("annihilation","reception","chip-home"),
     "gf2":("orders","achievements","periodic","simulation","drill","boss","boss-roster","boss-deployment",
            "boss-score","boss-goals","peak","exercise","exercise-progress","attack-list","plant-rewards","leisure",
-           "frontier","frontier-bounty","cake","frontline","frontline-full","echo","relic-warehouse","destiny-goals","dispatch-level"),
+           "frontier","frontier-bounty","cake","cake-pickup","frontline","frontline-full","echo","relic-warehouse","destiny-goals","dispatch-level"),
     "endfield":("medicine-notice","clue-storage","transfers","wallet","site","activity","weekly","overflow-card","signin-mail","quick-quote","gift-shelf"),
 }
 
