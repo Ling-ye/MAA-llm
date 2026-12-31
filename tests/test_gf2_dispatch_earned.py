@@ -46,6 +46,30 @@ def room(claimed=(5,), progress=15):
 
 
 class DispatchTests(unittest.TestCase):
+    def test_ordinary_drill_rewards(self):
+        def panel(total,tiers,labels):
+            data=[("实练奖励",640,80),("一键领取",908,610)]
+            for y,tier,text in zip((193,321,449),tiers,labels):
+                data.extend([(str(total)+"/"+str(tier),371,y),(text,941,y),("50",613,y+24)])
+            return screen(*data)
+        ready=panel(16,[4,8,12],["领取"]*3)
+        before,button=earned.drill_claim(ready)
+        more=panel(20,[16,20,24],["","领取","未达成"])
+        with patch.object(more,"green_tick",side_effect=lambda x,y,r:y==193):
+            self.assertEqual(earned.drill_claim(more)[0],dict(total=20,tiers=[20]))
+        self.assertRaises(Blocked,earned.drill_claim,panel(20,[20,24,28],["领取","未达成","未达成"]))
+        self.assertEqual((before,button),({"total":16,"tiers":[4,8,12,16]},(908,610)))
+        earned.check_amounts("drill-rewards",before,screen(("200",640,393)))
+        done=screen(("实练奖励",640,80),*((f"16/{n}",371,193+128*i) for i,n in enumerate(before["tiers"])))
+        with patch.object(done,"green_tick",return_value=True):
+            self.assertEqual(earned.result_for("drill-rewards",before,done)["visible_ticks"],before["tiers"])
+        self.assertRaises(Blocked,earned.result_for,"drill-rewards",before,done)
+        self.assertRaises(Blocked,earned.result_for,"drill-rewards",before,ready)
+        self.assertRaises(Blocked,earned.check_amounts,"drill-rewards",before,screen(("100",640,393)))
+        for page in (done,panel(12,[4,8,16],["领取"]*3),panel(16,[4,4,8],["领取"]*3),
+                     panel(20,[4,12,16],["领取"]*3),panel(16,[4,8,12],["未达成"]*3)):
+            self.assertRaises(Blocked,earned.drill_claim,page)
+
     def test_sports_claim_requires_selected_tab_complete_rows_and_return(self):
         heading=[("奖励详情",640,91),("擂台挑战",369,177),("运动转播站",931,177)]
         def panel(*rows,cast=False):

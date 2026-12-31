@@ -136,6 +136,42 @@ def sports_claim(frame):
     return dict(tab=tab,rows=rows),frame.one("一{1,2}键领取",(834,557,1196,668)).center
 
 
+def drill_rows(frame,*,settled=False):
+    frame.reject_prompt()
+    frame.one("实练奖励",(480,40,795,118))
+    need(not frame.find("激化实练奖励|兑换|购买|选择奖励|消耗.*"),"Check the ordinary drill panel")
+    rows=[]
+    bounds=(310,149,441,608 if settled else 513)
+    for progress in sorted(frame.find(r"\d+/\d+",bounds),key=lambda p:p.center[1]):
+        y=progress.center[1]
+        total,tier=map(int,progress.text.split("/"))
+        need(0<=total<=40 and tier in range(4,41,4),"Wrong drill counter")
+        controls=frame.find("领取|未达成",(855,y-22,1029,y+22))
+        tick=frame.green_tick(940,y,11)
+        need(len(controls)+int(tick)==1,"Missing or conflicting drill marker")
+        state="已领取" if tick else controls[0].text
+        need((total<tier)==(state=="未达成"),"Drill row conflicts with its count")
+        need(not rows or (rows[-1][1]+4==tier and 122<=y-rows[-1][3]<=134),"Check consecutive drill rows")
+        rows.append((total,tier,state,y))
+    need(len(rows)>=2 and len({r[0] for r in rows})==1,"Conflicting drill rows")
+    return rows
+
+
+def drill_claim(frame):
+    rows=drill_rows(frame)
+    active=[(n,y) for _,n,state,y in rows if state=="领取"]
+    need(active,"No visible earned drill tier")
+    total,first=rows[0][0],active[0][0]
+    need(first==4 or any(n==first-4 and state=="已领取" for _,n,state,_ in rows),
+         "Show the last claimed tier above the new reward")
+    tiers=list(range(first,total+1,4))
+    need([n for n,y in active]==[n for n in tiers if n<=rows[-1][1]],"Unexpected drill reward order")
+    for n,y in active:
+        frame.one("50",(575,y+4,654,y+46))
+    button=frame.one("一{1,2}键领取",(780,577,1050,646))
+    return dict(total=total,tiers=tiers),button.center
+
+
 def influence_claim(frame):
     state=frontier_goals(frame)
     need(len(state["available"])==5,"Review the five unlocked influence rewards")
@@ -159,6 +195,8 @@ def bounty_claim(frame):
 
 
 def check_amounts(phase,before,frame):
+    if phase=="drill-rewards":
+        frame.one(str(50*len(before["tiers"])),(101,352,1185,424))
     if phase=="frontier-raid-orders":
         frame.one("15",(453,361,849,425))
         frame.one("400" if before["key"]=="raid" else "50",(453,361,849,425))
@@ -244,6 +282,12 @@ def exercise_claim(frame):
 
 
 def result_for(phase, before, frame):
+    if phase=="drill-rewards":
+        rows=drill_rows(frame,settled=True)
+        marked=[n for _,n,s,_ in rows if s=="已领取" and n in before["tiers"]]
+        need(rows[0][0]==before["total"] and marked and not frame.find("领取|一{1,2}键领取"),
+             "Review remaining drill claims")
+        return dict(total=before["total"],claimed=before["tiers"],visible_ticks=marked)
     if phase=="sports-rewards":
         need(sports_panel(frame)==before["tab"] and not frame.find("领取|一{1,2}键领取")
              and frame.find(r".+\(\d+/\d+\)",(107,218,813,621)),"Check remaining sports rewards")
@@ -300,7 +344,7 @@ def result_for(phase, before, frame):
 
 
 READERS = {"assessment":assessment_claim,"earned-orders":earned_orders,"achievements":achievement_claim,
-           "sports-rewards":sports_claim,
+           "sports-rewards":sports_claim,"drill-rewards":drill_claim,
            "frontier-goals":influence_claim,"frontier-raid-orders":raid_orders,
            "boss-goals":boss_goal_claim,"destiny-goals":destiny_claim,"frontier-bounty":bounty_claim,
            "plant-rewards":plant_claim,"exercise-chests":exercise_claim,
@@ -338,7 +382,7 @@ def run(root, ref, resume=None, *, expected=None, phase="assessment"):
     require_execution("gf2")
     verify("gf2")
     options = {"exercise-chests":"exercise_rewards","plant-rewards":"plant_rewards","achievements":"achievements",
-               "sports-rewards":"sports_rewards",
+               "sports-rewards":"sports_rewards","drill-rewards":"drill_rewards",
                "frontier-goals":"frontier_rewards","frontier-raid-orders":"frontier_rewards",
                "boss-goals":"boss_goals","destiny-goals":"destiny_goals","frontier-bounty":"frontier_rewards",
                "squad-second-daily":"squad_second_daily","squad-second-duty":"squad_second_duty"}

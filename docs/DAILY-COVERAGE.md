@@ -57,6 +57,7 @@ python scripts/daily_coverage.py verify-reward --game gf2 --page exercise --evid
 | `destiny-goals` | [奠基纪行](GF2-ANNIVERSARY-MODES.md#奠基纪行领奖)在独立挑战首通后还有一份任务奖励。核对三种道具各自的数量 |
 | `relic-warehouse` | 核对仓库空格和背包负重，结合[每日补给的实际页面](MUMU-EVIDENCE.md#危区探遗每日补给)判断是否可领 |
 | `drill` | `drill-battle` 一次只进入配置的 `drill_stage` 首通页。原队部署 5/5 后使用游戏内自动。按同关结算复核，目标金标与灰标逐项核对。普通和激化进度分别看周期页。同一游戏日按关号防重，原 `drill-battle.json` 仍占用对应关号。跨关须重新核对可首通页面、当前授权和配置 |
+| `drill-rewards` | [普通实练奖励](GF2-WEEKLY.md#扩编实练结算)使用独立开关 `drill_rewards`。核实同一进度和已达标档位，收取后查看奖品总量和绿色勾选。胜利经验页、首通奖和周期档奖励分别验收 |
 | `peak`、`exercise`、`exercise-progress` | `peak-rewards`、`exercise-rewards` 仅领已达成的周期或参与奖励。撤离、拾取和战败停留复核。参与次数、剩余票、阶梯绿勾分别记录，无票不补 |
 | `frontier` | `frontier-orders`、`frontier-milestones` 在拓荒期核验事务和势力奖励。地图移动、补给、战前预览与结算评分分开读。挖掘和勘探分开计，以每日事务三行核实达成。仅拓荒期 2 的 `frontier-invest` 允许双重配置 `frontier_invest` 和 `frontier_region`，须同地区出现今日已投放 |
 | `frontier`、`frontier-bounty` | [征讨期](GF2-ANNIVERSARY-MODES.md#征讨期悬赏)的可领项单独用 `frontier-bounty`、`frontier-goals` 和 `frontier-raid-orders`。沿用 `frontier_rewards` 开关。逐战区、个人影响力进度和两项每日事务分别验收。已结束阶段的排名标记只读 |

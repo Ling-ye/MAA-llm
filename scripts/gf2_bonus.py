@@ -108,6 +108,11 @@ def classify(phase,scan):
         clear=single(([834,56,328,87],"^任务完成$"))
         failed=single(([264,26,980,160],"^任务失败$"))
         level=single(([296,123,963,88],r"^EW-[0-9]{2}-[1-9][0-9]?\s*模拟关卡.*$"))
+        # A win stops first on the squad XP page. This only proves victory.
+        if (level and clear and not failed and single(([28,590,346,74],r"^指挥官等级\s*\d+$"))
+                and single(([29,652,263,56],r"^\d+\s*/\s*\d+$"))
+                and not hits(([0,0,1280,720],r"^(?:重新挑战|作战奖励|确认|撤退|再次挑战)$"))):
+            return dict(state="settled",stage=level.split("模拟")[0].strip(),cleared=True,summary=True)
         if level and bool(clear)!=bool(failed) and (failed or single(([862,427,325,97],"^作战奖励$"))):
             return dict(state="settled",stage=level.split("模拟")[0].strip(),cleared=bool(clear))
         return dict(state="unknown")
@@ -354,7 +359,7 @@ def audit(root,day,phase,now):
         if len(results)==1:
             return next(iter(results.values()))
         statuses={v["status"] for v in results.values()}
-        status=next(s for s in ("unresolved_no_replay","battle_failed","native_effect_verified") if s in statuses)
+        status=next(s for s in ("unresolved_no_replay","battle_failed","reviewed_victory","native_effect_verified") if s in statuses)
         return dict(status=status,stages=results)
     return audit_one(root,day,phase,now,folder/(phase+".json"))
 
@@ -370,6 +375,11 @@ def audit_one(root,day,phase,now,path):
          and row["source_commit"]==PINS["gf2"][2] and row["daily_gate_updated"] is False,
          "Unexpected GF2 supplemental record")
     if row["status"] not in ("native_effect_verified","battle_failed"):
+        if phase=="drill-battle":
+            from gf2_drill_review import resolution
+            result=resolution(root,path,row,recheck=True)
+            if result:
+                return dict(status="reviewed_victory",result=result)
         return dict(status="unresolved_no_replay")
     reviewed=proof(root,row["probe"],"gf2",binding("gf2"),stamp(row["frames"]["first"]["at"]))
     need("navigation_anchor" not in reviewed and reviewed["identity"]==row["guest"],"Different guest")

@@ -538,6 +538,10 @@ def guard_pending(root, now=None, *, prestart_candidate=None):
                     continue
             if path.name == "dispatch.json" and dispatch_no_input_resolution(root,path,data):
                 continue
+            if data.get("phase")=="drill-battle" and path.stem.startswith("drill-battle-"):
+                from gf2_drill_review import resolution
+                if resolution(root,path,data):
+                    continue
             if verified_prestart_cancellation(root, path, data):
                 continue
             if (path.name in {"cycle-guarded.json", "cycle-guarded-retry.json"}

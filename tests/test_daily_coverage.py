@@ -306,6 +306,53 @@ class GF2Tests(unittest.TestCase):
         self.assertFalse(out["cleared"] or out["retry"])
         self.assertRaises(Blocked,bonus.verified_result,"drill-battle",start,["deployed"],dict(fail,stage="other"))
 
+    def test_drill_mark_on_translucent_tinted_panel(self):
+        from PIL import Image, ImageDraw
+        for color,passed in (((231,173,21),True),((157,156,155),False)):
+            panel=Image.new("RGB",(1280,720),(73,61,59))
+            marker=ImageDraw.Draw(panel)
+            for start in (238,247):
+                marker.rectangle((1179,start,1192,start+4),fill=color)
+            self.assertIs(gf.drill_mark(panel,246),passed)
+            marker.rectangle((1183,243,1188,246),fill=color)
+            self.assertRaises(Blocked,gf.drill_mark,panel,246)
+        self.assertRaises(Blocked,gf.drill_mark,Image.new("RGB",(1280,720),(87,81,77)),246)
+
+    def test_drill_xp_screen_proves_stage_victory_only(self):
+        hits=[([834,56,328,87],"任务完成"),([296,123,963,88],"EW-07-4 模拟关卡IV"),
+              ([28,590,346,74],"指挥官等级57"),([29,652,263,56],"50/800")]
+        view=native("drill-battle",hits)
+        self.assertEqual(view,dict(state="settled",stage="EW-07-4",cleared=True,summary=True))
+        outcome=bonus.verified_result("drill-battle",dict(state="ready",stage="EW-07-4"),["deployed"],view)
+        self.assertFalse(outcome["all_objectives_verified"])
+        for i in range(len(hits)):
+            self.assertEqual(native("drill-battle",hits[:i]+hits[i+1:])["state"],"unknown")
+        for label in ("确认","重新挑战","撤退"):
+            self.assertEqual(native("drill-battle",hits+[([0,0,1280,720],label)])["state"],"unknown")
+
+    def test_drill_review_requires_full_same_stage_and_session(self):
+        from gf2_drill_review import validate
+        from supervised_evidence import seal
+        def at(seconds):
+            return (NOW+dt.timedelta(seconds=seconds)).isoformat()
+        ready=dict(state="ready",stage="EW-01-2")
+        day=NOW.date().isoformat()
+        row=seal(dict(phase="drill-battle",status="effect_unverified",game_day=day,
+                 error="Missing settled after action; do not replay",do_not_retry=True,
+                 daily_gate_updated=False,source_commit=bonus.PINS["gf2"][2],reviewed=ready,
+                 guest={"boot":"same"},actions=[dict(node=name,job=n) for n,name in
+                    enumerate(("DotDrillEnter",bonus.DEPLOY,"DotAwaitBattle"),1)],
+                 frames=dict(first=dict(at=at(0),facts=ready),before=dict(at=at(5),facts=ready),
+                             deployed=dict(at=at(25),facts=dict(state="deployed")))))
+        doc=dict(captured_at=at(180),identity=row["guest"],frame={"raw_size":[1920,1080]})
+        validate(row,"EW-01-2",day,doc)
+        self.assertRaises(Blocked,validate,row,"EW-01-1",day,doc)
+        for change in (dict(identity={"boot":"other"}),dict(captured_at=at(551)),
+                       dict(captured_at=at(1)),dict(navigation_anchor={})):
+            self.assertRaises(Blocked,validate,row,"EW-01-2",day,dict(doc,**change))
+        for change in (dict(actions=row["actions"][:2]),dict(error="timeout"),dict(status="battle_failed")):
+            self.assertRaises(Blocked,validate,seal(dict(row,**change)),"EW-01-2",day,doc)
+
     def test_drill_overview_counts_both_panels_and_separates_peak_level(self):
         f=page(("周期订单",782,49),("扩编实练",98,127),("3/40",97,150),("首领挑战",107,210),
                ("已挑战次数:1/3",132,241),("峰值推定",116,294),("激化等级:16/120",139,330),

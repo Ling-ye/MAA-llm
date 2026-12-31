@@ -200,8 +200,21 @@ def periodic(f):
     return {k:dict(progress=v,remaining=v[1]-v[0],rewards="unknown") for k,v in rows.items()}
 
 
-def drill(f):
+def drill_mark(image,y):
     import numpy as np
+    r,g,b=np.asarray(image.crop((1172,y-14,1200,y+14)),dtype=int).transpose(2,0,1)
+    # The squad animation shines through the result panel, including the hollow centre.
+    border=np.concatenate((r[:3].ravel(),r[-3:].ravel(),r[:, :3].ravel(),r[:, -3:].ravel()))
+    gold=(r-b>60)&(r>160)&(g>115)
+    gray=(r<200)&(r>max(70,np.median(border)+35))&(abs(r-b)<30)
+    for mask,other,low,high,limit,passed in ((gold,gray,121,200,45,True),(gray,gold,125,210,10,False)):
+        if (low<=mask.sum()<=high and other.sum()<limit and mask[5:12,6:22].sum()>=43
+                and mask[15:22,6:22].sum()>=43 and mask[12:15,12:16].sum()<=2):
+            return passed
+    need(False,"Indeterminate challenge mark")
+
+
+def drill(f):
     if f.find("扩编实练"):
         f.one("当期实练奖励")
         progress={tuple(read_pair(x.text,40)) for x in f.find(r"\d+/40")}
@@ -229,13 +242,8 @@ def drill(f):
     goals={}
     for y in (246,283,320,357):
         name=f.one(".+",(790,y-17,1169,y+17)).text
-        r,g,b=np.asarray(f.image.crop((1172,y-14,1200,y+14)),dtype=int).transpose(2,0,1)
-        gold=int(((r-b>60)&(r>160)&(g>115)).sum())
-        gray=int(((r<200)&(r>70)&(abs(r-b)<30)).sum())
-        passed=121<=gold<=200 and gray<45
-        need(name not in goals and (passed or (gold<10 and 125<=gray<=210)),
-             "Indeterminate challenge mark")
-        goals[name]=passed
+        need(name not in goals,"Duplicate drill objective")
+        goals[name]=drill_mark(f.image,y)
     need(goals.get("在本次作战中取得胜利"),"Victory objective conflicts with result")
     return dict(stage=stage,status="cleared",objectives=goals,achieved=sum(goals.values()),
                 all_objectives=all(goals.values()),periodic_total_verified=False)

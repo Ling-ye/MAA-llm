@@ -24,6 +24,7 @@ GF_PROFILE_STEPS = {step["id"]:step for step in (
     {"id":"frontier-bounty","adapter":"gf2-earned"},
     {"id":"frontier-goals","adapter":"gf2-earned"},
     {"id":"sports-rewards","adapter":"gf2-earned"},
+    {"id":"drill-rewards","adapter":"gf2-earned"},
     {"id":"frontier-raid-orders","adapter":"gf2-earned"},
     {"id":"plant-rewards","adapter":"gf2-earned"},
     {"id":"exercise-chests","adapter":"gf2-earned"},
