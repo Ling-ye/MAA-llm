@@ -46,6 +46,64 @@ def room(claimed=(5,), progress=15):
 
 
 class DispatchTests(unittest.TestCase):
+    def test_training_stars_check_the_active_stage_and_never_certify_loot(self):
+        from PIL import ImageDraw
+        f=screen(("模拟习练",170,130),("推荐角色",945,108),("前往挑战",1072,657),
+                 ("关卡奖励",143,656),*(("模拟习练!",137,y) for y in (222,294,366,438,510)))
+        pen=ImageDraw.Draw(f.image)
+        pen.rectangle((68,270,240,310),fill=(195,191,197))
+        for x,y in [(257,222),(279,222),(301,222),(257,294),(279,294),(910,287),(910,352)]:
+            pen.rectangle((x-6,y-6,x+6,y+6),fill=(237,163,39))
+        info=coverage.training(f)
+        self.assertEqual(info["stars"],[3,2,0,0,0])
+        self.assertEqual(info["stage"],2)
+        self.assertEqual(info["rewards"],"unknown")
+        self.assertFalse(info["inspect_rewards"])
+        pen.rectangle((215,632,224,644),fill=(238,121,21))
+        self.assertTrue(coverage.training(f)["inspect_rewards"])
+        pen.rectangle((902,313,918,329),fill=(241,164,37))
+        self.assertRaises(Blocked,coverage.training,f)
+
+    def test_training_rewards_require_selected_tab_and_three_visible_stars(self):
+        from PIL import ImageDraw
+        def rewards(stage=2, marked=(2,), states=("领取",)*3):
+            labels=[("关卡奖励",640,91)]
+            for i in range(5):
+                labels.append(("模拟习练!",195,180+i*84))
+            for n,status in enumerate(states,1):
+                y=84+n*110
+                labels.append((str(n)+"星通关模拟习练I",480,y))
+                if status:
+                    labels.append((status,1067,y))
+            if marked:
+                labels.append(("一键领取",1038,590))
+            f=screen(*labels)
+            pen=ImageDraw.Draw(f.image)
+            for i,y in enumerate((180,264,348,432,516),1):
+                pen.rectangle((120,y-30,345,y+30),fill=(55,75,83) if i==stage else (190,190,190))
+                if i==stage:
+                    pen.rectangle((331,y-10,335,y+10),fill=(233,169,34))
+                if i in marked:
+                    pen.rectangle((347,y-38,358,y-24),fill=(246,113,18))
+            for y,s in zip((194,304,414),states):
+                if not s:
+                    pen.ellipse((1052,y-15,1082,y+15),fill=(46,181,103))
+                    pen.line([(1061,y),(1065,y+4),(1074,y-5)],fill="white",width=3)
+            return f
+        current=rewards()
+        with patch.object(current,"read",return_value="50") as read:
+            before,point=earned.training_claim(current)
+            self.assertEqual(point,(1038,590))
+            read.assert_called_once_with((820,316,845,333),"50")
+        done=rewards(2,(),(None,)*3)
+        self.assertEqual(earned.result_for("training-rewards",before,done)["stage"],2)
+        for other in [rewards(1,(2,)),rewards(2,(2,3)),done,rewards(states=("领取","领取","未完成"))]:
+            self.assertRaises(Blocked,earned.training_claim,other)
+        self.assertRaises(Blocked,earned.result_for,"training-rewards",before,rewards(1,(),(None,)*3))
+        self.assertRaises(Blocked,earned.result_for,"training-rewards",before,current)
+        earned.check_amounts("training-rewards",before,screen(("50",340,392),("10000",459,392)))
+        self.assertRaises(Blocked,earned.check_amounts,"training-rewards",before,screen(("50",340,392)))
+
     def test_morph_uses_one_earned_row_and_verifies_the_same_named_goal(self):
         from PIL import ImageDraw
         def list_page(order, claimed):

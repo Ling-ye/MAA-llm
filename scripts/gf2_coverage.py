@@ -193,6 +193,70 @@ def morph_goals(f):
     return dict(tasks=tasks,available=[k for k,v in tasks.items() if v=="领取"])
 
 
+def training(f):
+    import numpy as np
+    f.reject_prompt()
+    f.one("模拟习练",(36,84,345,183))
+    f.one("推荐角色",(856,68,1227,150))
+    f.one("前往挑战",(920,610,1235,699))
+    f.one("关卡奖励",(48,611,241,702))
+    r,g,b=np.asarray(f.image,dtype=int).transpose(2,0,1)
+    gold=(r>205)&(g>132)&(g<215)&(b<116)
+
+    def earned(n):
+        need(n<15 or 125<=n<=250,"Check training goal icon")
+        return int(n>=125)
+
+    selected=[]
+    stars=[]
+    for stage,y in enumerate((222,294,366,438,510),1):
+        f.one("模拟习练.*",(57,y-25,224,y+26),.74)
+        if min(f.image.getpixel((225,y)))>165 and min(f.image.getpixel((69,y)))>165:
+            selected.append(stage)
+        stars.append(sum(earned(gold[y-13:y+13,x-10:x+11].sum()) for x in (257,279,301)))
+    need(len(selected)==1,"Check highlighted training stage")
+    goals=[earned(gold[y-13:y+14,899:922].sum()) for y in (287,321,352)]
+    need(sum(goals)==stars[selected[0]-1],"Selected training stage and objectives disagree")
+    alert=((r>210)&(g>71)&(g<159)&(b<79))[623:658,202:239].sum()
+    need(alert<20 or 90<=alert<=228,"Unclear training reward marker")
+    return dict(stage=selected[0],stars=stars,goals=goals,inspect_rewards=bool(alert>=90),rewards="unknown")
+
+
+def training_rewards(f):
+    """The Roman suffixes I and II are often indistinguishable in the row labels."""
+    import numpy as np
+    f.reject_prompt()
+    f.one("关卡奖励",(462,51,858,131))
+    need(not f.find("购买.*|消耗.*|确认|取消|.*自选.*"),"Unexpected training prompt")
+    active=[]
+    marked=[]
+    r,g,b=np.asarray(f.image,dtype=int).transpose(2,0,1)
+    for stage,y in enumerate((180,264,348,432,516),1):
+        f.one("模拟习练.*",(119,y-26,309,y+28),.74)
+        arrow=(slice(y-19,y+20),slice(319,347))
+        gold=((r[arrow]>201)&(g[arrow]>101)&(g[arrow]<205)&(b[arrow]<104)).sum()
+        dark=max(f.image.getpixel((127,y)))<114 and max(f.image.getpixel((288,y)))<114
+        need((dark and 55<=gold<=158) or (not dark and gold<12),"Review training tab")
+        if dark:
+            active.append(stage)
+        area=(slice(y-49,y-17),slice(332,374))
+        orange=((r[area]>210)&(g[area]>71)&(g[area]<159)&(b[area]<79)).sum()
+        need(orange<24 or 126<=orange<=310,"Unclear training reward marker")
+        if orange>=126:
+            marked.append(stage)
+    need(len(active)==1,"Review selected training stage")
+    rows=[]
+    for tier,y in enumerate((194,304,414),1):
+        f.one(str(tier)+"星通关模拟习练.*",(385,y-24,758,y+26),.83)
+        labels=f.find("领取|未完成",(976,y-25,1168,y+25))
+        tick=f.green_tick(1067,y,16)
+        need(int(tick)+len(labels)==1,"Missing or conflicting training tier")
+        rows.append("已领取" if tick else labels[0].text)
+    need(rows==sorted(rows,key=("已领取","领取","未完成").index)
+         and (active[0] in marked)==("领取" in rows),"Inconsistent training goals")
+    return dict(stage=active[0],tiers=rows,marked=marked)
+
+
 def simulation(f):
     """Return only fully visible cards. A badge never proves a reward is available."""
     f.reject_prompt()

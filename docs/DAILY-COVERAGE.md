@@ -68,6 +68,12 @@ python scripts/daily_coverage.py verify-reward --game gf2 --page exercise --evid
 
 原生任务按阶段在 `state/gf2-native` 防重。04:00 至 05:00 不新增提交。验收脚本重读原始图片。缺失或不一致时检查原记录和现场。核心 `verify-gf2` 通过也要单列这些结果。
 
+### 模拟习练
+
+从「活动 → 模拟习练」核对开放时间。用 `--page training` 读取五关星数，当前选中关卡的星数须与右侧三个目标相符。红点只提示复查。每个 LR 关卡分别核实费用、预设人形、部署人数和限制。仅在当次授权下挑战，保留同关的经验、结算和返回地图。已通关不自动重打。
+
+打开「关卡奖励」，用 `--page training-rewards` 区分已领取、领取和未完成。私有配置启用 `training_rewards` 后，在左侧只有选中一关带橙标、三行均为「领取」、第二档为 50 晶条时，使用 `python scripts/workflow.py step --game gf2 --step training-rewards --mode execute --probe-proof <完整探针>`。复查 50 晶条和 10,000 金币，以及原页三枚绿勾。多关同时带标记、部分达标或奖励改版时保留原页，单独核对。此入口不会开战。
+
 ### 协同阵列
 
 「战役推进 → 猎人评定 → 协同阵列 → 外围战场」是一次性考评。使用 `python scripts/daily_coverage.py read --game gf2 --page hunter-array --frame <原图>`。核对四张卡片与右下角进度。灰色锁定卡也有「挑战」字样，只有与进度衔接且已解锁的下一关才可考虑挑战。已标「回顾」的关卡跳过。四关完成后还要查右下角总奖是否变成「奖励已领取」。

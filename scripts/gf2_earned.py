@@ -10,6 +10,7 @@ from gf2_locked import no_pending
 from gf2_native import cycle_game_day, journal_root
 from gf2_coverage import achievements, boss_goals, destiny_goals, orders, plant_rewards, exercise_progress, squad_second_day
 from gf2_coverage import array_goals, morph_goals, MORPH_TASKS, frontier_bounty, frontier_goals, frontier_orders, RAID_TASKS
+from gf2_coverage import training_rewards
 from maa_source import verify
 from project_paths import require_execution, runtime_root
 from runner import game_day, game_lock
@@ -197,6 +198,14 @@ def morph_claim(frame):
     return state,frame.one("领取",(695,y-16,844,y+26)).center
 
 
+def training_claim(frame):
+    state=training_rewards(frame)
+    need(state["marked"]==[state["stage"]] and state["tiers"]==["领取"]*3,
+         "Review partial or multiple training rewards manually")
+    frame.read((820,316,845,333),"50")
+    return state,frame.one("一{1,2}键领取",(885,548,1166,634)).center
+
+
 def tea_claim(frame):
     before=tea_levels(frame)
     need(before["tiers"],"No earned tea tiers")
@@ -280,6 +289,9 @@ def growth_card(frame, *, single=False):
 
 
 def check_amounts(phase,before,frame):
+    if phase=="training-rewards":
+        frame.one("50",(199,362,521,425))
+        frame.one("10000",(287,362,688,425))
     if phase=="morph-goals":
         if before.get("total"):
             growth_card(frame,single=True)
@@ -381,6 +393,11 @@ def exercise_claim(frame):
 
 
 def result_for(phase, before, frame):
+    if phase=="training-rewards":
+        after=training_rewards(frame)
+        need(after==dict(stage=before["stage"],tiers=["已领取"]*3,marked=[])
+             and not frame.find("一{1,2}键领取"),"Verify the three ticks on the original training tab")
+        return after
     if phase=="morph-goals":
         after=morph_goals(frame)
         if before.get("total"):
@@ -468,6 +485,7 @@ def result_for(phase, before, frame):
 READERS = {"assessment":assessment_claim,"earned-orders":earned_orders,"achievements":achievement_claim,
            "array-goals":array_claim,
            "morph-goals":morph_claim,
+           "training-rewards":training_claim,
            "sports-rewards":sports_claim,"drill-rewards":drill_claim,"tea-level-rewards":tea_claim,
            "frontier-goals":influence_claim,"frontier-raid-orders":raid_orders,
            "boss-goals":boss_goal_claim,"destiny-goals":destiny_claim,"frontier-bounty":bounty_claim,
@@ -509,6 +527,7 @@ def run(root, ref, resume=None, *, expected=None, phase="assessment"):
                "sports-rewards":"sports_rewards","drill-rewards":"drill_rewards",
                "tea-level-rewards":"tea_level_rewards","array-goals":"array_goals",
                "morph-goals":"morph_goals",
+               "training-rewards":"training_rewards",
                "frontier-goals":"frontier_rewards","frontier-raid-orders":"frontier_rewards",
                "boss-goals":"boss_goals","destiny-goals":"destiny_goals","frontier-bounty":"frontier_rewards",
                "squad-second-daily":"squad_second_daily","squad-second-duty":"squad_second_duty"}

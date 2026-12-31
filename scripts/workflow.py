@@ -28,6 +28,7 @@ GF_PROFILE_STEPS = {step["id"]:step for step in (
     {"id":"tea-level-rewards","adapter":"gf2-earned"},
     {"id":"array-goals","adapter":"gf2-earned"},
     {"id":"morph-goals","adapter":"gf2-earned"},
+    {"id":"training-rewards","adapter":"gf2-earned"},
     {"id":"frontier-raid-orders","adapter":"gf2-earned"},
     {"id":"plant-rewards","adapter":"gf2-earned"},
     {"id":"exercise-chests","adapter":"gf2-earned"},
