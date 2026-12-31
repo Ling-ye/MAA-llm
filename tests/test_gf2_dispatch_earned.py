@@ -46,6 +46,37 @@ def room(claimed=(5,), progress=15):
 
 
 class DispatchTests(unittest.TestCase):
+    def test_tea_claim_requires_points_badges_and_same_portrait(self):
+        from PIL import ImageDraw
+        def rewards(ready):
+            frame=screen(("美味等级满级奖励",640,100),("5400",1143,304),("未完成",958,461))
+            pen=ImageDraw.Draw(frame.image)
+            for i,y in enumerate((185,277,369,461),1):
+                frame._labels.append(Label("美味等级Lv."+str(i),1,(290,y,310,y+1)))
+                if i==4:
+                    continue
+                if i in ready:
+                    pen.rectangle((891,y-17,1021,y+17),(199,110,48))
+                    frame._labels.append(Label("领取",1,(937,y,978,y+1)))
+                else:
+                    pen.ellipse((944,y-13,971,y+14),(171,117,63))
+            if ready:
+                frame._labels.append(Label("一键领取",1,(901,576,949,618)))
+            return frame
+        ready=rewards([2,3])
+        done=rewards([])
+        before,point=earned.tea_claim(ready)
+        self.assertEqual((point,before["tiers"]),((925,597),[2,3]))
+        earned.check_amounts("tea-level-rewards",before,screen(("20",521,392)))
+        self.assertEqual(earned.result_for("tea-level-rewards",before,done)["tiers"],[])
+        self.assertRaises(Blocked,earned.tea_claim,done)
+        self.assertRaises(Blocked,earned.result_for,"tea-level-rewards",before,ready)
+        self.assertRaises(Blocked,earned.check_amounts,"tea-level-rewards",before,screen(("15",521,392)))
+        ImageDraw.Draw(done.image).point((99,200),(255,0,0))
+        self.assertRaises(Blocked,earned.result_for,"tea-level-rewards",before,done)
+        ready._labels.append(Label("确认",1,(719,558,783,574)))
+        self.assertRaises(Blocked,earned.tea_claim,ready)
+
     def test_ordinary_drill_rewards(self):
         def panel(total,tiers,labels):
             data=[("实练奖励",640,80),("一键领取",908,610)]

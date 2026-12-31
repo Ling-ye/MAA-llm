@@ -47,6 +47,7 @@ def plan(game):
                              command="workflow.py step --game gf2 --step exercise-attack --probe-proof <probe>"))
         for name, key in (("frontier-bounty","frontier_rewards"),("frontier-goals","frontier_rewards"),
                           ("sports-rewards","sports_rewards"),("drill-rewards","drill_rewards"),
+                          ("tea-level-rewards","tea_level_rewards"),
                           ("frontier-raid-orders","frontier_rewards"),("destiny-goals","destiny_goals"),
                           ("boss-goals","boss_goals"),("achievements","achievements"),
                           ("plant-rewards","plant_rewards"),("exercise-chests","exercise_rewards"),

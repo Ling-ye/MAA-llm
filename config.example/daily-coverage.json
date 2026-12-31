@@ -14,6 +14,7 @@
     "sports_rewards": false,
     "drill_battle": false,
     "drill_rewards": false,
+    "tea_level_rewards": false,
     "drill_stage": "",
     "peak_rewards": false,
     "exercise_rewards": false,

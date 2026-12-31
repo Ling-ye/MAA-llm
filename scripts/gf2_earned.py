@@ -136,6 +136,49 @@ def sports_claim(frame):
     return dict(tab=tab,rows=rows),frame.one("一{1,2}键领取",(834,557,1196,668)).center
 
 
+def tea_levels(frame,*,settled=False):
+    """Only the top four fully visible tiers with independently verified point thresholds."""
+    import numpy as np
+    frame.reject_prompt()
+    frame.one("美味等级满级奖励",(435,49,849,143))
+    need(not frame.find("确认|消耗.*|选择.*|取消"),"Support amount dialog is not a reward")
+    # The rank-change arrow is sometimes joined to the score by full-frame OCR.
+    score=frame.one(r"\d{4}[个↑↓]?",(1083,279,1199,319),.85).text
+    if not score.isdigit():
+        score=frame.read((1112,287,1170,317),score[:4],threshold=.88)
+    points=int(score)
+    limits=(1200,3000,5400,8400)
+    need(points in limits,"Review later tiers or progress between thresholds")
+    ready=[]
+    for n,(limit,y) in enumerate(zip(limits,(185,277,369,461)),1):
+        frame.one(r"美味等级Lv\."+str(n),(207,y-23,434,y+23))
+        rect=(885,y-22,1029,y+23)
+        buttons=frame.find("领取",rect)
+        if limit>points:
+            frame.one("未完成",rect)
+            need(not buttons,"Locked level has a button")
+            continue
+        r,g,b=np.asarray(frame.image.crop((888,y-18,1025,y+18)),dtype=int).transpose(2,0,1)
+        orange=((r>175)&(r-g>51)&(g-b>38)&(b<94)).sum()
+        if buttons:
+            need(not settled and len(buttons)==1 and orange>3350,"Review orange reward control")
+            ready.append(n)
+        else:
+            badge=(r-g>26)&(g-b>25)&(r>131)&(b<140)
+            need(orange<60 and 445<=badge.sum()<=715 and not frame.find("未完成",rect),
+                 "Missing claimed level badge")
+    need(len(frame.find("领取"))==len(ready),"Check all visible level claims")
+    # Portrait strip stays fixed when the claim footer disappears.
+    portrait=sha(frame.image.crop((68,126,120,540)).tobytes())
+    return dict(points=points,portrait=portrait,tiers=ready)
+
+
+def tea_claim(frame):
+    before=tea_levels(frame)
+    need(before["tiers"],"No earned tea tiers")
+    return before,frame.one("一{1,2}键领取",(796,547,1068,648)).center
+
+
 def drill_rows(frame,*,settled=False):
     frame.reject_prompt()
     frame.one("实练奖励",(480,40,795,118))
@@ -195,6 +238,9 @@ def bounty_claim(frame):
 
 
 def check_amounts(phase,before,frame):
+    if phase=="tea-level-rewards":
+        crystals=sum(10 if n<4 else 15 for n in before["tiers"])
+        frame.one(str(crystals),(112,356,1171,423))
     if phase=="drill-rewards":
         frame.one(str(50*len(before["tiers"])),(101,352,1185,424))
     if phase=="frontier-raid-orders":
@@ -282,6 +328,11 @@ def exercise_claim(frame):
 
 
 def result_for(phase, before, frame):
+    if phase=="tea-level-rewards":
+        after=tea_levels(frame,settled=True)
+        need(before["tiers"] and after==dict(before,tiers=[]) and not frame.find("一{1,2}键领取"),
+             "Check the same participant, points and claimed badges")
+        return after
     if phase=="drill-rewards":
         rows=drill_rows(frame,settled=True)
         marked=[n for _,n,s,_ in rows if s=="已领取" and n in before["tiers"]]
@@ -344,7 +395,7 @@ def result_for(phase, before, frame):
 
 
 READERS = {"assessment":assessment_claim,"earned-orders":earned_orders,"achievements":achievement_claim,
-           "sports-rewards":sports_claim,"drill-rewards":drill_claim,
+           "sports-rewards":sports_claim,"drill-rewards":drill_claim,"tea-level-rewards":tea_claim,
            "frontier-goals":influence_claim,"frontier-raid-orders":raid_orders,
            "boss-goals":boss_goal_claim,"destiny-goals":destiny_claim,"frontier-bounty":bounty_claim,
            "plant-rewards":plant_claim,"exercise-chests":exercise_claim,
@@ -383,6 +434,7 @@ def run(root, ref, resume=None, *, expected=None, phase="assessment"):
     verify("gf2")
     options = {"exercise-chests":"exercise_rewards","plant-rewards":"plant_rewards","achievements":"achievements",
                "sports-rewards":"sports_rewards","drill-rewards":"drill_rewards",
+               "tea-level-rewards":"tea_level_rewards",
                "frontier-goals":"frontier_rewards","frontier-raid-orders":"frontier_rewards",
                "boss-goals":"boss_goals","destiny-goals":"destiny_goals","frontier-bounty":"frontier_rewards",
                "squad-second-daily":"squad_second_daily","squad-second-duty":"squad_second_duty"}
@@ -404,6 +456,9 @@ def run(root, ref, resume=None, *, expected=None, phase="assessment"):
             mg.stop(root)
             need(game_day()==day and guest.identity()==who, "Day or guest changed")
             need(not daily or cycle == cycle_game_day(), "Order reset during visit")
+            if phase=="tea-level-rewards":
+                from gf2_calendar import check_open
+                check_open("tea-treasure",mg.utcnow())
             if phase.startswith("frontier-"):
                 from gf2_modes import frontier_phase
                 need(frontier_phase(mg.utcnow())[0]=="征讨期","Review the current Frontier phase")
@@ -476,7 +531,8 @@ def run(root, ref, resume=None, *, expected=None, phase="assessment"):
             save(path,record)
             press(dismiss,prize)
         check()
-        post, frame = capture(1.5)
+        # The timed gift shortcut covers the first tea checkmark. Do not press it.
+        post, frame = capture(5.5 if phase=="tea-level-rewards" else 1.5)
         if "after_image" in record:
             record.setdefault("previous_reads",[]).append(record["after_image"])
         record["after_image"] = post

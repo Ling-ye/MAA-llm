@@ -63,6 +63,7 @@ python scripts/daily_coverage.py verify-reward --game gf2 --page exercise --evid
 | `frontier`、`frontier-bounty` | [征讨期](GF2-ANNIVERSARY-MODES.md#征讨期悬赏)的可领项单独用 `frontier-bounty`、`frontier-goals` 和 `frontier-raid-orders`。沿用 `frontier_rewards` 开关。逐战区、个人影响力进度和两项每日事务分别验收。已结束阶段的排名标记只读 |
 | `frontline`、`frontline-full` | 末档 1,000 分后仍可能有每日任务可领。五个宝箱和任务行分开查。`mumu_guest.py frontline-claim` 默认只取首行。可用 `--max-rows 4` 核对四项。每次仅使用上笔已验收的返回帧继续，逐笔检查积分变化。遇到未确认、已处理或切换账号就停 |
 | `cake`、`echo`、`orders` | 蛋糕继续走原免费入口，用到账差额验收。回响礼箱、契合度仅列出匹配 `echo_choice` 或 `gift` 的复核候选。保留人工确认，不代选或购买情报 |
+| `cake-pickup`、`tea-level-rewards` | [寻宝时间](GF2-AUTONOMOUS.md#寻宝时间)核对单个交互目标，[美味等级礼盒](GF2-AUTONOMOUS.md#美味等级礼盒)使用独立的 `tea_level_rewards` 开关。只领取已经达标的档位，不自动分配蛋糕 |
 
 原生任务按阶段在 `state/gf2-native` 防重。04:00 至 05:00 不新增提交。验收脚本重读原始图片。缺失或不一致时检查原记录和现场。核心 `verify-gf2` 通过也要单列这些结果。
 
