@@ -584,9 +584,20 @@ def boss_score(f):
 def boss_goals(f):
     f.reject_prompt()
     f.one("挑战目标",(515,43,769,132))
-    f.one("完成所有挑战目标后可提升挑战层级",(401,582,913,684))
-    first=f.one(r"挑战评级达到(?:一般|较好|良好|优秀|极佳)\(采集点数(?:达到|小于)\d+\)",
-                (133,146,571,215)).text
+    row=(133,146,571,215)
+    standard="完成所有挑战目标后可提升挑战层级"
+    branch={}
+    if f.find(standard,(401,582,913,684)):
+        f.one(standard,(401,582,913,684))
+        first=f.one(r"挑战评级达到(?:一般|较好|良好|优秀|极佳)\(采集点数(?:达到|小于)\d+\)",row).text
+    else:
+        f.one("[歧岐]路挑战",(1080,0,1280,84),threshold=.80)
+        pattern=r"完成([\u4e00-\u9fff]{2,10})挑战1次|阶段一击杀([\u4e00-\u9fff]{2,10})1次"
+        first=f.one(pattern,row).text
+        name,kill=re.fullmatch(pattern,first).groups()
+        next_stage="一" if name else "二"
+        f.one(f"阶段{next_stage}击杀{name or kill}1次",(133,269,571,340))
+        branch=dict(branch_boss=name or kill,participation=bool(name))
     progress=f.one("[01]/1",(651,148,762,212)).text
     amount=int(f.one(r"[1-9]\d{1,2}",(749,181,865,257)).text)
     available=f.find("领取",(954,147,1149,241))
@@ -594,7 +605,7 @@ def boss_goals(f):
     locked=f.find("未完成|未达成",(954,147,1149,241))
     need(len(available)+int(checked)+len(locked)==1 and (progress=="0/1")==bool(locked),
          "Ambiguous first challenge reward")
-    return dict(goal=first,amount=amount,available=bool(available),claimed=checked)
+    return dict(goal=first,amount=amount,available=bool(available),claimed=checked,**branch)
 
 
 def boss(f):

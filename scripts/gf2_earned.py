@@ -95,6 +95,8 @@ def achievement_claim(frame):
 
 def boss_goal_claim(frame):
     state=boss_goals(frame)
+    if "branch_boss" in state:
+        need(state["participation"] and state["amount"]==100,"Only the branch participation reward")
     need(state["available"] and not state["claimed"],"No completed boss rating to claim")
     return state,frame.one("领取",(954,147,1149,241)).center
 
@@ -531,6 +533,7 @@ def result_for(phase, before, frame, *, source=None, prize=None):
         return after
     if phase=="boss-goals":
         after=boss_goals(frame)
+        need(before.get("branch_boss")==after.get("branch_boss"),"Boss or challenge mode changed")
         need(before["goal"]!=after["goal"] or after["claimed"], "Boss goal still available")
         return after
     if phase=="achievements":

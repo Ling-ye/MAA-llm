@@ -694,6 +694,25 @@ class DispatchTests(unittest.TestCase):
         with self.assertRaises(Blocked):
             earned.boss_goal_claim(locked)
 
+    def test_branch_only_claims_participation_and_rechecks_same_boss(self):
+        def goal(name="壁瘤棘虫", second=None, amount=100, count="1/1", kill=False):
+            first=f"阶段一击杀{name}1次" if kill else f"完成{name}挑战1次"
+            stage="二" if kill else "一"
+            return screen(("挑战目标",635,90),("岐路挑战",1164,46),(first,259,183),
+                          (f"阶段{stage}击杀{second or name}1次",268,309),
+                          (count,707,183),(str(amount),802,221),
+                          ("未完成" if count=="0/1" else "领取",1047,198))
+        state,point=earned.boss_goal_claim(goal())
+        self.assertEqual(point,(1047,198))
+        self.assertFalse(earned.result_for("boss-goals",state,
+                         goal(kill=True,amount=120,count="0/1"))["available"])
+        for bad in (goal(second="蓝雪球"),goal(amount=120),goal(count="0/1"),goal(kill=True)):
+            with self.assertRaises(Blocked):
+                earned.boss_goal_claim(bad)
+        for bad in (goal(),goal("蓝雪球",kill=True)):
+            with self.assertRaises(Blocked):
+                earned.result_for("boss-goals",state,bad)
+
     def test_challenge_stage_rejects_cost_or_mismatched_number(self):
         from PIL import ImageDraw
         headers=[("挑战模式·上篇",640,38),("挑战模式",640,67),("特殊奖励",937,457),
