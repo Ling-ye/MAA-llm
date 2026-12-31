@@ -199,6 +199,50 @@ def morph_goals(f):
     return dict(tasks=tasks,available=[k for k,v in tasks.items() if v=="领取"])
 
 
+def travel(f):
+    """Adventure XP and free treasure have separate tabs and independent payouts."""
+    f.reject_prompt()
+    f.one("游历记录",(44,116,319,221))
+    f.one("寻宝奖励",(861,54,1050,136))
+    f.one("冒险任务",(1056,54,1243,136))
+    f.one("探险等级",(83,277,274,369))
+    need(not f.find("确认|取消|购买.*|.*选择.*项|.*消耗.*晶条.*"),"Review travel dialog")
+    level=int(f.one(r"\d+",(87,395,292,535)).text)
+    xp,cap=read_pair(f.one(r"\d+/\d+",(74,536,294,591)).text)
+    gems=int(f.one(r"\d+",(1080,11,1216,74)).text)
+    summary=dict(level=level,xp=xp,cap=cap,gems=gems)
+    if f.find("浅层宝藏",(610,112,887,184)):
+        import numpy as np
+        f.one("隐匿密宝",(925,110,1234,182))
+        f.one("解锁.*",(966,200,1241,672))
+        row=f.one(str(level),(464,400,591,482))
+        y=row.center[1]
+        f.one(str(level-1),(464,y-125,591,y-72))
+        f.one(str(level+1),(464,y+72,591,y+125))
+        r,g,b=np.asarray(f.image.crop((776,y-48,810,y-16)),dtype=int).transpose(2,0,1)
+        alert=((r>215)&(g>72)&(g<165)&(b<95)).sum()
+        r,g,b=np.asarray(f.image.crop((741,y-14,780,y+16)),dtype=int).transpose(2,0,1)
+        tick=((g>150)&(g-r>52)&(g-b>20)).sum()
+        ready=138<=alert<=264 and tick<55
+        need(ready or (alert<25 and 118<=tick<=247),"Check free travel marker")
+        amount=int(f.one("50|150",(697,y+8,805,y+44)).text)
+        return dict(summary,tab="treasure",amount=amount,ready=bool(ready))
+    tasks={}
+    for stage in f.find(r"完成战役推进困难DF-\d+-\d+",(453,140,874,612)):
+        y=stage.center[1]
+        key=stage.text.removeprefix("完成战役推进困难")
+        state=f.one("前往|领取",(1039,y-32,1244,y+33)).text
+        f.one("1/1" if state=="领取" else "0/1",(375,y-23,468,y+24))
+        f.one(r"\+200",(872,y-8,1001,y+39))
+        need(key not in tasks,"Duplicate travel goal")
+        tasks[key]=state
+    available=[k for k,v in tasks.items() if v=="领取"]
+    need(tasks and len(f.find("领取",(1041,139,1247,611)))==len(available)
+         and len(f.find("全部领取",(921,619,1235,708)))==int(bool(available)),
+         "Review all visible travel tasks")
+    return dict(summary,tab="goals",tasks=tasks,available=available)
+
+
 def voyage(f):
     """Only the mileage task tab. Never infer a free track payout from a level increase."""
     f.reject_prompt()

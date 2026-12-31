@@ -46,6 +46,47 @@ def room(claimed=(5,), progress=15):
 
 
 class DispatchTests(unittest.TestCase):
+    def test_travel_xp_separate_from_free_treasure_and_locked_track(self):
+        from PIL import ImageDraw
+        def header(level,xp,balance):
+            return [("游历记录",177,171),("寻宝奖励",960,96),("冒险任务",1145,96),
+                    ("探险等级",177,317),(str(level),173,488),(str(xp)+"/800",177,551),
+                    (str(balance),1153,40)]
+        def goals(level,xp,ready):
+            fields=header(level,xp,800)
+            if ready:
+                fields.append(("全部领取",1070,657))
+            for i in range(2):
+                y=186+112*i
+                fields.extend([("完成战役推进困难DF-5-"+str(i+(1 if ready else 3)),620,y),
+                               ("1/1" if ready else "0/1",428,y),("+200",933,y+12),
+                               ("领取" if ready else "前往",1152,y)])
+            return screen(*fields)
+        source=goals(11,600,True)
+        start,pt=earned.travel_xp(source)
+        self.assertEqual(pt,(1070,657))
+        self.assertEqual(earned.result_for("travel-xp",start,goals(12,200,False))["gain"],400)
+        self.assertRaises(Blocked,earned.result_for,"travel-xp",start,goals(12,0,False))
+        self.assertRaises(Blocked,earned.travel_free,source)
+        def treasure(marked,balance):
+            f=screen(*header(12,200,balance),("浅层宝藏",760,161),("隐匿密宝",1080,162),
+                     ("解锁1280",1091,430),("11",526,341),("12",526,439),("13",526,536),("150",759,463))
+            pen=ImageDraw.Draw(f.image)
+            if marked:
+                pen.rectangle((786,396,799,408),fill=(235,121,23))
+            else:
+                pen.rectangle((751,433,764,445),fill=(43,193,97))
+            return f
+        current=treasure(True,800)
+        claim,pt=earned.travel_free(current)
+        self.assertEqual(pt,(759,439))
+        self.assertRaises(Blocked,earned.travel_xp,current)
+        self.assertRaises(Blocked,earned.travel_free,treasure(False,950))
+        self.assertRaises(Blocked,earned.result_for,"travel-free",claim,treasure(True,950))
+        self.assertRaises(Blocked,earned.result_for,"travel-free",claim,treasure(False,800))
+        self.assertFalse(earned.result_for("travel-free",claim,treasure(False,950))["ready"])
+        self.assertRaises(Blocked,earned.check_amounts,"travel-free",claim,screen(("50",640,393)))
+
     def test_recheck_dispatch_requires_five_identical_leaders_and_terminal_timers(self):
         from gf2_native import dispatch_history
         from PIL import ImageDraw

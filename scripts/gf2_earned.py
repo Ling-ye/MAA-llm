@@ -10,7 +10,7 @@ from gf2_locked import no_pending
 from gf2_native import cycle_game_day, journal_root
 from gf2_coverage import achievements, boss_goals, destiny_goals, orders, plant_rewards, exercise_progress, squad_second_day
 from gf2_coverage import array_goals, morph_goals, MORPH_TASKS, frontier_bounty, frontier_goals, frontier_orders, RAID_TASKS
-from gf2_coverage import training_rewards, voyage, voyage_track
+from gf2_coverage import training_rewards, travel, voyage, voyage_track
 from maa_source import verify
 from project_paths import require_execution, runtime_root
 from runner import game_day, game_lock
@@ -198,6 +198,19 @@ def morph_claim(frame):
     return state,frame.one("领取",(695,y-16,844,y+26)).center
 
 
+def travel_xp(frame):
+    state=travel(frame)
+    need(state["tab"]=="goals" and state["available"] and state["cap"]==800,
+         "Review travel goals and XP per level")
+    return state,frame.one("全部领取",(921,619,1235,708)).center
+
+
+def travel_free(frame):
+    state=travel(frame)
+    need(state["tab"]=="treasure" and state["ready"],"Review free treasure")
+    return state,(759,frame.one(str(state["level"]),(464,400,591,482)).center[1])
+
+
 def mileage_claim(frame):
     state=voyage(frame)
     need(state["minimum"]>0 and state["claim_all"],"Show at least one complete mileage row")
@@ -311,6 +324,8 @@ def growth_card(frame, *, single=False):
 
 
 def check_amounts(phase,before,frame):
+    if phase=="travel-free":
+        frame.one(str(before["amount"]),(585,358,698,421))
     if phase=="voyage-resource":
         frame.one(str(before["amount"]),(583,364,694,421))
     if phase=="training-rewards":
@@ -429,6 +444,17 @@ def medal_tier(f):
 
 
 def result_for(phase, before, frame, *, source=None, prize=None):
+    if phase in ("travel-xp","travel-free"):
+        after=travel(frame)
+        need(after["tab"]==before["tab"] and before["cap"]==after["cap"],"Travel tab changed")
+        if phase=="travel-xp":
+            gain=(after["level"]-before["level"])*800+after["xp"]-before["xp"]
+            need(not after["available"] and gain==200*len(before["available"]) and after["gems"]==before["gems"]
+                 and not set(before["available"]).intersection(after["tasks"]),"Review earned travel XP")
+            return dict(after,gain=gain)
+        need(before["ready"] and after==dict(before,ready=False,gems=before["gems"]+before["amount"]),
+             "Verify free treasure tick and balance")
+        return after
     if phase=="voyage-resource":
         view=voyage_track(frame)
         slot=next((s for s in view.pop("slots") if s["tier"]==before["tier"]),None)
@@ -548,6 +574,7 @@ READERS = {"assessment":assessment_claim,"earned-orders":earned_orders,"achievem
            "training-rewards":training_claim,
            "voyage-mileage":mileage_claim,
            "voyage-resource":voyage_resource,
+           "travel-xp":travel_xp,"travel-free":travel_free,
            "sports-rewards":sports_claim,"drill-rewards":drill_claim,"tea-level-rewards":tea_claim,
            "frontier-goals":influence_claim,"frontier-raid-orders":raid_orders,
            "boss-goals":boss_goal_claim,"destiny-goals":destiny_claim,"frontier-bounty":bounty_claim,
@@ -583,7 +610,7 @@ def pending_result(root, day, key, who, phase):
 def run(root, ref, resume=None, *, expected=None, phase="assessment"):
     need(phase in READERS,"Unsupported reward")
     daily = phase=="earned-orders"
-    immediate = daily or phase=="voyage-mileage"
+    immediate = daily or phase in ("voyage-mileage","travel-xp")
     need(not (immediate and resume),"Immediate results cannot replay or dismiss a reward overlay")
     require_execution("gf2")
     verify("gf2")
@@ -594,6 +621,7 @@ def run(root, ref, resume=None, *, expected=None, phase="assessment"):
                "training-rewards":"training_rewards",
                "voyage-mileage":"voyage_mileage",
                "voyage-resource":"voyage_resource",
+               "travel-xp":"travel_rewards","travel-free":"travel_rewards",
                "frontier-goals":"frontier_rewards","frontier-raid-orders":"frontier_rewards",
                "boss-goals":"boss_goals","destiny-goals":"destiny_goals","frontier-bounty":"frontier_rewards",
                "squad-second-daily":"squad_second_daily","squad-second-duty":"squad_second_duty"}
@@ -672,7 +700,7 @@ def run(root, ref, resume=None, *, expected=None, phase="assessment"):
             check()
             save(path,record,exclusive=True)
             press(xy,current)
-            prize, frame = capture(4.5 if phase=="voyage-mileage" else 2.6)
+            prize, frame = capture(4.5 if phase in ("voyage-mileage","travel-xp") else 2.6)
             record.update(reward=prize,status="effect_unverified")
             save(path,record)
             if immediate:
@@ -729,7 +757,7 @@ def audit_claim(root, path, phase, now):
     first,source=guest_frame(root,row["current"]["probe"],"gf2",now,archive=True)
     origin,reviewed=guest_frame(root,row["reviewed"],"gf2",now,archive=True)
     daily=phase=="earned-orders"
-    immediate=daily or phase=="voyage-mileage"
+    immediate=daily or phase in ("voyage-mileage","travel-xp")
     before=READERS[phase](source)[0]
     # The initial assessment receipt covered earned rows only. Never infer a total claim.
     legacy=(phase=="assessment" and set(row["before"])=={"name","completed","rows"})

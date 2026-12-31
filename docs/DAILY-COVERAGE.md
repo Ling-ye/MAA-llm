@@ -68,6 +68,15 @@ python scripts/daily_coverage.py verify-reward --game gf2 --page exercise --evid
 
 原生任务按阶段在 `state/gf2-native` 防重。04:00 至 05:00 不新增提交。验收脚本重读原始图片。缺失或不一致时检查原记录和现场。核心 `verify-gf2` 通过也要单列这些结果。
 
+### 游历记录
+
+「活动 → 新手 → 游历、冒险与藏宝地」有两页。用 `--page travel` 分别读取。实际作战按授权核对困难关卡的关号、类别和首通结算。普通章节通关不能推断同章困难进度。
+
+私有配置启用 `travel_rewards` 后，使用 `python scripts/workflow.py step --game gf2 --step <步骤> --mode execute --probe-proof <原图探针>`。
+
+1. `travel-xp` 在冒险任务页收取已经达标的困难任务。每项 200 经验，每级 800。核对旧关号不再待领、晶条余额不变和新等级的经验差额。
+2. `travel-free` 在寻宝奖励页只点居中显示的当前等级「浅层宝藏」，检查已获晶条数量、同一格绿勾和余额增长。不会触碰右侧「隐匿密宝」或「解锁」。其他布局和奖励需单独核对。
+
 ### 远航巡录
 
 先检查「沿途行动」，再检查「远航巡录」。两处都有「一键领取」，作用不同。
