@@ -374,8 +374,14 @@ def recheck_cycle_session(root, now, ident, review):
     prior = load_record(root, "gf2", "targeted-study", now) or {}
     view = prior.get("after" if prior.get("status") == "verified" else "observation", {})
     old = view.get("guest_identity")
-    need(old and ident and old.get("pid") != ident.get("pid") and {**old, "pid":ident["pid"]} == ident,
-         "Only a process restart on the same guest boot is supported")
+    need(old and ident and old.get("boot") and ident.get("boot") and old.get("pid") and ident.get("pid")
+         and old != ident and {**old, "pid":ident["pid"], "boot":ident["boot"]} == ident,
+         "Require a restarted process on the same configured guest")
+    if old["boot"] != ident["boot"]:
+        from gf2_reboot_review import verify_restart
+        verify_restart(root, now, old, ident, prior, review)
+    else:
+        need("restart" not in review, "Unexpected cross-boot review")
     require_cycle_preparation(root, now, old)
     require_targeted_study(root, now, old)
     proofs = {}
@@ -388,6 +394,9 @@ def recheck_cycle_session(root, now, ident, review):
         need(last < captured <= now and (now-captured).total_seconds() <= 300
              and cycle_game_day(captured) == cycle_game_day(now), "Recheck current cycle evidence")
         doc = proof(root, path, "gf2", bound, captured)
+        if "restart" in review:
+            need(doc["integrity_sha256"] == review["restart"]["digests"][role],
+                 "Changed cycle view after restart review")
         need(stamp(doc["captured_at"]) == captured and doc["identity"] == ident
              and "navigation_anchor" not in doc, "Fresh full probes must identify the current game process")
         proofs[role] = {"path": path.relative_to(root).as_posix(), "sha256":sha(path.read_bytes()),
@@ -537,7 +546,7 @@ def main(argv=None):
     p.add_argument("--phase", choices=(*WRITE_ANCHORS,*NAV,*TEMPLATE_NAV,"cancel-prestart"), default="cycle")
     p.add_argument("--execute", action="store_true")
     p.add_argument("--frame", type=Path, help="Offline inspection of a captured runtime frame")
-    p.add_argument("--session-review", type=Path, help="Current full probes after GF2 restarted on the same boot")
+    p.add_argument("--session-review", type=Path, help="Same-boot review or verified guest restart review")
     p.add_argument("--workflow-output", action="store_true")
     p.add_argument("--reviewed-settings", action="store_true",
                    help="Authorize Start only after reviewing the current queue, stages and resource sources")

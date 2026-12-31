@@ -53,6 +53,48 @@ class CycleTests(unittest.TestCase):
             with self.assertRaises(Blocked):
                 cycle.recheck_cycle_session(root, now+dt.timedelta(minutes=6), current, review)
 
+    def test_guest_reboot_binds_old_commander_and_new_views(self):
+        from supervised_evidence import Blocked, seal
+        from gf2_reboot_review import ROLES
+        now = dt.datetime(2030,1,8,10,tzinfo=dt.timezone.utc)
+        def before(seconds):
+            return (now-dt.timedelta(seconds=seconds)).isoformat()
+        old = dict(boot="one",pid=23,serial="local",vm_index=1)
+        current = dict(old,boot="two",pid=45)
+        study = seal(dict(status="verified",after=dict(at=before(500),guest_identity=old)))
+        with TemporaryDirectory() as tmp, patch("mumu_daily.binding", return_value={}), \
+                patch("mumu_daily.load_record", return_value=study), \
+                patch.object(cycle, "require_cycle_preparation"), patch.object(cycle, "require_targeted_study"), \
+                patch("mumu_guest.proof", side_effect=lambda root, path, *a: json.loads(path.read_text())):
+            root = Path(tmp).resolve()
+            folder = root / "evidence/guest"
+            folder.mkdir(parents=True)
+            refs, digests = {}, {}
+            for role, seconds in zip(ROLES,(540,115,80,60,25)):
+                doc = seal(dict(captured_at=before(seconds),identity=old if role=="prior" else current,
+                                frame=dict(sha256=role,raw_size=[1920,1080])))
+                refs[role] = str(folder/(role+".json"))
+                Path(refs[role]).write_text(json.dumps(doc))
+                digests[role] = doc["integrity_sha256"]
+            restart = dict(at=before(10),study=study["integrity_sha256"],digests=digests)
+            review = seal(dict(same_account_reviewed=True,order_progress="2/2",drink="红枣茶",meal="芝士烤土豆",
+                               current_effects_reviewed=True,study_disabled=True,probes=refs,restart=restart))
+            self.assertIn("queue",cycle.recheck_cycle_session(root,now,current,review)["evidence"])
+            for bad in (dict(current,vm_index=2),dict(current,boot="three"),dict(current,pid=77)):
+                with self.assertRaises(Blocked):
+                    cycle.recheck_cycle_session(root,now,bad,review)
+            for bad in (dict(restart=None), dict(restart=dict(restart,study="other")),
+                        dict(probes=dict(refs,current=refs["prior"])),dict(probes=dict(refs,queue=refs["orders"]))):
+                with self.assertRaises(Blocked):
+                    cycle.recheck_cycle_session(root,now,current,seal(dict(review,**bad)))
+            for later in (190,86400):
+                with self.assertRaises(Blocked):
+                    cycle.recheck_cycle_session(root,now+dt.timedelta(seconds=later),current,review)
+            path = Path(refs["effects"])
+            path.write_text(json.dumps(seal(dict(json.loads(path.read_text()),changed=True))))
+            with self.assertRaises(Blocked):
+                cycle.recheck_cycle_session(root,now,current,review)
+
     def test_names_and_invalid_profile(self):
         self.assertEqual(cycle.profile(cycle.LEGACY)["name"], "非自主循环自动化")
         self.assertEqual(cycle.profile(cycle.AUTONOMOUS)["name"], "自主循环自动化")

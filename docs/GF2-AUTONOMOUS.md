@@ -114,6 +114,18 @@
 2. 本机 JSON 的 `probes.orders`、`probes.effects`、`probes.queue` 填原探针路径。按画面记录 `same_account_reviewed`、`current_effects_reviewed`、`study_disabled` 三个布尔值，以及 `order_progress`、`drink`、`meal`。缺图或进程又变更时不启动。
 3. 核对原队列、各项报价和体力。只有获授权且复核通过后，使用固定源码的内置 Python 运行 `scripts/gf2_cycle.py run --phase cycle --profile autonomous --session-review <本机复核文件> --reviewed-settings --execute`。不更改配置，不自动补体。结算后复查每日订单和活动页新解锁的奖励。
 
+### 精研结算后模拟器也重启
+
+仅限尚未提交循环、同一游戏日、同一官服实例。先复核原队列和消耗，保留原茶、餐、精研的独立记录及精研结算前的「智能导航光屏」。新会话依次采集同一指挥官的光屏、每日订单里已打勾的精研 2/2、菜品档案、循环中关闭的定向精研。四张新图到启动均须在五分钟内，最后一张应为当前页。
+
+用系统 Python 执行下列命令。它只复核画面并保存独立文件。
+
+```text
+python scripts/gf2_reboot_review.py --reviewed-same-account --prior <原光屏> --current <新光屏> --orders <精研订单> --effects <菜品档案> --queue <循环队列>
+```
+
+使用返回的 `review` 文件执行上一节第 3 步。缺少原光屏、账号或等级变化、加成失效、精研仍在队列中时停止。换图、换日或再次重启需要重新复核。已提交循环只查看原记录。
+
 ## 入口与验收
 
 ```text
