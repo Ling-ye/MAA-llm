@@ -58,6 +58,7 @@ python scripts/daily_coverage.py verify-reward --game gf2 --page exercise --evid
 | `relic-warehouse` | 核对仓库空格和背包负重，结合[每日补给的实际页面](MUMU-EVIDENCE.md#危区探遗每日补给)判断是否可领 |
 | `drill` | `drill-battle` 一次只进入配置的 `drill_stage` 首通页。原队部署 5/5 后使用游戏内自动。按同关结算复核，目标金标与灰标逐项核对。普通和激化进度分别看周期页。同一游戏日按关号防重，原 `drill-battle.json` 仍占用对应关号。跨关须重新核对可首通页面、当前授权和配置 |
 | `drill-rewards` | [普通实练奖励](GF2-WEEKLY.md#扩编实练结算)使用独立开关 `drill_rewards`。核实同一进度和已达标档位，收取后查看奖品总量和绿色勾选。胜利经验页、首通奖和周期档奖励分别验收 |
+| `hunter-array`、`array-goals` | [协同阵列](#协同阵列)分开核对外围战场首通、考评总奖、阵列集结的引导任务。首次获得武装小组需核对独立展示页。后续已达标奖励由 `array_goals` 控制 |
 | `peak`、`exercise`、`exercise-progress` | `peak-rewards`、`exercise-rewards` 仅领已达成的周期或参与奖励。撤离、拾取和战败停留复核。参与次数、剩余票、阶梯绿勾分别记录，无票不补 |
 | `frontier` | `frontier-orders`、`frontier-milestones` 在拓荒期核验事务和势力奖励。地图移动、补给、战前预览与结算评分分开读。挖掘和勘探分开计，以每日事务三行核实达成。仅拓荒期 2 的 `frontier-invest` 允许双重配置 `frontier_invest` 和 `frontier_region`，须同地区出现今日已投放 |
 | `frontier`、`frontier-bounty` | [征讨期](GF2-ANNIVERSARY-MODES.md#征讨期悬赏)的可领项单独用 `frontier-bounty`、`frontier-goals` 和 `frontier-raid-orders`。沿用 `frontier_rewards` 开关。逐战区、个人影响力进度和两项每日事务分别验收。已结束阶段的排名标记只读 |
@@ -66,6 +67,23 @@ python scripts/daily_coverage.py verify-reward --game gf2 --page exercise --evid
 | `cake-pickup`、`tea-level-rewards` | [寻宝时间](GF2-AUTONOMOUS.md#寻宝时间)核对单个交互目标，[美味等级礼盒](GF2-AUTONOMOUS.md#美味等级礼盒)使用独立的 `tea_level_rewards` 开关。只领取已经达标的档位，不自动分配蛋糕 |
 
 原生任务按阶段在 `state/gf2-native` 防重。04:00 至 05:00 不新增提交。验收脚本重读原始图片。缺失或不一致时检查原记录和现场。核心 `verify-gf2` 通过也要单列这些结果。
+
+### 协同阵列
+
+「战役推进 → 猎人评定 → 协同阵列 → 外围战场」是一次性考评。使用 `python scripts/daily_coverage.py read --game gf2 --page hunter-array --frame <原图>`。核对四张卡片与右下角进度。灰色锁定卡也有「挑战」字样，只有与进度衔接且已解锁的下一关才可考虑挑战。已标「回顾」的关卡跳过。四关完成后还要查右下角总奖是否变成「奖励已领取」。
+
+以下打法适用于相同预设和目标。每关单独核对通关页与返回后的进度。
+
+| 关卡 | 操作 |
+| --- | --- |
+| 烽火联调Ⅰ | 莉塔拉向前使用「可靠的掩护」，同时命中四名敌人。用充满的支援榴弹击破外围减伤装置，次回合再向前攻击。 |
+| 烽火联调Ⅱ | 先用「狂热火箭」击破外围增伤装置，再用闪电、托洛洛和纳美西丝各击败一名敌人。 |
+| 烽火联调Ⅲ | 先对外围目标使用火箭，核对被动支援触发。纳甘分两回合攻击左右两名冲锋兵。 |
+| 烽火联调Ⅳ | 首先用支援切断外围增援。前两回合分别集火一名重刀圣盾，第三回合支援充满后打远端号令者。 |
+
+从「活动 → 新手 → 阵列集结」查看引导任务。第一、二项首次获得武装小组会先展示新单位，核对最终奖励和各行绿勾。第五项的赋能元件可用于第四项。第三项先查看武装小组技能的属性门槛，阵列规模达标后仍需逐项检查。
+
+私有配置启用 `array_goals` 后，在列表顶部用 `--page array-goals` 检查五行状态。前两项已勾选后，可执行 `python scripts/workflow.py step --game gf2 --step array-goals --mode execute --probe-proof <完整探针>`，只收取已达标的后三项。核对晶条总数并等待箱子快捷提示消失，按任务名查新勾及未变化的其余行。该步骤不执行战斗、开箱、编入或升级。
 
 ## 终末地
 

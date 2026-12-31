@@ -11,7 +11,7 @@ from supervised_evidence import Blocked, contained, need, stamp
 
 PAGES={
     "arknights":("annihilation","reception","chip-home"),
-    "gf2":("orders","achievements","periodic","simulation","drill","boss","boss-roster","boss-deployment",
+    "gf2":("orders","achievements","periodic","hunter-array","array-goals","simulation","drill","boss","boss-roster","boss-deployment",
            "boss-score","boss-goals","peak","exercise","exercise-progress","attack-list","plant-rewards","leisure",
            "frontier","frontier-bounty","cake","cake-pickup","frontline","frontline-full","echo","relic-warehouse","destiny-goals","dispatch-level"),
     "endfield":("medicine-notice","clue-storage","transfers","wallet","site","activity","weekly","overflow-card","signin-mail","quick-quote","gift-shelf"),
@@ -47,7 +47,7 @@ def plan(game):
                              command="workflow.py step --game gf2 --step exercise-attack --probe-proof <probe>"))
         for name, key in (("frontier-bounty","frontier_rewards"),("frontier-goals","frontier_rewards"),
                           ("sports-rewards","sports_rewards"),("drill-rewards","drill_rewards"),
-                          ("tea-level-rewards","tea_level_rewards"),
+                          ("tea-level-rewards","tea_level_rewards"),("array-goals","array_goals"),
                           ("frontier-raid-orders","frontier_rewards"),("destiny-goals","destiny_goals"),
                           ("boss-goals","boss_goals"),("achievements","achievements"),
                           ("plant-rewards","plant_rewards"),("exercise-chests","exercise_rewards"),

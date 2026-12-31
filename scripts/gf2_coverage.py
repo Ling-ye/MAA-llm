@@ -132,6 +132,43 @@ def achievements(f):
     return dict(title=title,score=points,limit=limit,available=len(buttons),claim_all=bool(batch))
 
 
+def hunter_array(f):
+    f.reject_prompt()
+    f.one("外围战场",(60,92,423,216))
+    n,_=read_pair(f.one(r"\d+/4",(901,586,1010,639)).text,4)
+    for i,x in enumerate((319,573,827,1081)):
+        # Locked cards also say 挑战. Only the prefix of completed cards says 回顾.
+        f.one("烽火联调.+",(x-176,219,x-20,287),.78)
+        label=f.one("回顾|挑战",(x-55,461,x+56,527)).text
+        need((label=="回顾")==(i<n),"Hunter card and counter disagree")
+    state=f.one("考评进度|可领取|奖励已领取",(904,630,1090,675)).text
+    need((state=="考评进度")==(n<4),"Check hunter completion reward")
+    return dict(completed=n,next_stage=n+1 if n<4 else None,reward=state)
+
+
+def array_goals(f):
+    f.reject_prompt()
+    f.one("兵蚁莫莫",(21,492,187,573))
+    f.one("支援学者",(193,302,352,374))
+    need(not f.find("点击使用|.*自选.*|确认|取消|购买.*|兑换.*"),"Unexpected array prompt")
+    tasks={}
+    for i in range(5):
+        y=164+i*100
+        title=f.one("协同阵列:引导任务[一二三四五]",(426,y-23,715,y+20)).text
+        name=title[-1]
+        progress=read_pair(f.one(r"\d+/\d+",(739,y-20,848,y+21)).text,3 if name=="五" else 1)
+        buttons=f.find("领取|前往",(1078,y,1228,y+44))
+        tick=f.green_tick(1152,y+20,14)
+        need(name not in tasks and int(tick)+len(buttons)==1,"Check five distinct array rows")
+        status="已领取" if tick else buttons[0].text
+        need((progress[0]<progress[1])==(status=="前往"),"Check array goal completion")
+        tasks[name]=dict(progress=progress,status=status)
+    available=sorted(name for name,row in tasks.items() if row["status"]=="领取")
+    batch=f.find("一{1,2}键领取",(931,612,1253,691))
+    need(len(batch)==int(bool(available)),"Check batch button against earned goals")
+    return dict(tasks=tasks,available=available)
+
+
 def simulation(f):
     """Return only fully visible cards. A badge never proves a reward is available."""
     f.reject_prompt()

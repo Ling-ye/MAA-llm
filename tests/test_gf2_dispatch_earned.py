@@ -46,6 +46,57 @@ def room(claimed=(5,), progress=15):
 
 
 class DispatchTests(unittest.TestCase):
+    def test_hunter_replay_cards_and_final_reward_are_distinct(self):
+        def field(done, state, replays):
+            labels=[("外围战场",190,152),(f"{done}/4",958,615),(state,979,642)]
+            for n in range(4):
+                x=319+254*n
+                labels.extend([("烽火联调"+"I"*(n+1),x-98,258),("回顾" if n<replays else "挑战",x,494)])
+            return screen(*labels)
+        for n in range(4):
+            self.assertEqual(coverage.hunter_array(field(n,"考评进度",n))["next_stage"],n+1)
+        for state in ("可领取","奖励已领取"):
+            data=coverage.hunter_array(field(4,state,4))
+            self.assertIsNone(data["next_stage"])
+            self.assertEqual(data["reward"],state)
+        self.assertRaises(Blocked,coverage.hunter_array,field(3,"考评进度",4))
+        self.assertRaises(Blocked,coverage.hunter_array,field(3,"可领取",3))
+
+    def test_array_goals_follow_row_titles_and_block_unreviewed_unlocks(self):
+        from PIL import ImageDraw
+        def goals(order, available, settled):
+            labels=[("兵蚁莫莫",96,537),("支援学者",276,338)]
+            if available:
+                labels.append(("一键领取",1090,649))
+            for i,name in enumerate(order):
+                y=164+i*100
+                total=3 if name=="五" else 1
+                n=total if name in available+settled else 0
+                labels.extend([("协同阵列:引导任务"+name,535,y),(f"{n}/{total}",796,y)])
+                if name not in settled:
+                    labels.append(("领取" if name in available else "前往",1153,y+20))
+            f=screen(*labels)
+            draw=ImageDraw.Draw(f.image)
+            draw.rectangle((960,630,1040,668),fill=(211,156,34))
+            for name in settled:
+                y=184+order.index(name)*100
+                draw.ellipse((1139,y-13,1165,y+13),fill=(48,178,99))
+                draw.line([(1146,y-1),(1150,y+4),(1158,y-5)],fill="white",width=3)
+            return f
+        ready=goals("五三四一二","五","一二")
+        before,xy=earned.array_claim(ready)
+        self.assertEqual((before["available"],xy),(["五"],(1090,649)))
+        done=goals("三四一二五","","一二五")
+        self.assertFalse(earned.result_for("array-goals",before,done)["available"])
+        self.assertRaises(Blocked,earned.array_claim,done)
+        self.assertRaises(Blocked,earned.array_claim,goals("一二三四五","一二",""))
+        self.assertRaises(Blocked,earned.array_claim,goals("五三三一二","五","一二"))
+        self.assertRaises(Blocked,earned.result_for,"array-goals",before,goals("三四一二五","","一二四"))
+        self.assertRaises(Blocked,earned.result_for,"array-goals",before,ready)
+        self.assertRaises(Blocked,earned.check_amounts,"array-goals",before,screen(("40",520,399)))
+        ready._labels.append(Label("点击使用",1,(952,97,1005,123)))
+        self.assertRaises(Blocked,earned.array_claim,ready)
+
     def test_tea_claim_requires_points_badges_and_same_portrait(self):
         from PIL import ImageDraw
         def rewards(ready):

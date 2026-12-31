@@ -9,7 +9,7 @@ from daily_vision import Frame, guest_frame
 from gf2_locked import no_pending
 from gf2_native import cycle_game_day, journal_root
 from gf2_coverage import achievements, boss_goals, destiny_goals, orders, plant_rewards, exercise_progress, squad_second_day
-from gf2_coverage import frontier_bounty, frontier_goals, frontier_orders, RAID_TASKS
+from gf2_coverage import array_goals, frontier_bounty, frontier_goals, frontier_orders, RAID_TASKS
 from maa_source import verify
 from project_paths import require_execution, runtime_root
 from runner import game_day, game_lock
@@ -173,6 +173,16 @@ def tea_levels(frame,*,settled=False):
     return dict(points=points,portrait=portrait,tiers=ready)
 
 
+def array_claim(frame):
+    before=array_goals(frame)
+    # The first two unlock new units. Their separate introduction screens require review.
+    need(before["available"] and all(before["tasks"][k]["status"]=="已领取" for k in "一二"),
+         "Review initial armament unlocks before collecting array upgrades")
+    point=frame.one("一{1,2}键领取",(1037,627,1140,677)).center
+    yellow(frame,(999,point[1]))
+    return before,point
+
+
 def tea_claim(frame):
     before=tea_levels(frame)
     need(before["tiers"],"No earned tea tiers")
@@ -238,6 +248,8 @@ def bounty_claim(frame):
 
 
 def check_amounts(phase,before,frame):
+    if phase=="array-goals":
+        frame.one(str(20*len(before["available"])),(132,351,1145,424))
     if phase=="tea-level-rewards":
         crystals=sum(10 if n<4 else 15 for n in before["tiers"])
         frame.one(str(crystals),(112,356,1171,423))
@@ -328,6 +340,13 @@ def exercise_claim(frame):
 
 
 def result_for(phase, before, frame):
+    if phase=="array-goals":
+        after=array_goals(frame)
+        expected={k:dict(row,status="已领取") if k in before["available"] else row
+                  for k,row in before["tasks"].items()}
+        need(before["available"] and after==dict(tasks=expected,available=[]),
+             "Check earned array goals by name after the list reorders")
+        return after
     if phase=="tea-level-rewards":
         after=tea_levels(frame,settled=True)
         need(before["tiers"] and after==dict(before,tiers=[]) and not frame.find("一{1,2}键领取"),
@@ -395,6 +414,7 @@ def result_for(phase, before, frame):
 
 
 READERS = {"assessment":assessment_claim,"earned-orders":earned_orders,"achievements":achievement_claim,
+           "array-goals":array_claim,
            "sports-rewards":sports_claim,"drill-rewards":drill_claim,"tea-level-rewards":tea_claim,
            "frontier-goals":influence_claim,"frontier-raid-orders":raid_orders,
            "boss-goals":boss_goal_claim,"destiny-goals":destiny_claim,"frontier-bounty":bounty_claim,
@@ -434,7 +454,7 @@ def run(root, ref, resume=None, *, expected=None, phase="assessment"):
     verify("gf2")
     options = {"exercise-chests":"exercise_rewards","plant-rewards":"plant_rewards","achievements":"achievements",
                "sports-rewards":"sports_rewards","drill-rewards":"drill_rewards",
-               "tea-level-rewards":"tea_level_rewards",
+               "tea-level-rewards":"tea_level_rewards","array-goals":"array_goals",
                "frontier-goals":"frontier_rewards","frontier-raid-orders":"frontier_rewards",
                "boss-goals":"boss_goals","destiny-goals":"destiny_goals","frontier-bounty":"frontier_rewards",
                "squad-second-daily":"squad_second_daily","squad-second-duty":"squad_second_duty"}
@@ -532,7 +552,7 @@ def run(root, ref, resume=None, *, expected=None, phase="assessment"):
             press(dismiss,prize)
         check()
         # The timed gift shortcut covers the first tea checkmark. Do not press it.
-        post, frame = capture(5.5 if phase=="tea-level-rewards" else 1.5)
+        post, frame = capture(5.5 if phase in ("tea-level-rewards","array-goals") else 1.5)
         if "after_image" in record:
             record.setdefault("previous_reads",[]).append(record["after_image"])
         record["after_image"] = post
