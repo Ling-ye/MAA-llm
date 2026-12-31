@@ -46,6 +46,71 @@ def room(claimed=(5,), progress=15):
 
 
 class DispatchTests(unittest.TestCase):
+    def test_morph_uses_one_earned_row_and_verifies_the_same_named_goal(self):
+        from PIL import ImageDraw
+        def list_page(order, claimed):
+            rows=[("完成所有任务可领取活动专属生长数据",217,113)]
+            for i,key in enumerate(order):
+                y=158+100*i
+                rows.extend([("拟态图谱:性能拓研"+key,152,y),("1/1",497,y),("20",569,y+47)])
+                rows.append((coverage.MORPH_TASKS[key],207,y+23))
+                if key not in claimed:
+                    rows.append(("领取",771,y+26))
+            f=screen(*rows)
+            pen=ImageDraw.Draw(f.image)
+            for key in claimed:
+                y=184+order.index(key)*100
+                pen.ellipse((757,y-13,783,y+13),fill=(48,178,99))
+                pen.line([(764,y),(768,y+4),(776,y-5)],fill="white",width=3)
+            return f
+        overview=list_page("二三四一","一")
+        before,point=earned.morph_claim(overview)
+        self.assertEqual(point,(771,184))
+        done=list_page("三四一二","一二")
+        done._labels[11]=Label("拟态图谱:性能拓研",1,(150,356,154,360))
+        after=earned.result_for("morph-goals",before,done)
+        self.assertEqual(after["available"],["三","四"])
+        self.assertRaises(Blocked,earned.result_for,"morph-goals",before,list_page("二四一三","一三"))
+        self.assertRaises(Blocked,earned.morph_claim,list_page("一二三四","一二三四"))
+        self.assertRaises(Blocked,earned.morph_claim,list_page("二二三一","一"))
+        overview._labels[2]=Label("0/1",1,(495,156,499,160))
+        self.assertRaises(Blocked,earned.morph_claim,overview)
+        self.assertRaises(Blocked,earned.check_amounts,"morph-goals",before,
+                          screen(("20",580,392),("100",700,392)))
+        prize=screen(("20",580,392))
+        self.assertRaises(Blocked,earned.check_amounts,"morph-goals",before,prize)
+        pen=ImageDraw.Draw(prize.image)
+        pen.rectangle((650,310,750,410),fill=(160,160,160))
+        pen.rectangle((654,315,671,332),fill=(37,37,37))
+        pen.line((656,317,669,330),fill="white",width=3)
+        pen.rectangle((675,338,729,382),fill=(52,55,72))
+        pen.rectangle((651,402,749,407),fill=(44,133,166))
+        earned.check_amounts("morph-goals",before,prize)
+        pen.rectangle((675,338,729,382),fill=(24,77,232))
+        earned.check_amounts("morph-goals",before,prize)
+        pen.rectangle((663,332,734,387),fill=(41,42,42))
+        self.assertRaises(Blocked,earned.check_amounts,"morph-goals",before,prize)
+        pen.rectangle((675,338,729,382),fill=(160,160,160))
+        pen.rectangle((657,388,742,400),fill=(18,24,31))
+        self.assertRaises(Blocked,earned.check_amounts,"morph-goals",before,prize)
+        earned.check_amounts("morph-goals",after,screen(("20",580,392),("100",700,392)))
+        total=list_page("一二三四","一二三四")
+        total._labels.append(Label("领取",1,(1070,631,1074,635)))
+        self.assertRaises(Blocked,earned.morph_claim,total)
+        ImageDraw.Draw(total.image).rectangle((930,612,1160,656),fill=(227,172,52))
+        state,point=earned.morph_claim(total)
+        self.assertEqual(point,(1072,633))
+        self.assertTrue(state["total"])
+        self.assertRaises(Blocked,earned.result_for,"morph-goals",state,total)
+        settled=list_page("一二三四","一二三四")
+        settled._labels.append(Label("已领取",1,(1088,631,1092,635)))
+        self.assertRaises(Blocked,earned.result_for,"morph-goals",state,settled)
+        draw=ImageDraw.Draw(settled.image)
+        draw.ellipse((1017,620,1043,646),fill=(48,178,99))
+        draw.line([(1024,633),(1028,637),(1036,628)],fill="white",width=3)
+        self.assertTrue(earned.result_for("morph-goals",state,settled)["total_claimed"])
+        self.assertRaises(Blocked,earned.morph_claim,settled)
+
     def test_hunter_replay_cards_and_final_reward_are_distinct(self):
         def field(done, state, replays):
             labels=[("外围战场",190,152),(f"{done}/4",958,615),(state,979,642)]

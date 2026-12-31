@@ -9,7 +9,7 @@ from daily_vision import Frame, guest_frame
 from gf2_locked import no_pending
 from gf2_native import cycle_game_day, journal_root
 from gf2_coverage import achievements, boss_goals, destiny_goals, orders, plant_rewards, exercise_progress, squad_second_day
-from gf2_coverage import array_goals, frontier_bounty, frontier_goals, frontier_orders, RAID_TASKS
+from gf2_coverage import array_goals, morph_goals, MORPH_TASKS, frontier_bounty, frontier_goals, frontier_orders, RAID_TASKS
 from maa_source import verify
 from project_paths import require_execution, runtime_root
 from runner import game_day, game_lock
@@ -183,6 +183,20 @@ def array_claim(frame):
     return before,point
 
 
+def morph_claim(frame):
+    state=morph_goals(frame)
+    if not state["available"]:
+        need(set(state["tasks"].values())=={"已领取"} and not frame.find("已领取",(892,584,1252,687)),
+             "Review the four individual growth goals")
+        point=frame.one("领取",(981,597,1163,676)).center
+        yellow(frame,(978,point[1]))
+        return dict(state,total=True),point
+    key=state["available"][0]
+    y=frame.one(MORPH_TASKS[key],(31,162,453,504)).center[1]
+    frame.one("20",(535,y+6,601,y+43))
+    return state,frame.one("领取",(695,y-16,844,y+26)).center
+
+
 def tea_claim(frame):
     before=tea_levels(frame)
     need(before["tiers"],"No earned tea tiers")
@@ -247,7 +261,34 @@ def bounty_claim(frame):
     return state,frame.one("一{1,2}键领取",(986,621,1265,709)).center
 
 
+def growth_card(frame, *, single=False):
+    """A random growth item resolves to an individual card with a class badge, no count."""
+    import numpy as np
+    x=640 if single else 700
+    card=np.asarray(frame.image.crop((x-50,311,x+50,408)),dtype=int)
+    badge=card[:28,:27]
+    art=card[21:77,13:85]
+    foot=card[77:90,7:93]
+    edge=card[91:,1:]
+    need(135 <= (badge.max(axis=2)<96).sum() <= 440 and (badge.min(axis=2)>185).sum()>22
+         and art.std(axis=(0,1)).min()>22 and (foot.max(axis=2)<96).sum()<235
+         and (edge.max(axis=2)-edge.min(axis=2)>38).sum()>350
+         and not frame.find(r"\d+",(x-53,360,x+59,424)),"Review unstacked growth card")
+    if single:
+        red,green,blue=edge.transpose(2,0,1)
+        need(((red>180)&(green>115)&(blue<95)).sum()>350,"Expected gold growth card")
+
+
 def check_amounts(phase,before,frame):
+    if phase=="morph-goals":
+        if before.get("total"):
+            growth_card(frame,single=True)
+            return
+        frame.one("20",(525,360,632,424))
+        if before["available"][0] in "一三":
+            frame.one("100",(647,360,759,424))
+        else:
+            growth_card(frame)
     if phase=="array-goals":
         frame.one(str(20*len(before["available"])),(132,351,1145,424))
     if phase=="tea-level-rewards":
@@ -340,6 +381,17 @@ def exercise_claim(frame):
 
 
 def result_for(phase, before, frame):
+    if phase=="morph-goals":
+        after=morph_goals(frame)
+        if before.get("total"):
+            frame.one("已领取",(1000,594,1213,684))
+            need(after["tasks"]==before["tasks"] and frame.green_tick(1030,633,14)
+                 and not frame.find("领取"),"Check the independent growth reward")
+            return dict(after,total_claimed=True)
+        expected=before["tasks"].copy()
+        expected[before["available"][0]]="已领取"
+        need(after["tasks"]==expected,"Review each growth goal after reordering")
+        return after
     if phase=="array-goals":
         after=array_goals(frame)
         expected={k:dict(row,status="已领取") if k in before["available"] else row
@@ -415,6 +467,7 @@ def result_for(phase, before, frame):
 
 READERS = {"assessment":assessment_claim,"earned-orders":earned_orders,"achievements":achievement_claim,
            "array-goals":array_claim,
+           "morph-goals":morph_claim,
            "sports-rewards":sports_claim,"drill-rewards":drill_claim,"tea-level-rewards":tea_claim,
            "frontier-goals":influence_claim,"frontier-raid-orders":raid_orders,
            "boss-goals":boss_goal_claim,"destiny-goals":destiny_claim,"frontier-bounty":bounty_claim,
@@ -455,6 +508,7 @@ def run(root, ref, resume=None, *, expected=None, phase="assessment"):
     options = {"exercise-chests":"exercise_rewards","plant-rewards":"plant_rewards","achievements":"achievements",
                "sports-rewards":"sports_rewards","drill-rewards":"drill_rewards",
                "tea-level-rewards":"tea_level_rewards","array-goals":"array_goals",
+               "morph-goals":"morph_goals",
                "frontier-goals":"frontier_rewards","frontier-raid-orders":"frontier_rewards",
                "boss-goals":"boss_goals","destiny-goals":"destiny_goals","frontier-bounty":"frontier_rewards",
                "squad-second-daily":"squad_second_daily","squad-second-duty":"squad_second_duty"}
@@ -552,7 +606,7 @@ def run(root, ref, resume=None, *, expected=None, phase="assessment"):
             press(dismiss,prize)
         check()
         # The timed gift shortcut covers the first tea checkmark. Do not press it.
-        post, frame = capture(5.5 if phase in ("tea-level-rewards","array-goals") else 1.5)
+        post, frame = capture(5.5 if phase in ("tea-level-rewards","array-goals","morph-goals") else 1.5)
         if "after_image" in record:
             record.setdefault("previous_reads",[]).append(record["after_image"])
         record["after_image"] = post

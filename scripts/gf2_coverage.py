@@ -169,6 +169,30 @@ def array_goals(f):
     return dict(tasks=tasks,available=available)
 
 
+MORPH_TASKS={"一":"将任意人形培养至55级","二":"为任意人形的拟态核心装备1个生长数据",
+             "三":"为任意人形的拟态核心激活1个显像形态","四":"将任意拟态核心提升至20级"}
+
+
+def morph_goals(f):
+    f.reject_prompt()
+    f.one("完成所有任务可领取活动专属生长数据",(26,78,650,146))
+    need(not f.find("点击使用|.*自选.*|确认|取消|购买.*|兑换.*"),"Unexpected growth reward prompt")
+    tasks={}
+    for y in (158,258,358,458):
+        # The trailing 一 can blend into the row. Identify by the objective as well.
+        goal=f.one("|".join(MORPH_TASKS.values()),(31,y+10,453,y+46)).text
+        name=next(k for k,text in MORPH_TASKS.items() if text==goal)
+        f.one(".?拟态图谱:性能拓研"+name+"?",(30,y-16,345,y+17))
+        done=f.one("[01]/1",(440,y-15,527,y+16)).text=="1/1"
+        buttons=f.find("前往|领取",(695,y+5,844,y+50))
+        tick=f.green_tick(770,y+26,14)
+        need(name not in tasks and len(buttons)+int(tick)==1,"Review all four growth goals")
+        state="已领取" if tick else buttons[0].text
+        need(done==(state!="前往"),"Incomplete growth goal")
+        tasks[name]=state
+    return dict(tasks=tasks,available=[k for k,v in tasks.items() if v=="领取"])
+
+
 def simulation(f):
     """Return only fully visible cards. A badge never proves a reward is available."""
     f.reject_prompt()

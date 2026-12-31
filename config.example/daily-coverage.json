@@ -16,6 +16,7 @@
     "drill_rewards": false,
     "tea_level_rewards": false,
     "array_goals": false,
+    "morph_goals": false,
     "drill_stage": "",
     "peak_rewards": false,
     "exercise_rewards": false,

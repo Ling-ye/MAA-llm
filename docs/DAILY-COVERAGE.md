@@ -85,6 +85,14 @@ python scripts/daily_coverage.py verify-reward --game gf2 --page exercise --evid
 
 私有配置启用 `array_goals` 后，在列表顶部用 `--page array-goals` 检查五行状态。前两项已勾选后，可执行 `python scripts/workflow.py step --game gf2 --step array-goals --mode execute --probe-proof <完整探针>`，只收取已达标的后三项。核对晶条总数并等待箱子快捷提示消失，按任务名查新勾及未变化的其余行。该步骤不执行战斗、开箱、编入或升级。
 
+### 拟态觉醒
+
+从「活动 → 新手 → 拟态觉醒」查看四个目标。养成人形至 55 级、给拟态核心装备生长数据、激活显像形态、把核心升至 20 级分别计数。形态激活还取决于已装配数据提供的因子。领取步骤不训练、不换装、不消耗材料。
+
+在私有配置开启 `morph_goals` 后，先用 `--page morph-goals` 读取四行。使用 `python scripts/workflow.py step --game gf2 --step morph-goals --mode execute --probe-proof <完整探针>` 每次领一项。任务行会重排，按目标文字、进度和新勾核对。第一、三项的材料显示数量，第二、四项直接给带类别图标的生长数据卡。不能把卡片当成带数字的堆叠道具。
+
+四行已勾选后，用新探针单独检查右下角金色总奖。领取后核对单张金色卡片和右下角「已领取」绿勾。若卡片不符，保留原记录和页面。仅使用 `gf2_earned.py --phase morph-goals --review-result <原编号> --probe-proof <新探针> --execute` 复核原单。
+
 ## 终末地
 
 使用原 CloudWeb 环境及 `endfield_cloud.py`。先读[五仓、据点及尾款的执行顺序](ENDFIELD-DAILY-SIX.md)。
