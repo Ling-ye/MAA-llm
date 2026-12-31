@@ -18,6 +18,8 @@
     "array_goals": false,
     "morph_goals": false,
     "training_rewards": false,
+    "voyage_mileage": false,
+    "voyage_resource": false,
     "drill_stage": "",
     "peak_rewards": false,
     "exercise_rewards": false,

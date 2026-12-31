@@ -193,6 +193,68 @@ def morph_goals(f):
     return dict(tasks=tasks,available=[k for k,v in tasks.items() if v=="领取"])
 
 
+def voyage(f):
+    """Only the mileage task tab. Never infer a free track payout from a level increase."""
+    f.reject_prompt()
+    f.one("远航巡录",(417,6,647,72))
+    f.one("沿途行动",(659,6,843,72))
+    need(not f.find("航线解锁|前往解锁|领取奖励|确认|取消|下一个|.*选择.*项|购买.*|消耗.*晶条.*"),
+         "Leave track unlocks and reward choices for review")
+    level=int(f.one(r"里程Lv\.\d+",(28,78,287,146)).text.split(".")[1])
+    xp,_=read_pair(f.one(r"\d+/100",(1072,83,1268,151)).text,100)
+    gems=f.one(r"\d+[+十]?",(1056,5,1236,71)).text.rstrip("+十")
+    panels=[]
+    for name,y,value in (("每日行动",222,75),("每周行动",307,120),("航标校准",390,150)):
+        f.one(name,(76,y-31,330,y+30))
+        if max(f.image.getpixel((261,y)))<121:
+            panels.append((name,value))
+    need(len(panels)==1,"Check mileage tab")
+    tab,value=panels[0]
+    ready=[]
+    for button in f.find("领取",(1007,227,1193,569)):
+        y=button.center[1]
+        progress=f.one(r"\d+K?/\d+K?",(369,y-19,464,y+19)).text
+        actual,target=progress.split("/")
+        need(actual==target and int(actual.rstrip("K"))>0,"Incomplete mileage task")
+        f.one(str(value),(889,y+8,995,y+48))
+        ready.append(progress)
+    batch=f.find("一{1,2}键领取",(921,631,1223,702))
+    need(len(batch)<=1 and not (ready and not batch),"Check mileage batch button")
+    return dict(tab=tab,level=level,xp=xp,gems=int(gems),visible=ready,minimum=len(ready)*value,
+                claim_all=bool(batch))
+
+
+def voyage_track(f):
+    """Inspect fully visible free slots only. Paid slots and the pinned preview are separate."""
+    import numpy as np
+    f.reject_prompt()
+    f.one("远航巡录",(401,90,838,183))
+    f.one("通行证",(425,230,554,284))
+    f.one("航线解锁",(91,609,351,695))
+    need(not f.find("领取奖励|前往解锁|确认|取消|下一个|.*选择.*项|.*购买.*"),"Unexpected voyage dialog")
+    level=int(f.one(r"里程Lv\.\d+",(427,173,624,219)).text.split(".")[1])
+    gems=int(f.one(r"\d+[+十]?",(1049,3,1249,73)).text.rstrip("+十"))
+    points=read_pair(f.one(r"\d+/100",(1045,167,1191,228)).text,100)[0]
+    slots=[]
+    columns=sorted(f.find(r"\d+",(595,230,1071,285)),key=lambda v:v.center[0])
+    need(4<=len(columns)<=6,"Review visible voyage levels")
+    for col in columns:
+        n,x=int(col.text),col.center[0]
+        if slots:
+            need(n==slots[-1]["tier"]+1 and 85<=x-slots[-1]["x"]<=95,"Verify adjacent voyage slots")
+        r,g,b=np.asarray(f.image.crop((x+17,294,x+40,316)),dtype=int).transpose(2,0,1)
+        alert=((r>218)&(84<g)&(g<164)&(b<88)).sum()
+        r,g,b=np.asarray(f.image.crop((x-13,321,x+14,345)),dtype=int).transpose(2,0,1)
+        green=((g>165)&(g-r>57)&(g-b>21)&(r<155)).sum()
+        need(alert<16 or (85<=alert<=184 and n<=level),"Review free voyage marker")
+        label=f.find(r"\d+",(x-28,339,x+29,367))
+        amount=int(label[0].text) if len(label)==1 else None
+        status=("locked" if n>level else "available" if alert>=85
+                else "checked" if 74<=green<=140 else "unknown")
+        slots.append(dict(tier=n,x=x,amount=amount,status=status))
+    return dict(level=level,xp=points,gems=gems,slots=slots)
+
+
 def training(f):
     import numpy as np
     f.reject_prompt()

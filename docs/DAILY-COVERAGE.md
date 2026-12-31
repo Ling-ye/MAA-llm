@@ -68,6 +68,19 @@ python scripts/daily_coverage.py verify-reward --game gf2 --page exercise --evid
 
 原生任务按阶段在 `state/gf2-native` 防重。04:00 至 05:00 不新增提交。验收脚本重读原始图片。缺失或不一致时检查原记录和现场。核心 `verify-gf2` 通过也要单列这些结果。
 
+### 远航巡录
+
+先检查「沿途行动」，再检查「远航巡录」。两处都有「一键领取」，作用不同。
+
+| 页面 | 操作 | 验收 |
+| --- | --- | --- |
+| `voyage` 沿途行动 | 分别查看每日行动、每周行动和航标校准。私有配置启用 `voyage_mileage` 后，对有满进度可领行的列表执行一次 `voyage-mileage`。本次可能结算多个栏目 | 以等级和当前里程合计的增量、晶条余额未变和领取按钮消失核对。仅确认里程，继续看基础轨道 |
+| `voyage-track` 远航巡录 | 私有配置启用 `voyage_resource` 后，`voyage-resource` 每次只点免费上排一份可核实数量的绿色材料 | 核对获得道具数量、原等级格的新勾、里程与晶条余额。每笔用新探针，不重放 |
+
+使用 `python scripts/daily_coverage.py read --game gf2 --page <页面> --frame <原图>` 预览，核对后用 `python scripts/workflow.py step --game gf2 --step <步骤> --mode execute --probe-proof <完整探针>`。
+
+轨道页一键领取可能强制连续选择补给包。单格步骤跳过自选、单件箱子、锁定档和付费行，不购买里程。取消自选后复查剩余标记。首页介绍卡、预览和里程增加都不能证明奖励到账。
+
 ### 模拟习练
 
 从「活动 → 模拟习练」核对开放时间。用 `--page training` 读取五关星数，当前选中关卡的星数须与右侧三个目标相符。红点只提示复查。每个 LR 关卡分别核实费用、预设人形、部署人数和限制。仅在当次授权下挑战，保留同关的经验、结算和返回地图。已通关不自动重打。

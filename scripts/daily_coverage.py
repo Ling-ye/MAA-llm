@@ -12,7 +12,7 @@ from supervised_evidence import Blocked, contained, need, stamp
 PAGES={
     "arknights":("annihilation","reception","chip-home"),
     "gf2":("orders","achievements","periodic","hunter-array","array-goals","morph-goals",
-           "simulation","drill","training","training-rewards","boss","boss-roster","boss-deployment",
+           "simulation","drill","training","training-rewards","voyage","voyage-track","boss","boss-roster","boss-deployment",
            "boss-score","boss-goals","peak","exercise","exercise-progress","attack-list","plant-rewards","leisure",
            "frontier","frontier-bounty","cake","cake-pickup","frontline","frontline-full","echo","relic-warehouse","destiny-goals","dispatch-level"),
     "endfield":("medicine-notice","clue-storage","transfers","wallet","site","activity","weekly","overflow-card","signin-mail","quick-quote","gift-shelf"),
@@ -51,6 +51,8 @@ def plan(game):
                           ("tea-level-rewards","tea_level_rewards"),("array-goals","array_goals"),
                           ("morph-goals","morph_goals"),
                           ("training-rewards","training_rewards"),
+                          ("voyage-mileage","voyage_mileage"),
+                          ("voyage-resource","voyage_resource"),
                           ("frontier-raid-orders","frontier_rewards"),("destiny-goals","destiny_goals"),
                           ("boss-goals","boss_goals"),("achievements","achievements"),
                           ("plant-rewards","plant_rewards"),("exercise-chests","exercise_rewards"),

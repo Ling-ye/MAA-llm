@@ -10,7 +10,7 @@ from gf2_locked import no_pending
 from gf2_native import cycle_game_day, journal_root
 from gf2_coverage import achievements, boss_goals, destiny_goals, orders, plant_rewards, exercise_progress, squad_second_day
 from gf2_coverage import array_goals, morph_goals, MORPH_TASKS, frontier_bounty, frontier_goals, frontier_orders, RAID_TASKS
-from gf2_coverage import training_rewards
+from gf2_coverage import training_rewards, voyage, voyage_track
 from maa_source import verify
 from project_paths import require_execution, runtime_root
 from runner import game_day, game_lock
@@ -198,6 +198,28 @@ def morph_claim(frame):
     return state,frame.one("领取",(695,y-16,844,y+26)).center
 
 
+def mileage_claim(frame):
+    state=voyage(frame)
+    need(state["minimum"]>0 and state["claim_all"],"Show at least one complete mileage row")
+    return state,frame.one("一{1,2}键领取",(921,631,1223,702)).center
+
+
+def voyage_resource(frame):
+    view=voyage_track(frame)
+    frame.one("一{1,2}键领取",(932,611,1237,704))
+    for col in view.pop("slots"):
+        if col["status"]=="available" and col["amount"] in (200,300,400,5000,6000,7000,8000,9000,10000):
+            x=col["x"]
+            # The quantity alone cannot distinguish a material from a different reward.
+            stripe=frame.image.crop((x-28,357,x+28,366))
+            pixels=getattr(stripe,"get_flattened_data",stripe.getdata)()
+            need(125<=sum(g>125 and g-r>48 and g-b>26 for r,g,b in pixels)<=265,
+                 "Review free material colour")
+            frame.read((x-23,344,x+23,361),str(col["amount"]),threshold=.86)
+            return dict(view,tier=col["tier"],amount=col["amount"]),(x,331)
+    raise Blocked("Show an unlocked, marked free material with a verified quantity")
+
+
 def training_claim(frame):
     state=training_rewards(frame)
     need(state["marked"]==[state["stage"]] and state["tiers"]==["领取"]*3,
@@ -289,6 +311,8 @@ def growth_card(frame, *, single=False):
 
 
 def check_amounts(phase,before,frame):
+    if phase=="voyage-resource":
+        frame.one(str(before["amount"]),(583,364,694,421))
     if phase=="training-rewards":
         frame.one("50",(199,362,521,425))
         frame.one("10000",(287,362,688,425))
@@ -393,6 +417,19 @@ def exercise_claim(frame):
 
 
 def result_for(phase, before, frame):
+    if phase=="voyage-resource":
+        view=voyage_track(frame)
+        slot=next((s for s in view.pop("slots") if s["tier"]==before["tier"]),None)
+        need(all(before[k]==v for k,v in view.items()) and slot and slot["status"]=="checked",
+             "Verify unchanged balance and the same free voyage slot")
+        return dict(view,tier=slot["tier"],claimed=True)
+    if phase=="voyage-mileage":
+        after=voyage(frame)
+        gain=(after["level"]-before["level"])*100+after["xp"]-before["xp"]
+        need(before["minimum"]>0 and gain>=before["minimum"] and after["gems"]==before["gems"]
+             and after["tab"]==before["tab"] and not after["visible"] and not after["claim_all"],
+             "Verify increased mileage, same currency and no remaining claims")
+        return dict(after,gain=gain,track_rewards_verified=False)
     if phase=="training-rewards":
         after=training_rewards(frame)
         need(after==dict(stage=before["stage"],tiers=["已领取"]*3,marked=[])
@@ -486,6 +523,8 @@ READERS = {"assessment":assessment_claim,"earned-orders":earned_orders,"achievem
            "array-goals":array_claim,
            "morph-goals":morph_claim,
            "training-rewards":training_claim,
+           "voyage-mileage":mileage_claim,
+           "voyage-resource":voyage_resource,
            "sports-rewards":sports_claim,"drill-rewards":drill_claim,"tea-level-rewards":tea_claim,
            "frontier-goals":influence_claim,"frontier-raid-orders":raid_orders,
            "boss-goals":boss_goal_claim,"destiny-goals":destiny_claim,"frontier-bounty":bounty_claim,
@@ -521,6 +560,8 @@ def pending_result(root, day, key, who, phase):
 def run(root, ref, resume=None, *, expected=None, phase="assessment"):
     need(phase in READERS,"Unsupported reward")
     daily = phase=="earned-orders"
+    immediate = daily or phase=="voyage-mileage"
+    need(not (immediate and resume),"Immediate results cannot replay or dismiss a reward overlay")
     require_execution("gf2")
     verify("gf2")
     options = {"exercise-chests":"exercise_rewards","plant-rewards":"plant_rewards","achievements":"achievements",
@@ -528,6 +569,8 @@ def run(root, ref, resume=None, *, expected=None, phase="assessment"):
                "tea-level-rewards":"tea_level_rewards","array-goals":"array_goals",
                "morph-goals":"morph_goals",
                "training-rewards":"training_rewards",
+               "voyage-mileage":"voyage_mileage",
+               "voyage-resource":"voyage_resource",
                "frontier-goals":"frontier_rewards","frontier-raid-orders":"frontier_rewards",
                "boss-goals":"boss_goals","destiny-goals":"destiny_goals","frontier-bounty":"frontier_rewards",
                "squad-second-daily":"squad_second_daily","squad-second-duty":"squad_second_duty"}
@@ -543,12 +586,12 @@ def run(root, ref, resume=None, *, expected=None, phase="assessment"):
         doc, reviewed = guest_frame(root,ref,"gf2",mg.utcnow())
         who = doc["identity"]
         cycle = cycle_game_day(stamp(doc["captured_at"]))
-        need(not daily or (not resume and cycle == cycle_game_day()), "Check the current order period")
+        need(not immediate or cycle == cycle_game_day(), "Check the current order period")
 
         def check():
             mg.stop(root)
             need(game_day()==day and guest.identity()==who, "Day or guest changed")
-            need(not daily or cycle == cycle_game_day(), "Order reset during visit")
+            need(not immediate or cycle == cycle_game_day(), "Daily reset during visit")
             if phase=="tea-level-rewards":
                 from gf2_calendar import check_open
                 check_open("tea-treasure",mg.utcnow())
@@ -606,12 +649,12 @@ def run(root, ref, resume=None, *, expected=None, phase="assessment"):
             check()
             save(path,record,exclusive=True)
             press(xy,current)
-            prize, frame = capture(2.6)
+            prize, frame = capture(4.5 if phase=="voyage-mileage" else 2.6)
             record.update(reward=prize,status="effect_unverified")
             save(path,record)
-            if daily:
+            if immediate:
                 check()
-                after = order_change(before,frame)
+                after = order_change(before,frame) if daily else result_for(phase,before,frame)
                 record.update(status="verified",after=after)
                 save(path,record)
                 return dict(status="verified",before=before,after=after,probe=prize["probe"])
@@ -658,6 +701,7 @@ def audit_claim(root, path, phase, now):
     first,source=guest_frame(root,row["current"]["probe"],"gf2",now,archive=True)
     origin,reviewed=guest_frame(root,row["reviewed"],"gf2",now,archive=True)
     daily=phase=="earned-orders"
+    immediate=daily or phase=="voyage-mileage"
     before=READERS[phase](source)[0]
     # The initial assessment receipt covered earned rows only. Never infer a total claim.
     legacy=(phase=="assessment" and set(row["before"])=={"name","completed","rows"})
@@ -674,15 +718,15 @@ def audit_claim(root, path, phase, now):
          and path==journal_root(root)/day/f"{phase}-{key}.json"
          and before==READERS[phase](reviewed)[0] and recorded==row["before"], "Claim origin changed")
     overlay="reward" if legacy else "settled_reward"
-    for role in (("reward",) if daily else (overlay,"after_image")):
+    for role in (("reward",) if immediate else (overlay,"after_image")):
         shot=row[role]
         doc,frame=guest_frame(root,shot["probe"],"gf2",now,archive=True)
         t=stamp(doc["captured_at"])
         need(doc["identity"]==first["identity"] and doc["frame"]==shot["frame"] and at<t
              and stamp(shot["captured_at"])==t and game_day(t)==row["game_day"]
-             and (not daily or cycle_game_day(t)==day),"Changed GF2 reward, day or guest")
+             and (not immediate or cycle_game_day(t)==cycle_game_day(at)),"Changed GF2 reward, day or guest")
         at=t
-        if not daily and role==overlay:
+        if not immediate and role==overlay:
             reward_close(frame)
             check_amounts(phase,before,frame)
     after=order_change(before,frame) if daily else result_for(phase,before,frame)

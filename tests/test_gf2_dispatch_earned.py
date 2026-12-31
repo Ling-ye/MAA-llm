@@ -46,6 +46,58 @@ def room(claimed=(5,), progress=15):
 
 
 class DispatchTests(unittest.TestCase):
+    def test_voyage_mileage_needs_progress_and_cannot_unlock_track(self):
+        from PIL import ImageDraw
+        def missions(lv=12,xp=15,gems=125,ready=True):
+            labels=[("远航巡录",540,40),("沿途行动",740,40),(f"里程Lv.{lv}",110,113),
+                    (f"{xp}/100",1190,113),(f"{gems}+",1169,36),("每日行动",154,222),
+                    ("每周行动",154,307),("航标校准",154,390)]
+            if ready:
+                labels.extend([("领取",1102,287),("50K/50K",413,287),("120",937,315),
+                               ("一键领取",1070,668)])
+            f=screen(*labels)
+            pen=ImageDraw.Draw(f.image)
+            for y in (222,390):
+                pen.point((261,y),fill="white")
+            return f
+        source=missions()
+        before,point=earned.mileage_claim(source)
+        self.assertEqual(point,(1070,668))
+        settled=earned.result_for("voyage-mileage",before,missions(15,45,ready=False))
+        self.assertEqual(settled["gain"],330)
+        self.assertFalse(settled["track_rewards_verified"])
+        for bad in (source,missions(13,20,ready=False),missions(17,0,120,False)):
+            self.assertRaises(Blocked,earned.result_for,"voyage-mileage",before,bad)
+        source._labels.append(Label("前往解锁",1,(899,221,903,229)))
+        self.assertRaises(Blocked,earned.mileage_claim,source)
+
+    def test_voyage_resources_use_free_row_not_batch_or_choice_boxes(self):
+        from PIL import ImageDraw
+        def track(done,amount="8000"):
+            f=screen(("远航巡录",542,144),("通行证",503,257),("航线解锁",221,653),
+                     ("里程Lv.25",501,195),("124+",1168,36),("10/100",1138,196),
+                     ("一键领取",1078,654),("1",620,352),(amount,710,352),
+                     *((str(n),620+90*(n-24),256) for n in range(24,30)))
+            pen=ImageDraw.Draw(f.image)
+            pen.rectangle((643,299,652,311),fill=(254,118,38))
+            if done:
+                pen.rectangle((706,327,715,336),fill=(70,198,92))
+            else:
+                pen.rectangle((737,299,746,311),fill=(254,118,38))
+                pen.rectangle((682,360,737,362),fill=(72,160,91))
+            return f
+        f=track(False)
+        with patch.object(f,"read",return_value="8000") as read:
+            before,point=earned.voyage_resource(f)
+            read.assert_called_once_with((687,344,733,361),"8000",threshold=.86)
+        self.assertEqual((before["tier"],point),(25,(710,331)))
+        self.assertTrue(earned.result_for("voyage-resource",before,track(True))["claimed"])
+        self.assertRaises(Blocked,earned.result_for,"voyage-resource",before,f)
+        self.assertRaises(Blocked,earned.voyage_resource,track(False,"1"))
+        self.assertRaises(Blocked,earned.voyage_resource,track(True))
+        ImageDraw.Draw(f.image).rectangle((682,360,737,362),fill=(203,170,11))
+        self.assertRaises(Blocked,earned.voyage_resource,f)
+
     def test_training_stars_check_the_active_stage_and_never_certify_loot(self):
         from PIL import ImageDraw
         f=screen(("模拟习练",170,130),("推荐角色",945,108),("前往挑战",1072,657),
