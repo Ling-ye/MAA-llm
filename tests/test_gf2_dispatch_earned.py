@@ -46,6 +46,43 @@ def room(claimed=(5,), progress=15):
 
 
 class DispatchTests(unittest.TestCase):
+    def test_recheck_dispatch_requires_five_identical_leaders_and_terminal_timers(self):
+        from gf2_native import dispatch_history
+        from PIL import ImageDraw
+        common=[("调度考核",528,640),("同时可派遣5/5",1144,508)]
+        ready=screen(*common,("一键领取",1093,552))
+        end=screen(*common)
+        result=screen(("派遣完成",640,81),("再次派遣",888,640))
+        for name,x,y in [("前线支援",354,384),("紧急谈判",488,223),("遗迹探索",763,194),
+                         ("物资运输",692,429),("绝境评测",976,348)]:
+            for f,label in ((ready,"派遣完成"),(end,"19小时59分")):
+                ImageDraw.Draw(f.image).rectangle((x-15,y-13,x+15,y+13),fill="white")
+                f._labels.extend([Label(name,1,(x-4,y-51,x+4,y-48)),Label(label,1,(x-3,y+70,x+3,y+75))])
+        self.assertEqual(dispatch_history(ready,result,end)["running"],5)
+        self.assertRaises(Blocked,dispatch_history,ready,ready,end)
+        end.image.putpixel((976,348),(0,0,0))
+        self.assertRaises(Blocked,dispatch_history,ready,result,end)
+        end.image=ready.image.copy()
+        end._labels.pop()
+        self.assertRaises(Blocked,dispatch_history,ready,result,end)
+
+    def test_medal_successor_requires_matching_score_reward_and_counter(self):
+        def panel(rank,amount,score,count):
+            return screen(("危途见证",980,49),("征程丰碑",1161,49),("战勋记录",100,133),
+                          (f"{score}/1000",1161,139),("猎手"+rank,390,225),
+                          (f"{amount}/{amount}",908,223),("领取",1149,258),("20",992,280),
+                          ("一键领取",1121,657),("流亡战纪",96,390),(f"{count}/99",91,416))
+        original=panel("IV",20,380,17)
+        before=earned.achievement_claim(original)[0]
+        after=panel("V",25,400,18)
+        prize=screen(("20",640,392))
+        def verify(page,award=prize):
+            return earned.result_for("achievements",before,page,source=original,prize=award)
+        self.assertEqual(verify(after)["next_goal"],"猎手V")
+        for bad in (panel("IV",25,400,18),panel("V",25,410,18),panel("V",25,400,17),panel("V",20,400,18)):
+            self.assertRaises(Blocked,verify,bad)
+        self.assertRaises(Blocked,verify,after,screen(("10",640,392)))
+
     def test_voyage_mileage_needs_progress_and_cannot_unlock_track(self):
         from PIL import ImageDraw
         def missions(lv=12,xp=15,gems=125,ready=True):
@@ -861,6 +898,14 @@ class DispatchTests(unittest.TestCase):
                 with self.assertRaises(Blocked):
                     earned.achievement_claim(wrong)
             before, xy = earned.achievement_claim(page(11,row="4/4",button=True))
+            merged=page(".11",row="4/4",button=True)
+            with patch.object(merged,"read",return_value="11/1000"):
+                if title=="战勋记录":
+                    self.assertEqual(earned.achievement_claim(merged)[0],before)
+                else:
+                    self.assertRaises(Blocked,earned.achievement_claim,merged)
+            with patch.object(merged,"read",return_value="111/1000"):
+                self.assertRaises(Blocked,earned.achievement_claim,merged)
             self.assertEqual(xy,(1122,657))
             self.assertEqual(earned.result_for("achievements",before,page(13))["score"],13)
             other="里程碑" if title=="战勋记录" else "战勋记录"

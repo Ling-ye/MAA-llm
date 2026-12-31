@@ -325,13 +325,34 @@ def review_record(root, game, item, now):
     return record
 
 
+def dispatch_pair(root, now, bound=None):
+    """Only a complete native pair can cover both empty manual slots."""
+    from gf2_native import MANUAL_LEDGER, phase_path, verified_scope
+    if not phase_path(root,"dispatch",now).is_file():
+        return {}
+    if any(review_record(root,"gf2",item,now) is not None for item in MANUAL_LEDGER["dispatch"]):
+        return {}
+    proof=verified_scope(root,"dispatch",now,bound or binding("gf2"))
+    if not proof:
+        return {}
+    need(proof["phase"]=="dispatch" and proof["status"]=="native_effect_verified"
+         and proof["day"]==game_day(now) and proof["facts"]==dict(completed=5,running=5,unchanged_leaders=True),
+         "Review the native dispatch pair")
+    return proof
+
+
 def reported_state(root, game, now):
     rows = []
+    dispatch = None
     for item in current_items(root, game, now):
         try:
             record = review_record(root, game, item, now)
             row = {"id": item, "period": record["period"] if record and item in ONCE else period(item, now),
                    "status": record["status"] if record else "unreviewed"}
+            if game=="gf2" and item in ("dispatch-collect","dispatch-redispatch") and not record:
+                if dispatch is None:
+                    dispatch=dispatch_pair(root,now)
+                row.update(dispatch)
             if game == "gf2" and item == "watering" and not record:
                 from gf2_native import journal_root, verified_scope
                 if (journal_root(root) / game_day(now) / "watering.json").is_file():
@@ -402,6 +423,7 @@ def gf2_daily_completion(root, now, *, bind=None):
     day = game_day(now)
     rows, blockers, follow_up, pending = [], [], [], []
     reward_progress = None
+    dispatch = None
     from gf2_cycle import AUTONOMOUS, selected_profile
     priority = ("targeted-study", "rest-room-order") if selected_profile()["profile"] == AUTONOMOUS else ()
     required = (*priority, *GF2_DAILY_REQUIRED, *GF2_WEEKLY_CHECKS)
@@ -411,6 +433,13 @@ def gf2_daily_completion(root, now, *, bind=None):
                "status": "unreviewed"}
         try:
             record = review_record(root, "gf2", item, now)
+            if item in ("dispatch-collect","dispatch-redispatch") and not record:
+                if dispatch is None:
+                    dispatch=dispatch_pair(root,now,bound)
+                if dispatch:
+                    row.update(dispatch)
+                    rows.append(row)
+                    continue
             if item in ("watering","daily-rewards") and not record:
                 from gf2_native import verified_scope
                 scope = verified_scope(root, item, now, bound)

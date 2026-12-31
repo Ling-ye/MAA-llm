@@ -121,7 +121,13 @@ def achievements(f):
     f.one("危途见证",(891,9,1068,84))
     f.one("征程丰碑",(1071,9,1269,84))
     title=f.one("里程碑|战勋记录",(17,98,286,168)).text
-    points,limit=read_pair(f.one(r"\d+/\d+",(1072,104,1267,169)).text)
+    score=f.one(r"\.?\d+/\d+",(1072,104,1267,169)).text
+    # The medal can merge into the numeral. Confirm the digits without the icon.
+    if score.startswith("."):
+        need(title=="战勋记录" and f.read((1106,122,1246,154),r"\d+/\d+")==score[1:],
+             "Review medal and score separately")
+        score=score[1:]
+    points,limit=read_pair(score)
     buttons=f.find("领取",(1061,190,1248,607))
     for label in buttons:
         y=label.center[1]-(25 if title=="里程碑" else 35)

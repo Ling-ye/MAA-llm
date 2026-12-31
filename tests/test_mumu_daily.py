@@ -125,6 +125,25 @@ class MuMuDailyTests(unittest.TestCase):
     def completion(self, when=None):
         return m.gf2_daily_completion(self.root, when or self.now, bind=lambda _: self.binding)
 
+    def test_native_dispatch_covers_exactly_two_empty_slots_without_manual_writes(self):
+        import gf2_native as native
+        pair=native.MANUAL_LEDGER["dispatch"]
+        self.install_completion_receipts([x for x in (*m.GF2_DAILY_REQUIRED,*m.GF2_WEEKLY_CHECKS)
+                                          if x not in pair])
+        path=native.phase_path(self.root,"dispatch",self.now)
+        path.parent.mkdir(parents=True,exist_ok=True)
+        path.write_text("{}",encoding="utf8")
+        self.assertTrue(set(pair)<=set(self.completion()["blocked_items"]))
+        proof=dict(phase="dispatch",status="native_effect_verified",day=m.game_day(self.now),
+                   facts=dict(completed=5,running=5,unchanged_leaders=True))
+        with patch.object(native,"verified_scope",return_value=proof):
+            rows={r["id"]:r for r in self.completion()["items"]}
+            for item in pair:
+                self.assertEqual(rows[item]["status"],"native_effect_verified")
+                self.assertIsNone(m.load_record(self.root,"gf2",item,self.now))
+            self.install_completion_receipts([pair[0]])
+            self.assertIn(pair[1],self.completion()["blocked_items"])
+
     def test_completion_under_80_or_unclaimed_tier_fails_even_with_true_flags(self):
         for f in ({"activity": 70}, {"claimed_tiers": [20, 40, 60]}, {"claimed_tiers": [20, 40, 60, 60]},
                   {"activity_goal": 70}):

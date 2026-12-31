@@ -416,7 +416,19 @@ def exercise_claim(frame):
     return dict(points=info["points"],tickets=info["tickets"],tiers=[n for n,x in targets]), (targets[0][1],636)
 
 
-def result_for(phase, before, frame):
+def medal_tier(f):
+    f.one("流亡战纪",(28,369,251,411))
+    count,limit=map(int,f.one(r"\d+/\d+",(45,399,198,438)).text.split("/"))
+    name=f.one(r".+[IVX]+",(305,201,768,246)).text
+    amount=int(f.one(r"\d+",(952,256,1040,300)).text)
+    goal=f.one(r"\d+/\d+",(736,202,948,247)).text
+    n,target=map(int,goal.split("/"))
+    need(n==target>0 and amount>0 and count<=limit,"Check completed medal goal")
+    f.one("领取",(1065,229,1250,291))
+    return (name.rstrip("IVX"),name,target,count,limit,amount)
+
+
+def result_for(phase, before, frame, *, source=None, prize=None):
     if phase=="voyage-resource":
         view=voyage_track(frame)
         slot=next((s for s in view.pop("slots") if s["tier"]==before["tier"]),None)
@@ -497,6 +509,17 @@ def result_for(phase, before, frame):
         return after
     if phase=="achievements":
         after = achievements(frame)
+        if after["available"]:
+            # A completed successor can immediately take over the same button.
+            need(source is not None and prize is not None and before["title"]==after["title"]=="战勋记录"
+                 and before["available"]==after["available"]==1 and before["limit"]==after["limit"]
+                 and before["claim_all"] and after["claim_all"],"Review the replacement medal goal")
+            base,old,target,n,limit,amount=medal_tier(source)
+            group,new,next_target,m,new_limit,_=medal_tier(frame)
+            need(base and base==group and old!=new and next_target>target and limit==new_limit
+                 and m==n+1 and after["score"]==before["score"]+amount,"Unconfirmed medal advancement")
+            prize.one(str(amount),(583,364,694,421))
+            return dict(after,claimed=old,next_goal=new)
         need(after["title"]==before["title"] and after["limit"]==before["limit"]
              and after["score"]>=before["score"]+before["available"]
              and not after["claim_all"] and not after["available"], "Review the same achievement tab")
@@ -673,7 +696,12 @@ def run(root, ref, resume=None, *, expected=None, phase="assessment"):
             record.setdefault("previous_reads",[]).append(record["after_image"])
         record["after_image"] = post
         save(path,record)
-        after = result_for(phase,before,frame)
+        if phase=="achievements":
+            _,source=guest_frame(root,record["current"]["probe"],"gf2",mg.utcnow(),archive=True)
+            _,prize_frame=guest_frame(root,record["settled_reward"]["probe"],"gf2",mg.utcnow(),archive=True)
+            after=result_for(phase,before,frame,source=source,prize=prize_frame)
+        else:
+            after = result_for(phase,before,frame)
         if supply:
             from gf2_coverage import supply_log_change
             _,claim = guest_frame(root,record["current"]["probe"],"gf2",mg.utcnow(),archive=True)
@@ -718,6 +746,7 @@ def audit_claim(root, path, phase, now):
          and path==journal_root(root)/day/f"{phase}-{key}.json"
          and before==READERS[phase](reviewed)[0] and recorded==row["before"], "Claim origin changed")
     overlay="reward" if legacy else "settled_reward"
+    prize_frame=None
     for role in (("reward",) if immediate else (overlay,"after_image")):
         shot=row[role]
         doc,frame=guest_frame(root,shot["probe"],"gf2",now,archive=True)
@@ -727,9 +756,10 @@ def audit_claim(root, path, phase, now):
              and (not immediate or cycle_game_day(t)==cycle_game_day(at)),"Changed GF2 reward, day or guest")
         at=t
         if not immediate and role==overlay:
+            prize_frame=frame
             reward_close(frame)
             check_amounts(phase,before,frame)
-    after=order_change(before,frame) if daily else result_for(phase,before,frame)
+    after=order_change(before,frame) if daily else result_for(phase,before,frame,source=source,prize=prize_frame)
     if legacy:
         after={k:after[k] for k in recorded}
     if phase in ("squad-second-duty","squad-second-daily"):

@@ -557,6 +557,34 @@ def guard_pending(root, now=None, *, prestart_candidate=None):
             raise Blocked("Unsettled GF2 native operation: "+path.parent.name+"/"+path.name)
 
 
+def dispatch_history(before, result, after):
+    """Recheck the five visible leaders, timed routes and their separate result panel."""
+    from PIL import ImageStat
+    from supervised_evidence import need
+    for f in (before,result,after):
+        f.reject_prompt()
+    result.one("派遣完成",(462,30,840,140))
+    result.one("再次派遣",(713,592,1034,692))
+    for f in (before,after):
+        f.one("调度考核",(406,601,682,699))
+        f.one("同时可派遣5/5",(1013,459,1275,589))
+    before.one("一{1,2}键领取",(1023,507,1215,598))
+    need(not after.find("一{1,2}键领取|派遣完成"),"Dispatch actions still available")
+    routes=(("前线支援",354,384),("紧急谈判",488,223),("遗迹探索",763,194),
+            ("物资运输",692,429),("绝境评测",976,348))
+    for name,x,y in routes:
+        box=(x-24,y-21,x+24,y+21)
+        portrait=before.image.crop(box)
+        need(min(ImageStat.Stat(portrait).stddev)>12 and portrait.tobytes()==after.image.crop(box).tobytes(),
+             "Check five unchanged dispatch leaders")
+        for f in (before,after):
+            f.one("!?"+name,(x-106,y-90,x+74,y-28),.85)
+        status=(x-71,y+45,x+77,y+107)
+        before.one("派遣完成",status)
+        after.one(r"19小时5[89]分钟?",status)
+    return dict(completed=5,running=5,unchanged_leaders=True)
+
+
 def verified_scope(root, phase, now, binding):
     """Read a terminal native receipt as a separate observed scope, never a full day."""
     from mumu_guest import checked_png
@@ -603,6 +631,7 @@ def verified_scope(root, phase, now, binding):
           data.get("game_action_performed"))==("native_effect_verified",phase,game_day(now),PINS["gf2"][2],True),
          "No valid terminal GF2 native receipt")
     frames=[]
+    dispatch_frames=[]
     for kind in ("before_image","result_image","after_image"):
         if kind=="result_image" and kind not in data:
             continue
@@ -615,6 +644,9 @@ def verified_scope(root, phase, now, binding):
         need(game_day(at)==game_day(now) and at<=now and checked_png(payload)==[1280,720]
              and hashlib.sha256(payload).hexdigest()==image["sha256"],"Invalid or changed Maa evidence")
         frames.append((at,image["sha256"]))
+        if phase=="dispatch":
+            from daily_vision import Frame
+            dispatch_frames.append(Frame(payload,"gf2",native_gf2=True))
     need(all(a[0]<b[0] and a[1]!=b[1] for a,b in zip(frames,frames[1:])), "Native evidence not distinct or chronologically ordered")
     nodes=ROOT_NODES[phase][1]
     events=data.get("events",[])
@@ -637,7 +669,10 @@ def verified_scope(root, phase, now, binding):
         need(type(after.get("activity")) is int and after["activity"]>=80 and after.get("goal")==80
              and after.get("claimed_tiers")==[20,40,60,80],"Daily reward evidence incomplete")
     if phase=="dispatch":
-        need(after.get("running")==data["before"].get("completed")==5,"Dispatch lacks five independent timers")
+        need(len(dispatch_frames)==3 and after.get("running")==data["before"].get("completed")==5
+             and all(cycle_game_day(t)==cycle_game_day(now) for t,_ in frames),
+             "Dispatch lacks a current result or five timers")
+        after=dispatch_history(*dispatch_frames)
     return {"phase":phase,"facts":after,"status":"native_effect_verified",
             "day":game_day(now),"receipt":path.relative_to(root).as_posix()}
 
