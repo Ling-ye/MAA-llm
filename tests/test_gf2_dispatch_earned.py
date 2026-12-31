@@ -398,6 +398,83 @@ class DispatchTests(unittest.TestCase):
         with self.assertRaises(Blocked):
             challenge.preset(page)
 
+    def test_lt3_requires_fifth_slot_and_existing_support(self):
+        from PIL import ImageDraw
+        frame=screen(("我的人形",984,40),("使用整备室配置",1036,93),("部署人形",490,42),
+                     ("好友助战",1125,40),("全部歼灭",116,115),("作战开始",640,640),("26006",784,42))
+        pen=ImageDraw.Draw(frame.image)
+        for i,(x,y) in enumerate(((1006,206),(1120,206),(1239,206),(1006,346))):
+            frame._labels.append(Label(str(4000+i),1,(x-35,y+98,x-33,y+100)))
+            pen.rectangle((x-8,y-8,x+8,y+8),(249,133,44))
+        pen.rectangle((495,622,788,661),(229,174,52))
+        with patch.object(frame,"read",return_value="5/5"):
+            self.assertRaises(Blocked,challenge.preset,frame,support=3)
+            pen.rectangle((345,398,353,405),(249,170,44))
+            self.assertEqual(challenge.preset(frame,support=3),[4000,4001,4002,4003,10000])
+            self.assertRaises(Blocked,challenge.preset,frame)
+            pen.rectangle((990,328,1020,364),(97,96,105))
+            self.assertRaises(Blocked,challenge.preset,frame,support=3)
+
+    def test_challenge_box_pair_checks_codes_even_in_reverse_order(self):
+        from PIL import ImageDraw
+        def pair(dx,dy):
+            frame=screen()
+            pen=ImageDraw.Draw(frame.image)
+            for x in (934+dx,1026+dx):
+                pen.rectangle((x+18,533+dy,x+35,546+dy),(34,177,210))
+                pen.rectangle((x-35,600+dy,x+35,604+dy),(202,163,26))
+                pen.rectangle((x-20,550+dy,x+18,560+dy),(232,232,232))
+            return frame
+        offer,loot=pair(0,0),pair(28,-147)
+        with patch.object(loot,"read",side_effect=["1","02","1","01"]), \
+                patch.object(offer,"read",side_effect=["1","01","1","02"]):
+            challenge.box_pair(loot,3,offer)
+        for n,codes in ((3,["1","01","1","01"]),(4,["1","01","1","02"])):
+            with patch.object(offer,"read",side_effect=codes):
+                self.assertRaises(Blocked,challenge.box_pair,offer,n)
+
+    def test_auto_requires_off_switch_and_live_combat_controls(self):
+        import numpy as np
+        from PIL import ImageDraw
+        frame=screen(("行动结束",1170,529),("击杀所有敌方单位10/13",190,145),
+                     ("助战队员",210,580),("3000/3000",315,693))
+        template=np.full((24,31,3),220,dtype=int)
+        self.assertRaises(Blocked,challenge.paused_turn,frame,template)
+        ImageDraw.Draw(frame.image).rectangle((1071,26,1101,49),(220,220,220))
+        self.assertEqual(challenge.paused_turn(frame,template)[1],"助战队员")
+        frame._labels.append(Label("重演中",1,(1100,19,1178,55)))
+        self.assertRaises(Blocked,challenge.paused_turn,frame,template)
+
+    def test_lt5_frame_reward_requires_the_reviewed_icon(self):
+        from PIL import ImageDraw
+        def make(x,y,color):
+            frame=screen()
+            pen=ImageDraw.Draw(frame.image)
+            pen.rectangle((x-39,y-43,x+39,y+42),(170,162,153))
+            pen.rectangle((x-32,y-28,x+32,y+28),outline=color,width=4)
+            pen.rectangle((x+18,y-35,x+35,y-22),(34,177,210))
+            pen.rectangle((x-35,y+31,x+35,y+35),(202,163,26))
+            return frame
+        offer=make(934,566,(90,35,31))
+        challenge.special_loot(make(1008,419,(90,35,31)),5,offer)
+        with self.assertRaises(Blocked):
+            challenge.special_loot(make(1008,419,(255,255,255)),5,offer)
+        self.assertRaises(Blocked,challenge.special_loot,screen(),5)
+
+    def test_challenge_wallet_tracks_stamina_digits(self):
+        from PIL import ImageDraw
+        for value,offset in (("7",20),("23",10),("112",0)):
+            frame=screen(("战役推进",1103,95),("委托",836,666))
+            pen=ImageDraw.Draw(frame.image)
+            pen.rectangle((302-offset,668,313-offset,675),(34,177,210))
+            with patch.object(frame,"read",side_effect=[value+"/240","12345"]) as read:
+                self.assertEqual(challenge.home(frame),(int(value),12345))
+                self.assertEqual(read.call_args.args[0],(318-offset,656,375-offset,689))
+            with patch.object(frame,"read",return_value="1234/240"):
+                self.assertRaises(Blocked,challenge.home,frame)
+            pen.rectangle((268,668,281,675),(34,177,210))
+            self.assertRaises(Blocked,challenge.home,frame)
+
     def test_first_clear_does_not_exit_another_stage_or_request_repeat(self):
         title=[("任务完成",1010,119),("LT-1-2绝境应战II",1008,164)]
         roster=screen(*title,("指挥官等级50",133,632))
