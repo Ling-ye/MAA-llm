@@ -6,6 +6,61 @@ from endfield_mxu_basic import digest
 from maa_source import PINS
 
 
+def full_purchase_review(root, day, report, details, quotas):
+    """Read two complete single-item purchases, never submit market actions."""
+    import re
+    from endfield_cloud_vision import engine, frame, node_frames
+    from endfield_extra_audit import within
+    run=within(report["run"], root/"runs")
+    log="regional-nodes.jsonl"
+    if (report.get("recovery") or report["step"]!="elastic-buy" or report["game_day"]!=day
+            or report["entry"]!="AutoStockpileMain" or not report["node_traces"].get(log)):
+        raise ValueError("Expected original stockpile run")
+    buy,done="AutoStockpileBuy","AutoStockpileCheckBuyResult"
+    shots=node_frames(run,report,log,{buy,done})
+    events=[json.loads(line)["node"] for line in (run/log).read_text("utf8").splitlines()]
+    if ([n["node"] for n,_ in shots]!=[buy,done,buy,done] or events[-1]!="AutoStockpileDone"
+            or [n for n in events if n in (buy,done,"AutoStockpileElasticValleyIV","AutoStockpileElasticWuling")]
+            !=["AutoStockpileElasticValleyIV",buy,done,"AutoStockpileElasticWuling",buy,done]):
+        raise ValueError("Not one purchase per region")
+    def read(image,box,pattern):
+        import cv2
+        a,b,c,d=box
+        rows,_=engine().text_rec([cv2.resize(image[b:d,a:c],None,fx=i,fy=i) for i in (3,4)])
+        if len(rows)!=2 or rows[0][0]!=rows[1][0] or any(p<.90 or not re.fullmatch(pattern,t) for t,p in rows):
+            raise ValueError(f"Uncertain stockpile OCR {box}: {rows}")
+        return rows[0][0]
+    def offer(img):
+        return (read(img,(481,184,624,209),r"[\u4e00-\u9fff]+货组"),
+                int(read(img,(1027,243,1068,265),r"\d+")),
+                int(read(img,(1106,17,1197,42),r"\d+")),
+                int(read(img,(355,403,406,423),r"\d+")))
+    facts,screens={},{}
+    for i,region in enumerate(("valleyiv","wuling")):
+        detail,quota=[within(p,root) for p in (details[i],quotas[i])]
+        for name,path in ((region,detail),(region+"_quota",quota)):
+            if path.stat().st_mtime < (run/"after.png").stat().st_mtime:
+                raise ValueError("Inspect the final quota and purchased item")
+            screens[name]=dict(path=str(path),sha256=digest(path))
+        form,receipt=[frame(path) for _,path in shots[2*i:2*i+2]]
+        item,price,before,old=offer(form)
+        product,current_price,after,new=offer(frame(detail))
+        qty=int(read(form,(372,486,432,521),r"\d+"))
+        cost=int(read(form,(967,490,1048,519),r"\d+"))
+        refill=int(read(form,(679,527,714,545),r"\+\d+"))
+        read(form,(530,527,593,545),f"{qty}/{qty}")
+        read(receipt,(602,84,679,110),"购买成功")
+        read(receipt,(574,405,708,431),item)
+        read(frame(quota),(187,139,236,161),f"0/{qty}")
+        if item!=product or price!=current_price or new-old!=qty or before-after!=cost or qty*price!=cost:
+            raise ValueError("Item, inventory and debit do not match")
+        facts[region]=dict(outcome="traded",balance_before=before,balance_after=after,quantity=qty,
+            purchases=[dict(item=item,unit_price=price,quantity=qty)],stock_before=old,stock_after=new,
+            quota_before=qty,quota_after=0,quota_capacity=qty,next_replenishment=refill)
+    return dict(game_day=day,phase="elastic-buy",controller="CloudWeb",visually_reviewed=True,
+                method="RapidOCR",screens=screens,facts=facts)
+
+
 def skipped_valley_before_wuling(names):
     """No purchases in either region. One complete pass per region, in order."""
     valley = "Main Start ElasticValleyIV".split()

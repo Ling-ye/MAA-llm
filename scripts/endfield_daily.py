@@ -3,7 +3,6 @@ import argparse
 import json
 import subprocess
 import sys
-import time
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
@@ -11,6 +10,7 @@ import endfield_cloud as cloud
 import endfield_collect as collect
 import endfield_weekly as weekly
 from endfield_cloud_audit import audit, checked_step
+from endfield_cloud_vision import fresh
 from endfield_extra_audit import sha
 from maa_source import checkout
 from project_paths import PROJECT, config_path, require_execution, runtime_root
@@ -23,7 +23,7 @@ from workflow import load_workflows
 TAIL_PAGES = {"tail-valleyiv": ("depot-valley", 30000000), "tail-wuling": ("depot-wuling", 56000000)}
 NATIVE = ("regional-tickets", "signin-mail", "visit-friends", "currency-highest",
           "safe-maintenance", "claim-daily-rewards", "recycle-wuling", "recycle-valleyiv",
-          *TAIL_PAGES, "credit-review", "exclusion-zone-rewards", "environment-monitoring", "dijiang-cabins",
+          *TAIL_PAGES, "credit-review", "gift-shelf", "pass", "exclusion-zone-rewards", "environment-monitoring", "dijiang-cabins",
           "elastic-sell", "elastic-buy", "weekly-rewards", collect.STEP)
 SAVED = {"visit-friends", "environment-monitoring", "exclusion-zone-rewards"}
 RECYCLE = {"recycle-valleyiv", "recycle-wuling"}
@@ -48,6 +48,8 @@ def checklist():
     data = load_workflows(config_path("daily-workflows.json"), "endfield")
     steps = [s["id"] for s in data["games"]["endfield"]["steps"]]
     keys = [s for s in steps if s not in {"launch", "close", "daily-audit", "recover-activity-rewards"}]
+    if any(k.startswith("gift-") for k in keys):
+        keys.append("gift-shelf")
     keys.append("pass")
     if collect.scheduled() and collect.STEP not in keys:
         keys.append(collect.STEP)
@@ -58,6 +60,12 @@ def checklist():
 
 def status(root, day):
     checks = audit(root, day)["checks"]
+    if any((root/"evidence").glob(f"endfield-inspect-{day}-pass-tasks-*.json")):
+        checks["pass"]=pass_status(root,day)
+    gifts = [v for k,v in checks.items() if k.startswith("gift-") and not k.startswith("gift-regular-")]
+    if gifts:
+        checks["gift-shelf"] = ("verified" if all(v in GOOD for v in gifts) else
+                                "missing" if all(v in GOOD | {"missing"} for v in gifts) else "needs_review")
     for key in PAGES:
         path = cloud.attempt_file(root, day, key)
         if path.exists():
@@ -70,8 +78,19 @@ def status(root, day):
     return checks
 
 
+def pass_status(root,day):
+    from endfield_acceptance import free_result
+    try:
+        result=free_result(root,day,"pass")
+        return "needs_review" if result.startswith("出现领取入口") else "verified"
+    except (OSError, ImportError, RuntimeError, ValueError, KeyError, TypeError):
+        return "needs_review"
+
+
 def current(root, day, key):
-    if key in PAGES or key == "regional-tickets":
+    if key=="pass":
+        return pass_status(root,day)
+    if key in PAGES or key in {"regional-tickets","gift-shelf"}:
         return status(root, day).get(key, "missing")
     try:
         return checked_step(root,day,key)
@@ -115,15 +134,68 @@ def call(*args):
     return row
 
 
-def fresh(path):
-    path = Path(path)
-    # Some local volumes round the write time up to the next even second.
-    age = time.time() - path.stat().st_mtime
-    if -2.1 <= age < 0:
-        time.sleep(.05 - age)
-    if not 0 <= time.time() - path.stat().st_mtime < 300:
-        raise ValueError("Fresh CloudWeb evidence required")
-    return path
+def threshold_trace(events):
+    names = [e["node"] for e in events]
+    plan = ["AutoSellMain"]
+    counts = {}
+    for area in ("ValleyIV", "Wuling"):
+        scan = "AutoSellScan"+area
+        plan += [scan+s for s in ("Main","SwitchTab","SwitchTabSuccess","ClearCap","TicketCap")]
+        plan += ["AutoSellStockRedistributionItemText",scan+"Save","AutoSellExecute"+area+"Main"]
+        start = "AutoSellStockRedistributionItemOpenPrepare"
+        skip = [start,start+"RegionalDevelopment"+area,"AutoSellOwnTicketCountRecognition",
+                "AutoSellTicket"+area+"Overflow"]
+        n=0
+        while names[len(plan):len(plan)+4]==skip:
+            a,b,c,d=[e["task_id"] for e in events[len(plan):len(plan)+4]]
+            if not (0<a==b==d<c):
+                raise ValueError("Unlinked ticket check")
+            n+=1
+            plan+=skip
+        if not n:
+            raise ValueError("No threshold decision for "+area)
+        counts[area.lower()]=n
+    if names != plan+["AutoSellFinish"] or events[0]["task_id"]!=events[-1]["task_id"]:
+        raise ValueError("Check the actual sales and balances")
+    return counts
+
+
+def threshold_result(root, raw, valley):
+    from endfield_cloud_vision import node_frames
+    from endfield_cloud_regions import parse_ticket_display
+    from daily_vision import Frame
+    from endfield_extra_audit import within
+    run=within(raw["run"],root/"runs")
+    log="sell-nodes.jsonl"
+    if (raw["entry"]!="AutoSellMain" or raw.get("recovery") or not raw["node_traces"].get(log)
+            or raw["game_day"]!=game_day() or raw["step"]!="elastic-sell"):
+        raise ValueError("Require original sale scan")
+    counts=threshold_trace([json.loads(line) for line in (run/log).read_text("utf8").splitlines()])
+    pairs=node_frames(run,raw,log,{"AutoSellScanValleyIVSwitchTabSuccess","AutoSellScanWulingSwitchTabSuccess"})
+    if len(pairs)!=2 or valley.stat().st_mtime < (run/"after.png").stat().st_mtime:
+        raise ValueError("Need both original regions and a new Valley frame")
+    def link(p):
+        return dict(path=str(p),sha256=sha(p))
+    def wallet(path,area,title,cap):
+        f=Frame(path.read_bytes(),"endfield")
+        f.one(".*"+title+"物资调度",(18,5,343,55))
+        amount=parse_ticket_display(area,f.one(r"[\d,]+万?/[\d,]+万?",(1050,5,1220,55)).text)
+        if amount["cap"]!=cap:
+            raise ValueError("Wrong region cap")
+        return amount
+    result=dict(phase="elastic-sell", controller="CloudWeb", game_day=raw["game_day"],
+                facts={},screens={},supporting_evidence={})
+    for (area,title,cap,end),(_,before) in zip(
+            [("valleyiv","四号谷地",30000000,valley),("wuling","武陵",56000000,run/"after.png")],pairs):
+        amount=wallet(before,area,title,cap)
+        if amount!=wallet(end,area,title,cap):
+            raise ValueError("Regional balance changed")
+        result["screens"][area]=link(end)
+        result["supporting_evidence"][area]=link(before)
+        result["facts"][area]=dict(outcome="at_threshold",quantity=0,sales=[],skips=counts[area],
+            balance_before=amount["displayed_balance"],balance_after=amount["displayed_balance"],
+            display=amount["display"],balance_quantum=amount["balance_quantum"])
+    return result
 
 
 def verify_result(root, key, raw, invoke):
@@ -134,6 +206,13 @@ def verify_result(root, key, raw, invoke):
         return raw
     run = Path(raw["run"])
     after = run / "after.png"
+    if key == "elastic-sell":
+        threshold_trace([json.loads(line) for line in (run/"sell-nodes.jsonl").read_text("utf8").splitlines()])
+        view = invoke("inspect","--page","tickets-valley","--home-evidence",fresh(after))
+        if view["status"]!="page_reached":
+            raise ValueError("Check the Valley ticket balance")
+        facts=threshold_result(root,raw,fresh(view["screen"]))
+        return cloud.verify_visual(root,key,after,"Both regions skipped at ticket threshold",facts)
     if key == "claim-daily-rewards":
         facts = recovered_activity(frame(after))
         facts["evidence_sha256"] = sha(after)
@@ -184,6 +263,34 @@ def empty_tail_list(image, key):
         raise ValueError("Review the existing orders and any claimable tail before packing")
 
 
+def observe_empty_shelf(root, day, checks, capture, run):
+    from daily_vision import Frame
+    from endfield_coverage import gift_shelf
+    from endfield_cloud_regions import groups
+    keys = [k for k in groups()["gifts"] if checks.get(k) == "missing"]
+    if not keys or any(cloud.prior_attempts(root,day,k,shelf_observation=True) for k in keys):
+        raise ValueError("Review pending actions before inspecting cultural stock")
+    view = run(["inspect","--page","valley-cultural"], capture())
+    if view["status"] != "page_reached":
+        raise ValueError("Check the Valley cultural shelf")
+    image = fresh(view["screen"])
+    shelf = gift_shelf(Frame(image.read_bytes(), "endfield"))
+    if shelf["status"] not in {"sold_out","discount_sold_out"}:
+        raise ValueError("Stock available or unclear. Review individual offers")
+    if shelf["status"]=="discount_sold_out":
+        keys = [k for k in keys if not k.startswith("gift-regular-")]
+    proof = {"path":str(image), "sha256":sha(image)}
+    for step in keys:
+        offer = shelf["offers"][step]
+        phase, region, unit, cycle = cloud.cloud_extra(step)
+        if (unit != offer["unit"] or offer["stock"] != 0 or game_day() != day or cloud.shared_root() != root):
+            raise ValueError("Changed shelf, day, STOP or ledger")
+        cloud.observe_extra(root,step,dict(offer, game_day=day, phase=phase, region=region, cycle=cycle,
+            screen="cultural_shelf", outcome="sold_out", supervised=True, evidence=proof,
+            reviewed_at=datetime.now(timezone.utc).isoformat()))
+    return {"status":shelf["status"], "game_action_performed":False}
+
+
 def execute_one(root, day, key, checks, invoke):
     if checks.get(key) == "awaiting_visual_verification" and key in SAVED:
         return invoke("verify-saved", "--step", key)
@@ -195,6 +302,18 @@ def execute_one(root, day, key, checks, invoke):
         return fresh(invoke("capture")["capture"])
     def run(args, image):
         return invoke(*args, "--home-evidence", fresh(image))
+    if key=="pass":
+        # Read both tabs. No reward or paid pass control is part of this path.
+        if any(v in ("unknown","submitting","reserved_no_replay","unresolved_no_replay","invalid")
+               for v in checks.values()):
+            raise ValueError("Check unsettled work before navigation")
+        for page in ("pass","pass-tasks"):
+            view=run(["inspect","--page",page],capture())
+            if view["status"]!="page_reached":
+                raise ValueError("Check pass page")
+        return view
+    if key == "gift-shelf":
+        return observe_empty_shelf(root, day, checks, capture, run)
     if key in RECYCLE and checks.get(key) == "awaiting_visual_verification":
         page = "recycle-valley" if key == "recycle-valleyiv" else key
         view = run(["inspect","--page",page], capture())
@@ -331,12 +450,36 @@ def run_checked(root, day, keys, evidence, run_id):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=("plan","run","audit"), nargs="?", default="plan")
+    parser.add_argument("action", choices=("plan","run","audit","review-buy"), nargs="?", default="plan")
+    parser.add_argument("--stock-evidence",type=Path,nargs=4,
+                        metavar=("VALLEY_DETAIL","WULING_DETAIL","VALLEY_QUOTA","WULING_QUOTA"))
     parser.add_argument("--execute",action="store_true")
     parser.add_argument("--home-evidence",type=Path)
     parser.add_argument("--run-id")
     parser.add_argument("--only",action="append",choices=NATIVE)
     args = parser.parse_args(argv)
+    if args.action=="review-buy":
+        if not args.stock_evidence or args.only or args.run_id or args.home_evidence:
+            parser.error("Only the two purchased item details and both end quotas are accepted")
+        from endfield_stockpile import full_purchase_review
+        root,day=runtime_root(),game_day()
+        key="elastic-buy"
+        original=cloud.attempt_file(root,day,key)
+        row=cloud.definition(original)
+        if row["status"]!="awaiting_visual_verification" or cloud.active_attempt_file(root,day,key)!=original:
+            parser.error("Review the original unresolved transaction. No purchase was sent.")
+        proof=full_purchase_review(root,day,row,args.stock_evidence[:2],args.stock_evidence[2:])
+        if args.execute:
+            require_execution("endfield")
+            if cloud.shared_root()!=root or day!=game_day() or cloud.definition(original)!=row:
+                parser.error("Shared ledger or game day changed")
+            cloud.verify_visual(root,key,Path(row["run"])/"after.png",
+                                "Two full purchases reconciled by OCR against final balances and stock",proof)
+        print(json.dumps(dict(facts=proof["facts"],recorded=args.execute,game_action_performed=False),
+                         ensure_ascii=False,indent=2))
+        return 0
+    if args.stock_evidence:
+        parser.error("--stock-evidence requires review-buy")
     if args.execute != (args.action=="run") or (args.execute and not args.home_evidence):
         parser.error("Only run accepts and requires --execute and --home-evidence")
     root, day = runtime_root(), game_day()

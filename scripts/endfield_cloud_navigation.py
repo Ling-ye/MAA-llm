@@ -99,13 +99,14 @@ JADE_PILLAR = ("CleansingJade", "SerenityGardenTianshiPillar")
 CISTERN_PEACH = ("CisternOriginiumSlugs", "PeachTreeAtBabblesSHome")
 INDOOR_RAINBOW = ("IndoorCrops", "Rainbow")
 TRACKED_PAIRS = (JADE_PILLAR, CISTERN_PEACH, INDOOR_RAINBOW)
+FIELD_TRIO = ("RainbowFin", "EcologyNearTheFieldLogisticsDepot", "TreeOfTheOldCourtyard")
 PILLAR = "CollapsedTianshiPillar"
 DEPOT_WATERFALL = ("EcologyNearTheFieldLogisticsDepot", "AnnularWaterfall")
 DEPOT_ANCHOR = "__ScenePrivateMapWulingWulingCityEnterWorldWulingWulingCityFieldLogisticsDepotWest"
 MONITOR_ANCHOR = "__ScenePrivateMapWulingMarkerStoneEnterWorldWulingMarkerStoneRestrictedArea"
 
 
-def monitoring_patch():
+def monitoring_patch(*, field_trio=False):
     """The cloud latency icon can cover the right edge of the white button template."""
     def confirm(next_nodes):
         return {"recognition":"And", "all_of":[
@@ -116,7 +117,8 @@ def monitoring_patch():
             "box_index":3, "action":"Click", "max_hit":1, "post_delay":600,
             "pre_wait_freezes":{"time":150,"target":[1040,638,170,48]}, "next":next_nodes}
     result = {}
-    for route in MONITOR_ROUTES + ROTATING_TELEPORTS + DEPOT_WATERFALL + JADE_PILLAR + CISTERN_PEACH + INDOOR_RAINBOW + (PILLAR, "MysteriousCryptidGraffiti"):
+    extra=FIELD_TRIO if field_trio else ()
+    for route in MONITOR_ROUTES + ROTATING_TELEPORTS + DEPOT_WATERFALL + JADE_PILLAR + CISTERN_PEACH + INDOOR_RAINBOW + extra + (PILLAR, "MysteriousCryptidGraffiti"):
         native = route + "QuickTeleport"
         fallback = "DotMonitor" + route
         result[native+"Select"] = {"next":[native, fallback]}
@@ -259,11 +261,58 @@ def check_pillar(scope, pid, parent):
     return (PILLAR,)
 
 
+def check_field_trio(scope,parent):
+    fish,depot,tree=FIELD_TRIO
+    failures=[(d["name"],d.get("reason"),d.get("parent_task_id")) for _,_,e,d in scope
+              if e=="Node.PipelineNode.Failed"]
+    if failures!=[(fish+"QuickTeleportSelect","recognition_timeout",parent),
+                  ("GoTo"+depot+"NotAtStartPos","action_failed",parent),
+                  (tree+"QuickTeleportDone","action_failed",parent),("EnvironmentMonitoringLoop","action_failed",0)]:
+        raise ValueError("Not three pre-camera failures")
+    expected=[r+"Job" for r in FIELD_TRIO]
+    failed=[]
+    pending={}
+    starts=[]
+    for _,_,event,d in scope:
+        if event=="Node.PipelineNode.Failed":
+            continue
+        name=d["name"]
+        if any(s in name for s in ("Camera","Reward","Claim","Photo","Collect","Shoot")):
+            raise ValueError("Possible camera or reward input")
+        key=(d["task_id"],d["action_id"])
+        if event=="Node.Action.Starting" and key not in pending:
+            pending[key]=name
+            starts.append(name)
+        elif event in ("Node.Action.Succeeded","Node.Action.Failed") and pending.pop(key,None)==name:
+            if event=="Node.Action.Failed":
+                failed.append(name)
+        else:
+            raise ValueError("Incomplete navigation action")
+    if (pending or [n for n in starts if n.endswith("Job")]!=expected
+            or [n for n in starts if n.startswith("Track")]!=["Track"+r for r in FIELD_TRIO]
+            or [n for n in starts if n.endswith("Failed")]!=[r+"Failed" for r in FIELD_TRIO]
+            or failed!=["GoTo"+depot+"Move","GoTo"+tree+"Move","EnvironmentMonitoringFinish"]):
+        raise ValueError("Unexpected field route or input")
+    return FIELD_TRIO
+
+
+def check_trio_cards(observed):
+    cards={"outskirts":("七彩鳞","储备站周围的生态环境","水灯虫"),
+           "marker_stone":("旧庭树","枯枝","栖云生态点")}
+    for role,names in cards.items():
+        expected=[{"name":name,"outcome":"pending" if i<(2 if role=="outskirts" else 1)
+                   else "already_recorded"} for i,name in enumerate(names)]
+        if observed[role]["cards"]!=expected:
+            raise ValueError("The three pending monitoring cards changed")
+
+
 def check_tracked(scope, pid, parent):
     if any(d.get("name") == PILLAR+"Job" for _,_,_,d in scope):
         return check_pillar(scope, pid, parent)
     if any(p != pid or "Photo" in d.get("name", "") for _, p, _, d in scope):
         raise ValueError("Another process or camera action is present")
+    if any(d.get("name") == "TreeOfTheOldCourtyardJob" for _,_,_,d in scope):
+        return check_field_trio(scope,parent)
     if any(d.get("name") == DEPOT_ANCHOR for _,_,_,d in scope):
         return check_depot_waterfall(scope, parent)
     failed = [(d["name"], d.get("reason"), d.get("parent_task_id")) for _,_,e,d in scope
@@ -349,6 +398,9 @@ def persist_tracked(root, original, day, commit, reviewed_after):
         before, after = [(run/file).stat().st_mtime for file in ("before.png","after.png")]
         trace = tracked_log(root / "cache/endfield-cloud/debug", before, after)
         routes = validate_trace(trace, before, after, MONITORING, tracked=True)
+        if routes == FIELD_TRIO:
+            from endfield_cloud_vision import monitor
+            check_trio_cards(monitor(run,json.loads(original.read_bytes())))
         if routes == INDOOR_RAINBOW:
             from endfield_cloud_vision import monitor
             check_pending_pair(monitor(run,json.loads(original.read_bytes())))
@@ -375,12 +427,32 @@ def tracked_review(root, original, day, commit):
     if routes == INDOOR_RAINBOW:
         from endfield_cloud_vision import monitor
         check_pending_pair(monitor(run,json.loads(original.read_bytes())))
-    if routes in (DEPOT_WATERFALL, *TRACKED_PAIRS, (PILLAR,)):
+    if routes == FIELD_TRIO:
+        from endfield_cloud_vision import monitor
+        check_trio_cards(monitor(run,json.loads(original.read_bytes())))
+    if routes in (DEPOT_WATERFALL, *TRACKED_PAIRS, (PILLAR,), FIELD_TRIO):
         result["routes"] = list(routes)
     return result
 
 
 def tracked_patch(routes=ROTATING_TELEPORTS):
+    if tuple(routes)==FIELD_TRIO:
+        from maa_source import checkout,definition
+        rules=monitoring_patch(field_trio=True)
+        for region,selected in (("Outskirts",routes[:2]),("MarkerStone",routes[2:])):
+            loop=region+"MonitoringTerminalLoop"
+            rules[loop]={"next":["[JumpBack]"+r+"Job" for r in selected]+["EnvironmentMonitoringTerminalFinish"]}
+            for r in selected:
+                rules[r+"Execute"]={"next":["GoTo"+r+"Mission"]}
+                rules["Accept"+r]={"enabled":False}
+                rules[r+"Job"]={"max_hit":1}
+                key="GoTo"+r+"Move"
+                path=checkout("endfield")/"assets/resource/pipeline/EnvironmentMonitoring"/(region+"MonitoringTerminal")/(r+".json")
+                move=definition(path)[key]
+                if move.get("custom_action")!="MapNavigateAction" or move["next"]!=[r+"TakePhoto"]:
+                    raise ValueError("Unrecognized movement path")
+                rules[key]={"custom_action_param":dict(move["custom_action_param"],zip=False)}
+        return rules
     if tuple(routes) == (PILLAR,):
         return {
             "OutskirtsMonitoringTerminalLoop": {"next": ["[JumpBack]"+PILLAR+"Job", "EnvironmentMonitoringTerminalFinish"]},

@@ -50,16 +50,52 @@ def validate_currency(proof, evidence_sha256, *, batch=None):
         raise ValueError("Natural sanity must be below the reviewed single reward cost")
 
 
-def verified_monitor_review(root, day, file, report):
+def tree_review(root, day, report, shots):
+    from endfield_cloud_navigation import FIELD_TRIO
+    from endfield_cloud_vision import frame, monitor, terminal, words
+    from runner import game_day
+    if report.get("recovery",{}).get("routes")!=list(FIELD_TRIO) or report["status"]!="failed":
+        raise ValueError("Expected the interrupted three-card recovery")
+    run=within(report["run"],root/"runs")
+    observed=monitor(run,report)
+    if any(c["outcome"]!="already_recorded" for c in observed["outskirts"]["cards"]):
+        raise ValueError("Original outskirts incomplete")
+    pending=[c for c in observed["marker_stone"]["cards"] if c["outcome"]!="already_recorded"]
+    if pending!=[dict(name="旧庭树",outcome="pending")]:
+        raise ValueError("Different missing monitoring card")
+    for shot in shots.values():
+        png(shot,root)
+        if game_day(dt.datetime.fromtimestamp(Path(shot["path"]).stat().st_mtime,dt.timezone.utc))!=day:
+            raise ValueError("Different day")
+    def labels(name):
+        return {t for x,y,t in words(frame(shots[name]["path"])) if x<760 and 66<y<460}
+    if ("目标拍摄成功！" not in labels("tree_photo") or
+            not {"拍摄“旧庭树”","任务完成","36万"}<=labels("tree_reward")):
+        raise ValueError("Missing target success or reward")
+    facts={}
+    for role in ("outskirts","marker_stone"):
+        area,cards=terminal(frame(shots[role]["path"]))
+        if (role!=area or not all(c["outcome"]=="already_recorded" for c in cards)
+                or [c["name"] for c in cards]!=[c["name"] for c in observed[role]["cards"]]):
+            raise ValueError("Monitoring cards not fully recorded")
+        facts[role]=cards
+    return facts
+
+
+def verified_monitor_review(root, day, file, report, *, proposed=None):
     from endfield_mxu_basic import check_native_review
     from supervised_evidence import seal, stamp
     sidecar = file.with_suffix(".supervised.json")
-    if report["status"] != "failed" or not sidecar.exists():
+    if report["status"] != "failed" or (proposed is None and not sidecar.exists()):
         return False
-    review = json.loads(sidecar.read_text("utf8"))
+    review = json.loads(sidecar.read_text("utf8")) if proposed is None else proposed
     direct = file.name == f"endfield-cloud-{day}-environment-monitoring.attempt.json"
     cards = ["谜之生物的涂鸦"] if direct else ["水竹铃","栖云生态点"]
     prefixes = ("graffiti",) if direct else ("water","eco")
+    if "tracked_trace" in report.get("recovery",{}):
+        cards,prefixes=["旧庭树"],("tree",)
+        if tree_review(root,day,report,review["screens"])!=review["facts"]:
+            raise ValueError("Tree evidence changed")
     if (review != seal(review) or review.get("native_attempt_sha256") != sha(file)
             or review.get("native_status") != "failed" or review.get("status") != "supervised_review"
             or review.get("controller") != "CloudWeb" or review.get("supervised_cards") != cards):
@@ -215,6 +251,8 @@ def checked_step(root, day, step, *, include_post_fight=True, receipt=None):
         if tracked:
             if file != nav.retry_file(original) or report["recovery"] != nav.tracked_review(root,original,day,PINS["endfield"][2]):
                 raise ValueError("Changed tracked monitoring evidence")
+            if verified_monitor_review(root,day,file,report):
+                return "verified_supervised"
         else:
             marker = nav.validate(root,original,day,PINS["endfield"][2],step=step)
         if file == nav.maps_file(original):

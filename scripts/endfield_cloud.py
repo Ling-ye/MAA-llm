@@ -788,7 +788,74 @@ def reviewed_login_gift(root, day, path, step):
         return False
 
 
-def independent_cabin_result(root, day, candidate, step):
+def separate_reward(step):
+    return step in {"signin-mail", "weekly-rewards"} or credit_step(step)
+
+
+def independent_field_result(root, day, candidate, step, *, shelf_observation=False):
+    """Only a finished, unmodified field job. Never clear or retry any route."""
+    from endfield_cloud_regions import groups
+    from endfield_cloud_vision import node_frames
+    from endfield_extra_audit import png, sha, within
+    monitoring = candidate == attempt_file(root, day, navigation.MONITORING)
+    if not monitoring and candidate != attempt_file(root, day, collect.STEP):
+        return False
+    if not shelf_observation and not separate_reward(step) and (monitoring or not (
+            step in {"elastic-sell", "elastic-buy", "outpost-trading", navigation.MONITORING, "currency-highest"} or
+            step.startswith("transfer-") and any(step in g for g in groups().values()))):
+        return False
+    if navigation.retry_file(candidate).exists() or navigation.maps_file(candidate).exists():
+        return False
+    try:
+        row = definition(candidate)
+        if row.get("status") != "failed" or "recovery" in row or "extra" in row:
+            return False
+        key = navigation.MONITORING if monitoring else collect.STEP
+        entry, patch = request(key, catalog("endfield"))
+        expected = dict(step=key, game_day=day, controller="CloudWeb", commit=PINS["endfield"][2], entry=entry)
+        if not monitoring:
+            pending = collect.first_batch(patch)
+            if pending:
+                expected["pending_routes"] = pending
+        run = within(row["run"], root / "runs")
+        if (any(row.get(k) != v for k, v in expected.items())
+                or row["request_sha256"] != sha(run / "request.json")
+                or definition(run / "request.json") != dict(expected,
+                    pipeline_override=patch | free_cloud_start(checkout("endfield")))):
+            return False
+        for name in ("before", "after"):
+            png({"path":run/(name+".png"), "sha256":row[name+"_sha256"]}, run)
+        log = "regional-nodes.jsonl" if monitoring else collect.TRACE
+        if not row.get("node_traces", {}).get(log):
+            return False
+        nodes = [json.loads(line) for line in (run/log).read_text("utf8").splitlines()]
+        names = [n["node"] for n in nodes]
+        finish = "EnvironmentMonitoringFinish" if monitoring else "AutoCollectFinish"
+        idx = names.index(finish)
+        if (names.count(finish) != 1 or not nodes[idx]["task_id"] or not names[idx+1:]
+                or not all(n.endswith("Failed") for n in names[idx+1:])):
+            return False
+        if monitoring:
+            terminal = "EnvironmentMonitoringTerminalFinish"
+            frames = node_frames(run, row, log, {terminal})
+            return (len(frames) == 2 and names[:idx].count(terminal) == 2
+                    and all(n["task_id"] == nodes[idx]["task_id"] for n,_ in frames))
+        routes = collect.starts(patch)
+        starts = [n for n in names if n in routes]
+        ends = [n for n in names[:idx] if n in {s[:-5]+"End" for s in routes}]
+        failed = names[idx+1:]
+        outcomes = [n[:-3]+"Start" for n in ends] + [n[2:-6]+"Start" for n in failed]
+        if (names[0] != entry or nodes[0]["task_id"] != nodes[idx]["task_id"]
+                or not all(n.startswith("__AutoCollect") for n in failed)
+                or sorted(starts) != sorted(routes) or sorted(outcomes) != sorted(routes)):
+            return False
+        node_frames(run, row, log, {finish, *ends, *failed})
+        return True
+    except (ValueError, OSError, KeyError, TypeError, RuntimeError, AttributeError, IndexError, StopIteration):
+        return False
+
+
+def independent_cabin_result(root, day, candidate, step, *, shelf_observation=False):
     """A finished cabins job can await visual review without owning unrelated rewards or orders."""
     from endfield_cloud_regions import groups
     from endfield_extra_audit import png, sha, within
@@ -796,7 +863,8 @@ def independent_cabin_result(root, day, candidate, step):
     key = navigation.CABINS
     if candidate != attempt_file(root, day, key) or navigation.retry_file(candidate).exists():
         return False
-    if step not in {collect.STEP, "claim-daily-rewards", "claim-daily-rewards-post-fight", "recover-activity-rewards",
+    if not shelf_observation and not separate_reward(step) and step not in {
+                    collect.STEP, navigation.MONITORING, "currency-highest", "claim-daily-rewards", "claim-daily-rewards-post-fight", "recover-activity-rewards",
                     "elastic-sell", "elastic-buy", "tail-valleyiv", "tail-wuling",
                     "recycle-valleyiv", "recycle-wuling"} and not (
                         step.startswith("transfer-") and any(step in g for g in groups().values())):
@@ -825,7 +893,7 @@ def independent_cabin_result(root, day, candidate, step):
         return False
 
 
-def prior_attempts(root, day, step):
+def prior_attempts(root, day, step, *, shelf_observation=False, tracked_navigation=False):
     # Native PC tasks can overlap multiple cloud phases (in particular daily/maintenance).
     state = root / "state"
     own = active_attempt_file(root, day, step)
@@ -850,6 +918,11 @@ def prior_attempts(root, day, step):
         from endfield_mail_all import dismissed
         if dismissed(root,day,PINS["endfield"][2]):
             resolved.add(attempt_file(root,day,"mail-free-attachments"))
+    if step not in {"signin-mail","signin-dismiss"}:
+        from endfield_extras import signin_closed
+        if signin_closed(root,day,PINS["endfield"][2]):
+            resolved.add(attempt_file(root,day,"signin-mail"))
+            resolved.add(attempt_file(root,day,"signin-dismiss"))
     original_cabin = attempt_file(root,day,navigation.CABINS)
     followup = navigation.retry_file(original_cabin)
     cabin = followup if followup.exists() else original_cabin
@@ -867,8 +940,14 @@ def prior_attempts(root, day, step):
         from endfield_cloud_audit import checked_step
         for phase in ("elastic-sell", navigation.MONITORING):
             parent = attempt_file(root, day, phase)
-            if navigation.retry_file(parent).exists() and checked_step(root, day, phase) == "verified":
-                resolved.add(parent)
+            retry = navigation.retry_file(parent)
+            if retry.exists():
+                outcome = checked_step(root, day, phase)
+                if outcome == "verified":
+                    resolved.add(parent)
+                elif (phase==navigation.MONITORING and outcome=="verified_supervised"
+                        and active_attempt_file(root,day,phase)==retry):
+                    resolved.update((parent,retry))
     if credit_step(step) or step in ("safe-maintenance","weekly-rewards","signin-mail"):
         from endfield_cloud_audit import checked_step
         monitor = attempt_file(root, day, navigation.MONITORING)
@@ -928,8 +1007,17 @@ def prior_attempts(root, day, step):
         if item and item.get("phase", item.get("status")) not in ("pending",):
             old.append(coordinated)
     unresolved = []
+    if shelf_observation:
+        from endfield_cloud_regions import groups
+        if step not in groups()["gifts"]:
+            raise ValueError("Only cultural stock observations are supported")
+    independent = step != navigation.MONITORING or tracked_navigation
+    if step == "currency-highest":
+        # The exception applies only to regenerated sanity after a proven clear.
+        independent = own.is_file() and checked_step(root,day,step)=="verified"
     for other in state.glob(f"endfield-cloud-{day}-*.attempt.json"):
-        if (other in resolved or independent_cabin_result(root, day, other, step)
+        if (other in resolved or independent and independent_cabin_result(root, day, other, step, shelf_observation=shelf_observation)
+                or independent and independent_field_result(root, day, other, step, shelf_observation=shelf_observation)
                 or independent_recycle_failure(root, day, other, step)
                 or independent_credit_timeout(root,day,other,step)
                 or independent_monitor_failure(root,day,other,step)
@@ -1369,6 +1457,8 @@ INSPECTION_ENTRIES = {
     "valley-cultural": "SceneEnterMenuRegionalDevelopmentValleyIVStockRedistribution",
     "weekly": "DailyEventStart",
     "pass": "SceneEnterMenuProtocolPass",
+    "pass-tasks": "SceneEnterMenuProtocolPass",
+    "cabin-overview": "SceneEnterMenuDijiangControlNexus",
     "valley-hub": "SceneEnterWorldValleyIVTheHubHubBase",
     "wuling-depot": "SceneEnterWorldWulingWulingCityFieldLogisticsDepotWest",
     "stock-valley": "SceneEnterMenuBackpackWithDepotValleyIVProduct",
@@ -1440,7 +1530,7 @@ def inspect_page(root, src, page, review=None, *, expected_window=None, preview_
     run = root / "runs" / ("endfield-cloud-view-" + uuid.uuid4().hex)
     run.mkdir(parents=True)
     ticket_page = page in {"tickets-valley", "tickets-wuling","valley-cultural"}
-    panels={"signin","valley-cultural","recycle-valley","recycle-wuling"}
+    panels={"signin","valley-cultural","recycle-valley","recycle-wuling","pass-tasks"}
     depot_page = page in {"stock-valley","stock-wuling"}
     if (ticket_page or page in panels or page=="weekly" or depot_page) and expected_window is None:
         hwnd = window(src)
@@ -1451,7 +1541,7 @@ def inspect_page(root, src, page, review=None, *, expected_window=None, preview_
         before = capture(ctl, run / "before.png")
         if review is not None:
             # Tier inspection stops at selection. Combat still matches the full reviewed frame.
-            if depot_page:
+            if depot_page or page in {"weekly", "signin"}:
                 from endfield_cloud_regions import match_depot_navigation
                 match_depot_navigation(before, review)
             elif page in REGIONAL_PAGES or page in ("outskirts", "marker-stone","valley-cultural","currency-tier","weekly-tier"):
@@ -1463,6 +1553,9 @@ def inspect_page(root, src, page, review=None, *, expected_window=None, preview_
             raise ValueError("Missing source navigation entry: " + entry)
         overrides = free_cloud_start(src)
         overrides.update(inspection_overrides(page))
+        if page=="cabin-overview":
+            overrides.update(navigation.teleport_patch())
+            overrides["__ScenePrivateAnyExit"]={"max_hit":6}
         if page == "collect-world":
             overrides.update(collect.leave_bag())
         if page=="weekly":
@@ -1597,7 +1690,7 @@ def inspect_page(root, src, page, review=None, *, expected_window=None, preview_
             from daily_vision import Frame
             from endfield_coverage import weekly
             weekly(Frame(screen.read_bytes(),"endfield"))
-        if reached and page in {"mail","signin","valley-cultural","pass","daily-orders","outskirts","marker-stone","weekly"}:
+        if reached and page in {"mail","signin","valley-cultural","pass","pass-tasks","daily-orders","outskirts","marker-stone","weekly"}:
             day = game_day()
             atomic_json(root / "evidence" / f"endfield-inspect-{day}-{page}-{run.name}.json", {
                 "page": page, "entry": entry, "game_day": day, "controller": "CloudWeb",
@@ -1648,7 +1741,7 @@ def run_task(root, src, step, review, transaction=None, *, recover_valley=False,
         if transaction.get("outcome") or digest(review) != transaction["evidence"]["sha256"]:
             raise ValueError("Use the current pre-submission review and matching screen")
     today = game_day()
-    prior = prior_attempts(root, today, step)
+    prior = prior_attempts(root, today, step, tracked_navigation=resume_tracked)
     if step == outposts.STEP:
         approval = outposts.authorize(root, today, transaction)
     if currency_batch is not None:
@@ -1767,6 +1860,17 @@ def run_task(root, src, step, review, transaction=None, *, recover_valley=False,
                 or navigation.maps_file(original).exists()):
             raise ValueError("Only the original two unphotographed assignments may be resumed")
         recovery = navigation.tracked_review(root, original, today, PINS["endfield"][2])
+        if recovery.get("routes")==list(navigation.FIELD_TRIO):
+            from endfield_acceptance import inspection
+            from endfield_cloud_vision import terminal,frame,fresh
+            observed={}
+            for page in ("outskirts","marker-stone"):
+                image=fresh(inspection(root,today,page))
+                role,cards=terminal(frame(image))
+                if role!=page.replace("-","_"):
+                    raise ValueError("Changed terminal")
+                observed[role]={"cards":cards}
+            navigation.check_trio_cards(observed)
         overrides.update(navigation.tracked_patch(recovery.get("routes", navigation.ROTATING_TELEPORTS)))
         receipt = navigation.retry_file(original)
         blockers = []
@@ -1828,7 +1932,7 @@ def run_task(root, src, step, review, transaction=None, *, recover_valley=False,
                                            "CloudSellCapReadyValleyIV", "CloudSellCapReadyWuling", navigation.CLOUD_CONFIRM,
                                            navigation.CURRENCY_READY, navigation.TIER_FIVE_ENTRY}
         if step == navigation.MONITORING:
-            unknown -= {k for k in navigation.monitoring_patch() if k.startswith("DotMonitor")}
+            unknown -= {k for k in navigation.monitoring_patch(field_trio=resume_tracked) if k.startswith("DotMonitor")}
         if step == collect.STEP:
             unknown.discard("DotMonitorAreaOverview")
         if extra:
@@ -1840,7 +1944,8 @@ def run_task(root, src, step, review, transaction=None, *, recover_valley=False,
             attach_task_evidence(tasker, ctl, run, stack, step)
         before = capture(ctl, run / "before.png")
         match_review(before, review)
-        if shared_root() != root or game_day() != today or prior_attempts(root, today, step) != prior:
+        if shared_root() != root or game_day() != today or prior_attempts(
+                root, today, step, tracked_navigation=resume_tracked) != prior:
             raise RuntimeError("Daily ledger or game day changed before submit")
         if posted and recovery["posted_orders"] != posted_tail_proof(root,today,prior,transaction,before):
             raise ValueError("Completed delivery list changed")
@@ -1916,7 +2021,9 @@ def observe_extra(root, step, review, *, locked=False):
     from endfield_extras import NO_ACTION, OUTCOMES
     with (nullcontext() if locked else game_lock(root, "endfield")):
         today = game_day()
-        if prior_attempts(root, today, step):
+        empty_shelf = (step.startswith("gift-") and review.get("outcome") == "sold_out"
+                       and review.get("screen") == "cultural_shelf" and review.get("stock") == 0)
+        if prior_attempts(root, today, step, shelf_observation=empty_shelf):
             raise ValueError("Read existing same-day attempts before observing")
         extra = checked_extra(root, step, review)
         outcome = review.get("outcome")
@@ -1935,7 +2042,7 @@ def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__)
     exploration = ("explore-plan", "explore-status", "explore-audit", "explore-probe",
                    "explore-run", "explore-pause", "explore-resume")
-    p.add_argument("action", choices=(*exploration, "acceptance", "review-sell-slider", "verify-saved", "plan", "describe", "launch", "close", "capture", "inspect", "run", "status", "audit", "verify", "observe", "reconcile-navigation", "reconcile-credit-label", "reconcile-tier-five", "regional-audit", "regional-plan", "regional-tickets", "cultural-buy", "cultural-verify", "regional-recycle-verify", "regional-recycle", "regional-depot-submit", "inspect-cargo", "cargo-check", "credit-plan", "credit-auto", "currency-check", "currency-auto", "weekly-rewards", "weekly-milestone-recovery", "weekly-milestone-close", "mail-free-attachments", "mail-free-dismissal", "signin-mail", "expiring-medication", "verify-medication"))
+    p.add_argument("action", choices=(*exploration, "acceptance", "review-sell-slider", "verify-saved", "plan", "describe", "launch", "close", "capture", "inspect", "run", "status", "audit", "verify", "observe", "reconcile-navigation", "reconcile-credit-label", "reconcile-tier-five", "regional-audit", "regional-plan", "regional-tickets", "cultural-buy", "cultural-verify", "regional-recycle-verify", "regional-recycle", "regional-depot-submit", "inspect-cargo", "cargo-check", "credit-plan", "credit-auto", "currency-check", "currency-auto", "signin-dismiss", "weekly-rewards", "weekly-milestone-recovery", "weekly-milestone-close", "mail-free-attachments", "mail-free-dismissal", "signin-mail", "expiring-medication", "verify-medication"))
     p.add_argument("--region", help="Exploration only: area ID, area name, WL or VL")
     p.add_argument("--point", help="Explore one area/marker ID, including its prerequisite if present")
     p.add_argument("--limit", type=int, help="Exploration point sample size")
@@ -2122,12 +2229,12 @@ def main(argv=None):
                     if not a.home_evidence or a.review:
                         raise ValueError("Fresh reviewed weekly page required")
                     report = (recover if a.action=="weekly-milestone-recovery" else finish_dismissal)(root,src,a.home_evidence)
-                elif a.action in ("expiring-medication","verify-medication","weekly-rewards","signin-mail"):
-                    from endfield_extras import run_medication, verify_medication, run_weekly, run_mail
+                elif a.action in ("expiring-medication","verify-medication","weekly-rewards","signin-mail","signin-dismiss"):
+                    from endfield_extras import run_medication, verify_medication, run_weekly, run_mail, dismiss_signin
                     if not a.home_evidence or a.review:
                         raise ValueError("A fresh reviewed page is required")
                     action={"expiring-medication":run_medication,"verify-medication":verify_medication,
-                            "weekly-rewards":run_weekly,"signin-mail":run_mail}[a.action]
+                            "weekly-rewards":run_weekly,"signin-mail":run_mail,"signin-dismiss":dismiss_signin}[a.action]
                     report=action(root,src,a.home_evidence)
                 elif a.action in ("currency-auto", "currency-check"):
                     from endfield_cloud_shopping import native_read, read_currency

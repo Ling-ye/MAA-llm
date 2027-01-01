@@ -31,6 +31,13 @@ def gift_shelf(f):
         columns[col]=names[title.text]
     need(len(set(columns.values()))==7,"Incomplete Valley gift row")
     info=dict(columns={i+1:k for i,k in sorted(columns.items())},purchase_authorized=False)
+    if f.find("已售[罄馨]",(40,388,222,427)):
+        from endfield_cloud_vision import sold_out_cultural
+        import numpy as np
+        offers=sold_out_cultural(np.asarray(f.image)[:,:,::-1].copy(),discount_y=430)
+        need(len(offers)==7 and all(offers["gift-"+unit]["unit"]==unit for unit in columns.values()),
+             "Incomplete discount row")
+        return dict(info,status="discount_sold_out",offers=offers)
     if f.find("已售[罄馨]",(39,131,241,183)):
         from endfield_cloud_vision import sold_out_cultural
         import numpy as np
@@ -43,7 +50,28 @@ def gift_shelf(f):
 def panel_action(page,first):
     def ocr(box,name):
         return dict(recognition="OCR",roi=box,expected=[name])
+    if page=="pass-tasks":
+        first.reject_prompt()
+        first.one("通行证奖励",(35,4,215,55))
+        first.one("通行证任务",(237,4,406,55))
+        return dict(recognition="OCR",roi=[274,12,101,35],only_rec=True,expected=["^通行证任务$"],
+                    action="Click",next=[],on_error=[],max_hit=1,timeout=3000,post_delay=1200)
     if page=="signin":
+        if first.find("暂存区",(20,42,117,79)):
+            first.reject_prompt()
+            first.one("收件箱",(152,41,247,81))
+            titles = first.find("「每日签到」?奖励发放",(223,82,456,579),.88)
+            # NEW may mark yesterday's letter. Open only the unique 29-day row.
+            # The detail page must still prove sender, contents and current game day.
+            candidates = [h.center[1] for h in titles if first.find(
+                r"29天(?:\d{1,2}小时)?后过期",(229,h.center[1]+9,464,h.center[1]+31))]
+            need(len(candidates)==1,"Ambiguous current sign-in mail")
+            y=candidates[0]
+            return dict(recognition="And",all_of=[
+                ocr([18,39,110,45],"^暂存区$"),ocr([151,39,109,45],"^收件箱$"),
+                ocr([233,y-15,214,31],"^「每日签到」?奖励发放$"),
+                ocr([234,y+7,218,26],r"^29天(?:\d{1,2}小时)?后过期$")],
+                box_index=2,action="Click",next=[],on_error=[],max_hit=1,timeout=3000,post_delay=1200)
         y=signin_row(first)
         action=dict(recognition="And",all_of=[
             ocr([1,38,194,46],"^收件箱$"),ocr([346,y-41,69,43],"^NEW$"),
@@ -84,6 +112,22 @@ def weekly(f):
     f.one("每周事务",(1076,77,1260,147))
     f.one("下次刷新.*",(1054,131,1278,174))
     f.one("已拥有",(480,579,641,642))
+    if f.find(".*本周奖励已达上限.*",(1105,199,1255,585)):
+        # At the cap the task rows are dimmed and the numeric counter becomes Max.
+        import cv2
+        import numpy as np
+        from endfield_cloud_vision import engine
+        image = np.asarray(f.image)[:,:,::-1]
+        boxes = [(524,642,590,689)] + [(1120,y-12,1243,y+12) for y in (234,310,387,463,540)]
+        crops = [cv2.resize(image[b:d,a:c],None,fx=i,fy=i) for a,b,c,d in boxes for i in (2,3)]
+        readings,_ = engine().text_rec(crops)
+        need(len(readings)==12 and all(re.fullmatch(r"Max\.?",s) and p>.70 for s,p in readings[:2])
+             and max(p for _,p in readings[:2])>.75
+             and all(re.fullmatch(r"[【\[]本周奖励已达上限[】\]]",s) and p>.85 for s,p in readings[2:])
+             and not f.find("领取",(1121,197,1252,591)), "Unconfirmed weekly cap")
+        milestone=f.one("一键领取|已领取",(1121,592,1272,682)).text
+        return dict(points=10, capped=True, visible=[], claimable=0,
+                    milestone=milestone=="一键领取",milestone_status=milestone)
     read=f.find(r"\d{1,2}",(502,636,599,697))
     points=int(read[0].text) if len(read)==1 else None
     # A single narrow digit can be missed by full-frame detection. Both crops
@@ -122,6 +166,11 @@ def weekly_change(before, after, step):
     if step=="points":
         awards=[r.get("award") for r in before.get("visible",[]) if r["status"]=="领取"]
         n=sum(awards) if awards and len(awards)==before["claimable"] and all(awards) else before["claimable"]
+        if after.get("capped"):
+            need(before["points"] is not None and 0<=before["points"]<10 and after["points"]==10
+                 and len(awards)==before["claimable"] and all(a in (1,2,5) for a in awards)
+                 and before["points"]+n>=10, "Weekly cap not explained by the original awards")
+            return dict(points_gained=10-before["points"])
         need(n>0 and (after["points"]==n if before["points"] is None
                        else after["points"]-before["points"]==n),"Weekly point gain not proven")
         return dict(points_gained=n)

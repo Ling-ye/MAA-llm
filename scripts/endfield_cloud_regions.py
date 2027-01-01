@@ -65,7 +65,7 @@ def field_hud(path):
 
 
 def match_depot_navigation(actual, reference):
-    """Vegetation can cover most of a field frame. Only the depot trip may use this check."""
+    """Allow idle animation for navigation only. Reward actions still require full review."""
     from endfield_mxu_basic import match_review
     try:
         return match_review(actual, reference)

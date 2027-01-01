@@ -1,6 +1,7 @@
 """Supervised Endfield additions. Preview is offline; no automatic retry."""
 from __future__ import annotations
 import argparse, copy, datetime as dt, hashlib, json, re, struct, time, unicodedata, uuid
+from functools import lru_cache
 from pathlib import Path
 from endfield_common import (ROOT, APP, VERSION, FRAMEWORK, day, now, instance_id,
     read, digest, atomic_json, exclusive_lock, check_stop, local_versions, request,
@@ -111,6 +112,118 @@ def run_weekly(root,src,reference):
     return run_free_reward(root,src,reference,"weekly-rewards")
 
 
+def signin_parent(root,day,commit):
+    from endfield_cloud import attempt_file
+    from supervised_evidence import contained,seal,need
+    path=attempt_file(root,day,"signin-mail")
+    row=json.loads(path.read_bytes())
+    need(row==seal(row) and row["step"]=="signin-mail" and row["controller"]=="CloudWeb"
+         and row["game_day"]==day and row["commit"]==commit and row["status"]=="unknown"
+         and row["do_not_retry"] is True and set(row["frames"])=={"before","reward"}
+         and [a["node"] for a in row["actions"]]==["DotSigninOnly"] and row["actions"][0]["id"]>0,
+         "Not a pending sign-in reward")
+    run=contained(root/"runs",row["run"])
+    for key,value in row["frames"].items():
+        need(digest(contained(run,key+".png"))==value,"Changed mail evidence")
+    return path,row,run
+
+
+@lru_cache(maxsize=4)
+def signin_effect_from_frames(before,reward,popup,after,claim_id,close_id,day):
+    from daily_vision import Frame
+    from endfield_coverage import signin_mail
+    Frame(popup,"endfield").one("邮箱奖励",(480,64,808,136))
+    views=dict(before=signin_mail(Frame(before,"endfield")),reward=Frame(reward,"endfield"),
+               after=signin_mail(Frame(after,"endfield")))
+    return mail_effect(views,[dict(node="DotSigninOnly",id=claim_id),
+                              dict(node="DailyEmailConfirmEmail",id=close_id)],day)
+
+
+def signin_closed(root,day,commit):
+    from endfield_cloud import attempt_file
+    from supervised_evidence import contained,seal,need
+    child=attempt_file(root,day,"signin-dismiss")
+    if not child.exists():
+        return None
+    path,parent,prior=signin_parent(root,day,commit)
+    row=json.loads(child.read_bytes())
+    need(row==seal(row) and row["step"]=="signin-dismiss" and row["game_day"]==day
+         and row["commit"]==commit and row["controller"]=="CloudWeb" and row["pid"]==parent["pid"]
+         and row["parent_sha256"]==digest(path),"Unlinked mail dismissal")
+    run=contained(root/"runs",row["run"])
+    if row["status"]=="reserved_no_replay" and not row["actions"]:
+        return None
+    need([a["node"] for a in row["actions"]]==["DailyEmailConfirmEmail"]
+         and row["actions"][0]["id"]>0,"Incomplete mail dismissal")
+    for key,value in row["frames"].items():
+        need(digest(contained(run,key+".png"))==value,"Changed mail result")
+    if row["status"]=="reserved_no_replay" and set(row["frames"])=={"popup"}:
+        # The mailbox can reorder itself and select yesterday's letter after collection.
+        from endfield_acceptance import inspection
+        after=inspection(root,day,"signin")
+        need(after.stat().st_mtime>child.stat().st_mtime,"Inspect today's original letter again")
+    elif row["status"]=="visually_verified" and set(row["frames"])=={"popup","after"}:
+        after=run/"after.png"
+    else:
+        return None
+    result=signin_effect_from_frames((prior/"before.png").read_bytes(),(prior/"reward.png").read_bytes(),
+        (run/"popup.png").read_bytes(),after.read_bytes(),parent["actions"][0]["id"],row["actions"][0]["id"],day)
+    if row["status"]=="visually_verified":
+        need(row["result"]==result,"Mail result changed")
+    return result
+
+
+def dismiss_signin(root,src,reference):
+    from contextlib import ExitStack
+    from daily_coverage import profile
+    from daily_vision import Frame
+    from endfield_cloud import attempt_file,prior_attempts,capture,bind_source_tasker,window,window_pid,game_day
+    from endfield_coverage import signin_mail
+    from endfield_mxu_basic import match_review
+    from maa_source import catalog,PINS
+    from supervised_evidence import contained,save,need
+    day=game_day()
+    commit=PINS["endfield"][2]
+    path,parent,prior=signin_parent(root,day,commit)
+    child=attempt_file(root,day,"signin-dismiss")
+    need(not child.exists() and prior_attempts(root,day,"signin-mail")==[path],"Unresolved mail or dismissal")
+    def view(p): return Frame(p.read_bytes(),"endfield")
+    views=dict(before=signin_mail(view(prior/"before.png")),reward=view(prior/"reward.png"))
+    need(views["before"]["claimable"] and game_day(dt.datetime.fromisoformat(views["before"]["issued"]))==day,
+         "Different sign-in day")
+    views["reward"].one("邮箱奖励",(480,64,808,136))
+    hwnd=window(src)
+    def check():
+        need(day==game_day() and not (root/"STOP").exists() and window(src)==hwnd and window_pid(hwnd)==parent["pid"]
+             and profile("endfield").get("signin_mail") is True,"Sign-in session changed")
+    check()
+    run=root/"runs"/("endfield-signin-dismiss-"+uuid.uuid4().hex)
+    run.mkdir()
+    node="DailyEmailConfirmEmail"
+    graph=mail_nodes(src)[node]
+    with ExitStack() as stack:
+        ctl,_,tasker=bind_source_tasker(src,root,run,catalog("endfield")["controller"],stack,
+                                        use_agents=False,expected_window=(hwnd,parent["pid"]))
+        popup=capture(ctl,run/"popup.png")
+        match_review(popup,contained(root,reference))
+        match_review(popup,prior/"reward.png")
+        view(popup).one("邮箱奖励",(480,64,808,136))
+        check()
+        row=dict(step="signin-dismiss",game_day=day,pid=parent["pid"],commit=commit,controller="CloudWeb",
+                 status="reserved_no_replay",run=str(run),parent_sha256=digest(path),frames=dict(popup=digest(popup)),actions=[])
+        save(child,row,exclusive=True)
+        job=native_step(tasker,node,{node:graph},check)
+        row["actions"].append(dict(node=node,id=job))
+        save(child,row)
+        after=capture(ctl,run/"after.png")
+        views["after"]=signin_mail(view(after))
+        check()
+        row["frames"]["after"]=digest(after)
+        row.update(status="visually_verified",result=mail_effect(views,parent["actions"]+row["actions"],day))
+        save(child,row)
+        return row
+
+
 def run_free_reward(root,src,reference,step):
     from contextlib import ExitStack
     from daily_coverage import profile
@@ -151,8 +264,9 @@ def run_free_reward(root,src,reference,step):
         check()
         return views[name]
     def take(node,previous):
+        from endfield_cloud_vision import fresh
         check()
-        match_review(snap(ctl,run/(previous+"-check.png")),run/(previous+".png"))
+        match_review(snap(ctl,run/(previous+"-check.png")),fresh(run/(previous+".png")))
         job=native_step(tasker,node,{node:nodes[node]},check)
         row["actions"].append(dict(node=node,id=job))
         save(path,row)
@@ -176,6 +290,17 @@ def run_free_reward(root,src,reference,step):
                 reward.reject_prompt()
                 reward.one("邮箱奖励",(480,64,808,136))
                 take("DailyEmailConfirmEmail","reward")
+                # A claimed letter moves below unclaimed ones. Never take the
+                # attachment on the newly selected row, even if its title matches.
+                returned=snap(ctl,run/"returned.png")
+                panel=Frame(returned.read_bytes(),"endfield")
+                if panel.find("暂存区",(20,42,117,79)) and not panel.find(
+                        "删除邮件",(1101,634,1250,686)):
+                    from endfield_coverage import panel_action
+                    select=panel_action("signin",panel)
+                    row["return_navigation"]=dict(sha256=digest(returned),node="DotReadSignin")
+                    save(path,row)
+                    row["return_navigation"]["id"]=native_step(tasker,"DotReadSignin",{"DotReadSignin":select},check)
                 capture_view("after")
                 row.update(result=mail_effect(views,row["actions"],today),status="visually_verified")
                 return row
@@ -288,6 +413,10 @@ def audit_extra(root,src,today,step):
     row=json.loads(path.read_bytes())
     need(row==seal(row) and row["controller"]=="CloudWeb" and row["game_day"]==today
          and row["step"]==step and row["commit"]==PINS["endfield"][2],"Invalid extra receipt")
+    if step=="signin-mail" and row["status"]!="visually_verified":
+        result=signin_closed(root,today,PINS["endfield"][2])
+        if result:
+            return dict(status="visually_verified",result=result,original_preserved=True)
     if step=="weekly-rewards" and row["status"]!="visually_verified":
         from endfield_weekly_recovery import CHILD,CLOSE,validate_child,verify_close
         child=attempt_file(root,today,CHILD)

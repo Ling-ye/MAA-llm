@@ -17,11 +17,13 @@ PICK_ONE = "DailyEventUnreadWeeklyRoutinePickOne"
 PICK_ALL = "DailyEventUnreadWeeklyRoutinePickAll"
 
 
-def validate_trace(events, before, end, point_job):
+def validate_trace(events, before, end, point_job, *, cap_stop=False):
     expected = ["Tasker.Task.Starting", "Node.Action.Starting", "Node.Action.Succeeded",
                 "Node.Action.Starting", "Node.Action.Succeeded", "Tasker.Task.Succeeded",
                 "Tasker.Task.Starting", "Node.Action.Starting", "Node.Action.Succeeded",
                 "Node.PipelineNode.Failed", "Tasker.Task.Failed"]
+    if cap_stop:
+        expected = expected[:6]
     if [v[2] for v in events] != expected or not 0 < end-before < 60:
         raise ValueError("Incomplete or additional weekly framework action")
     times = [datetime.fromisoformat(v[0]).timestamp() for v in events]
@@ -29,14 +31,21 @@ def validate_trace(events, before, end, point_job):
             or len({v[1] for v in events}) != 1):
         raise ValueError("Weekly action bounds or process changed")
     a = [v[3] for v in events]
-    for first,last in ((a[0],a[5]),(a[6],a[10])):
+    bounds = [(0,5)] if cap_stop else [(0,5),(6,10)]
+    for i,j in bounds:
+        first,last=a[i],a[j]
         if any(not first.get(k) or first[k]!=last.get(k) for k in ("uuid","hash","entry","task_id")) or first["entry"] != ENTRY:
             raise ValueError("Different weekly task identity")
-    if (a[0]["task_id"] != point_job or a[6]["task_id"] == point_job or a[5].get("reason")!="completed"
+    if a[0]["task_id"] != point_job or a[5].get("reason")!="completed":
+        raise ValueError("Original point claim not completed")
+    if not cap_stop and (a[6]["task_id"] == point_job
             or a[10].get("reason")!="recognition_timeout" or a[9].get("reason")!="recognition_timeout"
             or a[9].get("name")!=ENTRY or a[9].get("task_id")!=a[6]["task_id"]):
         raise ValueError("Weekly milestone failure not isolated")
-    for i,j,task,node,kind in ((1,2,point_job,ENTRY,"DoNothing"),(3,4,point_job,PICK_ONE,"Click"),(7,8,a[6]["task_id"],ENTRY,"DoNothing")):
+    actions = [(1,2,point_job,ENTRY,"DoNothing"),(3,4,point_job,PICK_ONE,"Click")]
+    if not cap_stop:
+        actions.append((7,8,a[6]["task_id"],ENTRY,"DoNothing"))
+    for i,j,task,node,kind in actions:
         start,done=a[i],a[j]
         if (any(start.get(k)!=done.get(k) for k in ("action_id","task_id","name","context_id","parent","reco_id"))
                 or start.get("task_id")!=task or start.get("name")!=node
@@ -50,8 +59,12 @@ def validate_trace(events, before, end, point_job):
             raise ValueError("Weekly milestone may have sent input")
         if kind == "Click":
             x,y=detail["detail"]["point"]
-            if not 1130 <= x <= 1246 or not 197 <= y <= 272:
+            if not 1130 <= x <= 1246 or not (197 <= y <= 272 or cap_stop and 277 <= y <= 346):
                 raise ValueError("Unexpected weekly row click")
+
+
+def milestone_check(run, row):
+    return run / ("points-check.png" if "points" in row["frames"] else "points.png")
 
 
 def original(root, day, commit):
@@ -59,14 +72,23 @@ def original(root, day, commit):
     row=json.loads(path.read_bytes())
     if (row!=seal(row) or row.get('status')!='unknown' or row.get('do_not_retry') is not True
             or row.get('step')!=STEP or row.get('controller')!='CloudWeb' or row.get('game_day')!=day
-            or row.get('commit')!=commit or set(row.get('frames',{}))!={'before','points'}
+            or row.get('commit')!=commit or set(row.get('frames',{})) not in ({'before','points'},{'before'})
             or len(row.get('actions',[]))!=1 or row['actions'][0].get('node')!=PICK_ONE):
         raise ValueError('Not the isolated partly completed weekly receipt')
     run=contained(root/'runs',row['run'])
     for name,value in row['frames'].items():
         if digest(run/(name+'.png'))!=value:
             raise ValueError('Original weekly frame changed')
-    before=run/'before.png'; check=run/'points-check.png'
+    before=run/'before.png'; check=milestone_check(run,row)
+    if 'points' not in row['frames']:
+        if any((run/name).exists() for name in ('points-check.png','reward.png','after.png')):
+            raise ValueError('Possible milestone action already issued')
+        points=weekly_view(check.read_bytes())
+        start=weekly_view(before.read_bytes())
+        if not points.get("capped") or not points["milestone"] or start["claimable"]!=2:
+            raise ValueError('Require two finished rows and an unclaimed capped milestone')
+        from endfield_coverage import weekly_change
+        weekly_change(start,points,'points')
     if not before.stat().st_mtime < (run/'points.png').stat().st_mtime <= check.stat().st_mtime:
         raise ValueError('Weekly frame ordering changed')
     return path,row,run,before.stat().st_mtime,check.stat().st_mtime+8
@@ -76,9 +98,9 @@ def validate_child(root,day,commit,child,*,check_pixels=False):
     path,row,run,before,end=original(root,day,commit)
     if (child!=seal(child) or child.get('step')!=CHILD or child.get('controller')!='CloudWeb'
             or child.get('commit')!=commit or child.get('game_day')!=day or child.get('pid')!=row['pid']
-            or child.get('original_sha256')!=digest(path) or child.get('check_sha256')!=digest(run/'points-check.png')):
+            or child.get('original_sha256')!=digest(path) or child.get('check_sha256')!=digest(milestone_check(run,row))):
         raise ValueError('Weekly recovery identity changed')
-    validate_trace(child['trace'],before,end,row['actions'][0]['id'])
+    validate_trace(child['trace'],before,end,row['actions'][0]['id'],cap_stop='points' not in row['frames'])
     if child.get('status')!='visually_verified':
         return False
     directory=contained(root/'runs',child['run'])
@@ -165,7 +187,7 @@ def recover(root,src,reference):
     if (child.exists() or prior_attempts(root,day,STEP)!=[path] or profile('endfield').get('weekly_rewards') is not True):
         raise ValueError('Another unresolved action or weekly recovery exists')
     trace=tracked_log(root/'cache/endfield-cloud/debug',before,end)
-    validate_trace(trace,before,end,row['actions'][0]['id'])
+    validate_trace(trace,before,end,row['actions'][0]['id'],cap_stop='points' not in row['frames'])
     def view(p): return Frame(p.read_bytes(),'endfield')
     points=weekly(view(prior/'points.png'))
     initial=weekly_change(weekly(view(prior/'before.png')),points,'points')
@@ -182,7 +204,7 @@ def recover(root,src,reference):
     graph['all_of'][1]={'recognition':'OCR','roi':[1153,638,96,45],'expected':['^(?:一)?键领取$']}
     run=root/'runs'/('endfield-weekly-milestone-'+uuid.uuid4().hex); run.mkdir()
     record=dict(step=CHILD,game_day=day,controller='CloudWeb',commit=commit,pid=owner[1],run=str(run),
-                status='reserved_no_replay',original_sha256=digest(path),check_sha256=digest(prior/'points-check.png'),trace=trace,frames={},actions=[])
+                status='reserved_no_replay',original_sha256=digest(path),check_sha256=digest(milestone_check(prior,row)),trace=trace,frames={},actions=[])
     def check():
         if (game_day()!=day or (root/'STOP').exists() or window(src)!=hwnd or window_pid(hwnd)!=owner[1]
                 or profile('endfield').get('weekly_rewards') is not True):

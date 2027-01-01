@@ -16,6 +16,16 @@ class WeeklyRecoveryTest(unittest.TestCase):
             return [('Node.Action.Starting',a),('Node.Action.Succeeded',dict(a,reason='completed',action_details=d))]
         trace=[('Tasker.Task.Starting',task(11)),*pair(11,ENTRY,'DoNothing',1),*pair(11,PICK_ONE,'Click',2),('Tasker.Task.Succeeded',dict(task(11),reason='completed')),('Tasker.Task.Starting',task(12)),*pair(12,ENTRY,'DoNothing',3),('Node.PipelineNode.Failed',dict(task_id=12,name=ENTRY,reason='recognition_timeout')),('Tasker.Task.Failed',dict(task(12),reason='recognition_timeout'))]
         return [[t,100,k,v] for k,v in trace],tm-2,tm+2
+    def test_cap_stop_accepts_only_one_points_job(self):
+        events,b,e=self.fixture()
+        events[4][3]['action_details']['detail']['point']=[1180,314]
+        validate_trace(events[:6],b,e,11,cap_stop=True)
+        for variant in (events,events[:5],events[:7]):
+            with self.assertRaises(ValueError):
+                validate_trace(variant,b,e,11,cap_stop=True)
+        with self.assertRaises(ValueError):
+            validate_trace(events[:6],b,e,11)
+
     def test_exact_partial_chain(self):
         events,b,e=self.fixture(); validate_trace(events,b,e,11)
         variants=[events[:-1],events[:8]+events[9:]]

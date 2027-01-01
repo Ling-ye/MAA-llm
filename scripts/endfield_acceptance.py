@@ -102,7 +102,13 @@ def free_result(root,day,page):
         if len(results)!=len(keys):
             raise ValueError("缺少独立任务或奖励凭证")
         return "，".join(results)
-    return vision.reward_page(page,vision.frame(inspection(root,day,page)))
+    image=vision.frame(inspection(root,day,page))
+    try:
+        return vision.reward_page(page,image)
+    except ValueError:
+        if page!="pass":
+            raise
+        return vision.max_pass_daily(image,vision.frame(inspection(root,day,"pass-tasks")))
 
 
 def exit_verified(root,day):
@@ -299,6 +305,16 @@ def review(root,day,*,audited=None):
     if checks.get(nav.CABINS) == "recorded_limited":
         rows[-1]["completed"] += "，舱室已核查"
         rows[-1].update(unfinished="会客室线索",reason="自有线索库 20/20 已满")
+    if checks.get(nav.CABINS)=="awaiting_visual_verification":
+        def full_library():
+            report,run=load_run(root,day,nav.CABINS)
+            frames=vision.node_frames(run,report,"quick-collect-nodes.jsonl",
+                {"ReceptionRoomSendCluesClueCollectionFull"})
+            labels=vision.words(vision.frame(frames[-1][1]))
+            return (any(x>800 and "自有线索库容量上限" in t for x,y,t in labels)
+                    and any(x>1150 and 485<y<560 and t=="20/20" for x,y,t in labels))
+        if probe("clue_full",full_library):
+            rows[-1].update(unfinished="会客室线索、舱室完整验收",reason="自有线索库 20/20 已满，原任务结束图不足")
     if checks.get("auto-collect")=="failed" and (field:=probe("auto-collect",lambda:field_interruption(root,day))):
         labels = {"AutoCollectWulingProtocolith1Start":"协议纹石路线 1",
                   "AutoCollectWulingThornyYazhen1Start":"荆刺芽针路线 1"}
@@ -420,7 +436,7 @@ def review(root,day,*,audited=None):
         else:
             row("日活","积分与五档","","积分与档位",errors["activity"])
     if probe("exit",lambda:exit_verified(root,day)):
-        row("退出","调度器进程复核","本轮已退出")
+        row("退出","调度器进程复核","定时批次已退出，另行补办需独立核对")
     else:
         row("退出","调度器进程复核","","进程退出","缺少本轮独立退出证明")
     review_rows(rows)

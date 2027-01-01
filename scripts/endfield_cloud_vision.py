@@ -2,8 +2,21 @@
 from functools import lru_cache
 import json
 import re
+import time
+from pathlib import Path
 
 from endfield_extra_audit import sha
+
+
+def fresh(path):
+    path = Path(path)
+    # Some local volumes round the write time up to the next even second.
+    age = time.time() - path.stat().st_mtime
+    if -2.1 <= age < 0:
+        time.sleep(.05 - age)
+    if not 0 <= time.time() - path.stat().st_mtime < 300:
+        raise ValueError("Fresh CloudWeb evidence required")
+    return path
 
 
 @lru_cache(maxsize=1)
@@ -22,9 +35,24 @@ def frame(path):
 
 
 def words(image):
+    import numpy as np
+    if isinstance(image,np.ndarray) and image.dtype==np.uint8 and image.shape==(720,1280,3):
+        return list(_frame_words(image.tobytes()))
+    return list(_recognize_words(image))
+
+
+@lru_cache(maxsize=12)
+def _frame_words(pixels):
+    # Audit can visit the same terminal via multiple ledgers. Bind the cache
+    # to the actual pixels, never a filename or mutable receipt.
+    import numpy as np
+    return _recognize_words(np.frombuffer(pixels,dtype=np.uint8).reshape(720,1280,3).copy())
+
+
+def _recognize_words(image):
     rows, _ = engine()(image)
-    return [(int(box[0][0]), int(box[0][1]), text.replace(" ", ""))
-            for box, text, score in rows or [] if score >= .85]
+    return tuple((int(box[0][0]),int(box[0][1]),text.replace(" ",""))
+                 for box,text,score in rows or [] if score>=.85)
 
 
 def read_number(image, boxes, pattern):
@@ -72,7 +100,8 @@ def terminal(image):
     cards = []
     for left in (60,450,840):
         column = [(y,t) for x,y,t in lines if left <= x < left+380]
-        titles = [t for y,t in column if 202 <= y <= 230 and re.fullmatch(r"[\u4e00-\u9fff]{2,18}",t)]
+        titles = [t.removeprefix("“").removesuffix("”") for y,t in column
+                  if 202 <= y <= 230 and re.fullmatch(r"(?:[\u4e00-\u9fff]{2,18}|“[\u4e00-\u9fff]{2,18}”)",t)]
         done = any(309 <= y <= 346 and t == "已收录" for y,t in column)
         pending = any(600 <= y <= 663 and ("前往" in t or "接取" in t) for y,t in column)
         if len(titles) != 1 or done and pending:
@@ -185,13 +214,13 @@ def friend(image):
     raise ValueError("缺少两项剩余次数或好友页面标志")
 
 
-def sold_out_cultural(image):
+def sold_out_cultural(image, *, discount_y=None):
     """Read each slot independently on the two rows of the Valley sold-out shelf."""
     import cv2
     from endfield_extras import policy
     names = {v[0]:k for k,v in policy()["gifts"].items()}
     offers = {}
-    for regular,y in enumerate((175,390)):
+    for regular,y in enumerate((175,390) if discount_y is None else (discount_y,)):
         for i in range(7):
             x = 68+round(153.5*i)
             boxes = [(0,178,140,198),(73,136,141,162),(89,0,140,27),(45,93,98,119),(1,27,50,47)]
@@ -222,6 +251,34 @@ def sold_out_cultural(image):
                               full_price_reviewed=bool(regular),stock=0,card_roi=[x,y,140,198],
                               red_zero_box=[a,b,w,h],title_confidence=float(n),price_confidence=float(p))
     return offers
+
+
+def max_pass_daily(image, tasks):
+    """Only the level-60 layout with all 15 visible ticks and the daily XP receipt."""
+    import cv2
+    import numpy as np
+    labels=words(image)
+    if (not any(x<185 and y<55 and t=="通行证奖励" for x,y,t in labels)
+            or not any(x>1000 and 155<y<218 and t=="已满级" for x,y,t in labels)
+            or not any(x>850 and y>550 and t=="查看配给" for x,y,t in labels)
+            or any("一键领取" in t for _,_,t in labels)):
+        raise ValueError("需检查通行证奖励入口")
+    progress=[int(t.split("/")[0]) for x,y,t in labels if 894<x<990 and 170<y<220
+              and re.fullmatch(r"\d+/6500",t)]
+    if len(progress)!=1 or progress[0]>=6500:
+        raise ValueError("未核实循环奖励进度")
+    gray=cv2.cvtColor(image,cv2.COLOR_BGR2GRAY)
+    mask=np.zeros((39,39),np.uint8)
+    cv2.polylines(mask,[np.array([[11,19],[17,25],[32,10]])],False,255,2)
+    for x in (324,406,489,571,654):
+        for y in (305,399,493):
+            crop=gray[y-23:y+24,x-23:x+24]
+            if cv2.matchTemplate(crop,mask,cv2.TM_CCORR_NORMED).max()<.35:
+                raise ValueError("需核实通行证勾选")
+    if not any(175<x<280 and 579<y<637 and t=="已领取日常任务的通行证经验奖励"
+               for x,y,t in words(tasks)):
+        raise ValueError("未核实通行证日常经验")
+    return f"日常经验已领，满级末五档已勾选，循环进度 {progress[0]}/6500"
 
 
 def reward_page(page, image):
