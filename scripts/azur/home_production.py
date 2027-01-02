@@ -35,7 +35,7 @@ MAX_NATIVE_BATCH = 100
 ALIASES = {SMALL_COOKIE: (SMALL_COOKIE,"普通"+SMALL_COOKIE), PRODUCT:(PRODUCT,"普通"+PRODUCT)}
 for _recipe in MILL_RECIPES:
     _name = "金麦面粉" if _recipe == "面粉" else _recipe
-    ALIASES[_recipe] = (_name, "普通"+_name, "优质"+_name)
+    ALIASES[_recipe] = (_name, "普通"+_name, "优质"+_name, "卓越"+_name)
 
 PROHIBITED = ("付费", "充值", "星珀", "源晶", "立即完成", "快速完成", "购买材料",
               "自动购买", "自动补足", "自动替代", "替代材料")
@@ -223,9 +223,17 @@ def open_producer(client, plan):
             raise RuntimeError("Several production buildings match; cannot choose one confidently")
         hidden = hidden_mill_tile if plan.key == MILL else occupied_workshop_tile
         if not found and (tile:=hidden(frame,plan)):
-            fresh = client.frame()
-            current = hidden(fresh, plan) if building_management(fresh) else None
-            if current is None or max(abs(a-b) for a,b in zip(tile, current)) > 8:
+            for _ in range(4 if plan.key == MILL else 1):
+                fresh = client.frame()
+                current = hidden(fresh, plan) if building_management(fresh) else None
+                if current is None:
+                    raise ScreenTimeout("Producer card not confirmed after scrolling")
+                if max(abs(a-b) for a,b in zip(tile, current)) <= 8:
+                    break
+                tile = current
+                if plan.key == MILL:
+                    time.sleep(.3)
+            else:
                 raise ScreenTimeout("Producer card position changed before opening")
             client.click(current)
             return client.wait(lambda im:confirmed_building(im,plan),timeout=12,

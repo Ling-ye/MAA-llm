@@ -15,6 +15,33 @@ from azur_cloud import ScreenTimeout
 class MillRotationTests(unittest.TestCase):
     plan = hp.Production(hp.MILL,"磨坊",hp.MILL_RECIPES,400,True)
 
+    def test_high_grade_mill_title_binds_only_to_the_exact_recipe(self):
+        with patch.object(hp,"rows",return_value=[("卓越派派粉",(1334,224))]):
+            matches=[name for name in self.plan.priority if hp.label(
+                "frame",hp.DETAIL_TITLE,*hp.ALIASES[name])]
+            self.assertEqual(matches,["派派粉"])
+        for title in ("卓越盐","卓越派派粉末"):
+            with patch.object(hp,"rows",return_value=[(title,(1334,224))]):
+                self.assertFalse(any(hp.label("frame",hp.DETAIL_TITLE,*hp.ALIASES[name])
+                                     for name in self.plan.priority))
+
+    def test_hidden_mill_needs_two_consecutive_stable_positions(self):
+        for ys,ok in (([754,687,687],True),([754,687,None],False),([754,720,687,650,630],False)):
+            client=Mock()
+            with (patch.object(hp,"confirmed_building",return_value=False),
+                  patch.object(hp,"open_buildings",return_value="page"),
+                  patch.object(hp,"visible_cards",return_value=[]),
+                  patch.object(hp,"building_management",return_value=True),
+                  patch.object(hp,"hidden_mill_tile",side_effect=[(318,y) if y else None for y in ys]),
+                  patch.object(hp.time,"sleep")):
+                if ok:
+                    hp.open_producer(client,self.plan)
+                    client.click.assert_called_once_with((318,687))
+                else:
+                    with self.assertRaises(ScreenTimeout):
+                        hp.open_producer(client,self.plan)
+                    client.click.assert_not_called()
+
     def test_hidden_mill_requires_three_aligned_neighbours_and_status(self):
         labels=[("待收取",(332,830))]
         for n,text in ((14,"孵化桩"),(15,"锻造铺"),(16,"孵化桩")):
