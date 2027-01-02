@@ -2,6 +2,7 @@
   "schema": 1,
   "mill": {
     "building": "磨坊",
+    "rotate_recipes": false,
     "priority": [
       "派派粉",
       "红茄酱",

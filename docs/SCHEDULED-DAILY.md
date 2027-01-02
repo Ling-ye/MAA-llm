@@ -131,7 +131,7 @@ weekly_review 按北京时间周一 04:00 切换。last_day 表示本游戏周�
    `python -X utf8 scripts/scheduled_daily.py close-idle --game GAME --receipt REVIEW --reviewed-idle --execute`.
    For MuMu use the sealed `mumu_guest.py` probe from the same focused game and VM.
    For a cloud adapter use its current idle screenshot PNG. Endfield uses the
-   existing CloudWeb close. After egg hunting, Blue's reviewed close returns to
+   existing CloudWeb close. When authorized, Blue's reviewed close returns to
    the 森彩灵蝶 boss teleport in 新芽山谷, applies the highest unlocked difficulty for
    that map, verifies the landing and difficulty, then closes the bound CloudShell.
    For a scheduled run authorized only to close the idle Blue window, add
@@ -153,9 +153,7 @@ weekly_review 按北京时间周一 04:00 切换。last_day 表示本游戏周�
    when an earlier game was deferred. `status` reads the current journal.
 
 Apply existing resource limits and the three-attempt limit to gameplay. Resolve
-ambiguous results before retrying. The Blue manual checklist includes overworld
-egg hunting. Record coverage, gaps and confirmed pickups, and report unchecked
-areas as pending. See [the offline egg route checklist](AZUR-EGG-ROUTE.md).
+ambiguous results before retrying. Keep exploration separate from the daily checklist.
 
 ## Result table
 

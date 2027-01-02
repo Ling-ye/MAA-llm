@@ -59,6 +59,7 @@ def catalog():
                 "building": plan.building,
                 "priority": list(plan.priority),
                 "quantity": plan.quantity,
+                **({"rotate_recipes": True} if plan.rotate_recipes else {}),
             }
 
         def run(client, journal):

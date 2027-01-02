@@ -58,7 +58,6 @@ MANUAL_CHECKLIST = {
              "补种先看 daily --stage home-refill-seeds 预览的 refill_review。按游戏日核对采购与补种，历史未决原样保留，不能把历史记录当作今天已提交。当天未决或已验收不重按，未记录时按当天授权和实时仓库证据办理。",
              "独立核对三处家园收获和两条产线。家园补给按 daily --stage home-shop --stage home-refill-seeds --stage home-feed-bobo 执行，仅添加背包里已有的波波饼，不制作。分别验收全货架、种子仓库和奇波餐桌。作坊另用 daily --stage home-workshop --finish-activity；报告灵角摆饰当日排产数量、缺口及日周活跃五档。",
              "核对种植顺序、免费礼包和旅记。磨坊和工作室已排产的单据不能重复下单，单列入库。日活 80 且只差末档时按 docs/AZUR.md 复查免费奇波定位训练和参与任务，结束后用 --activity-only-recovery 核日周五档。禁止耗券、改队或重赛。",
-             "大地图找奇波蛋：手动巡查，独立记录已查区域、未覆盖区域和确认拾取数。",
              "按该批次的授权收尾。只关窗用 close-idle --game azur --window-only；含落点与难度的日常用 return-morphole 并验收后关窗。"),
 }
 CLOSE = {
@@ -730,7 +729,6 @@ def step(args, root, policy, *, observe=inventories, ready=route_ready, targets=
                     if "seed_command" in plan and review["daily_only_pause"]:
                         plan["seed_command"] += " --while-exploration-paused"
                         plan["seed_inspection"] += " --while-exploration-paused"
-                    plan["manual_checklist"] = [s for s in plan["manual_checklist"] if not s.startswith("大地图")]
                     plan["manual_checklist"].insert(0, "保留探索暂停。只按日常专用选项执行，禁止巡查。")
                 plans.append(plan)
             if (root / "STOP").exists() or game_day(clock or dt.datetime.now(dt.timezone.utc)) != day:

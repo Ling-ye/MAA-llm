@@ -12,6 +12,79 @@ import azur_workflow
 from azur_cloud import ScreenTimeout
 
 
+class MillRotationTests(unittest.TestCase):
+    plan = hp.Production(hp.MILL,"磨坊",hp.MILL_RECIPES,400,True)
+
+    def test_rotation_covers_six_recipes_and_rejects_salt(self):
+        from datetime import date, timedelta
+        first = set()
+        for i in range(6):
+            day = (date(2026,12,30)+timedelta(days=i)).isoformat()
+            order = hp.mill_order(self.plan.priority,day,[])
+            first.add(order[0])
+            self.assertEqual(hp.mill_order(self.plan.priority,day,[{"recipe":order[0]}]),order[1:]+order[:1])
+        self.assertEqual(first,{"面粉","新月薯泥","狼椒粉","红茄酱","玉米粉","派派粉"})
+        self.assertIn("优质派派粉",hp.ALIASES["派派粉"])
+        with self.assertRaises(ValueError):
+            hp.validate_station(hp.replace(self.plan,priority=(*self.plan.priority,"盐")))
+
+    def test_depleted_and_unreadable_recipes_do_not_prevent_other_verified_recipes(self):
+        day="2027-01-02"
+        first,second,third,*_=hp.mill_order(self.plan.priority,day,[])
+        client=Mock()
+        selected=Mock(native=True,batches=1,recipe=third)
+        skipped={}
+        with (patch.object(hp,"pick_recipe",side_effect=[
+                hp.RecipeUnreadable("unreadable"),("second",None),("third",selected)]),
+              patch.object(hp,"confirmed_building",return_value=True),patch.object(hp,"rows",return_value=[])):
+            self.assertEqual(hp.next_mill_recipe(client,"first",self.plan,day,[],skipped),("third",selected))
+        self.assertEqual(skipped,{first:"recipe_unreadable",second:"material_limit"})
+        client.click.assert_not_called()
+
+    def test_fill_free_slots_only_and_preserve_short_batches(self):
+        from runner import game_day
+        day=game_day()
+        client=Mock()
+        slots={0:(2,99),1:None,2:None,3:None}
+        stock={k:500 for k in self.plan.priority}
+        order=hp.mill_order(self.plan.priority,day,[])
+        stock[order[0]]=14
+        def quote(im,plan,recipe,**kw):
+            n=1 if im=="unit" else pending[1]
+            return hp.Quote(recipe,n,stock[recipe],1,(100,100),None,(1,1),None,None,((stock[recipe],1),),True)
+        pending=[]
+        def quantity(client,frame,plan,recipe,batch):
+            pending[:]=[recipe,batch]
+            return "ready"
+        def click(point):
+            recipe,amount=pending
+            stock[recipe]-=amount
+            slots[next(i for i in slots if slots[i] is None)]=(0,amount)
+        def wait(check,**kw):
+            self.assertTrue(check("after"))
+            return "after"
+        client.frame.return_value="ready"
+        client.click.side_effect=click
+        client.wait.side_effect=wait
+        with (tempfile.TemporaryDirectory() as tmp,patch("azur.state.frame_file"),patch.object(hp,"frame_file"),
+              patch.object(hp,"queue_layout",side_effect=lambda f:dict(slots)),
+              patch.object(hp,"pick_recipe",side_effect=lambda c,f,p,previous,still_needed:(f,quote("unit",p,previous))),
+              patch.object(hp,"stock_one",return_value="unit"),patch.object(hp,"native_quote",side_effect=quote),
+              patch.object(hp,"native_quantity",side_effect=quantity),patch.object(hp,"close_producer")):
+            j=Journal("daily-"+day,Path(tmp))
+            result=hp.native_jobs(client,j,hp.MILL,self.plan,"ready",None)
+            self.assertEqual(result["by_recipe"],dict(zip(order,[14,100,100])))
+            self.assertEqual(result["reason"],"queue_full")
+            self.assertEqual(slots[0],(2,99))
+            self.assertEqual(result["produced"],0)
+            hp.native_jobs(client,j,hp.MILL,self.plan,"ready",None)
+            self.assertEqual(client.click.call_count,3)
+            j.save("home-mill/job-3",status="pending")
+            with self.assertRaises(RuntimeError):
+                hp.native_jobs(client,j,hp.MILL,self.plan,"ready",None)
+            self.assertEqual(client.click.call_count,3)
+
+
 class CropBagTests(unittest.TestCase):
     def test_crop_empty_caption_needs_both_phrases(self):
         from azur import home_crops as crops

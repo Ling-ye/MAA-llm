@@ -237,7 +237,7 @@ class ScheduledDailyTests(unittest.TestCase):
             ready = self.step("next")[0]
             self.assertEqual(ready["game"], game)
             if game == "azur":
-                self.assertTrue(any("大地图找奇波蛋" in line for line in ready["manual_checklist"]))
+                self.assertNotIn("奇波蛋", "".join(ready["manual_checklist"]))
                 self.assertIn("weapon-dungeon", ready["manual_checklist"][0])
                 for name in ("home-shop", "home-refill-seeds", "home-feed-bobo", "不制作"):
                     self.assertIn(name, " ".join(ready["manual_checklist"]))

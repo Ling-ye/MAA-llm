@@ -21,6 +21,7 @@ EDITOR = (730, 120, 1870, 1040)
 RECIPE_LIST = (490, 230, 1205, 916)
 CONFIRM = (375, 278, 1560, 892)
 MILL_NAMES = ("派派粉", "红茄酱", "玉米粉", "面粉")
+MILL_RECIPES = ("面粉", "新月薯泥", "狼椒粉", "红茄酱", "玉米粉", "派派粉")
 PRODUCT = "灵角摆饰"
 SMALL_COOKIE = "小份波波饼"
 DETAIL_TITLE = (1240,169,1730,255)
@@ -31,9 +32,10 @@ MAXIMUM = (1638,800,1689,864)
 START = (1512,867,1682,929)
 QUEUE = (190,542,450,957)
 MAX_NATIVE_BATCH = 100
-ALIASES = {SMALL_COOKIE: (SMALL_COOKIE,"普通"+SMALL_COOKIE), "面粉":("金麦面粉","普通金麦面粉"),
-           "派派粉":("派派粉","普通派派粉"),"红茄酱":("红茄酱","普通红茄酱","优质红茄酱"),
-           "玉米粉":("玉米粉","普通玉米粉"),PRODUCT:(PRODUCT,"普通"+PRODUCT)}
+ALIASES = {SMALL_COOKIE: (SMALL_COOKIE,"普通"+SMALL_COOKIE), PRODUCT:(PRODUCT,"普通"+PRODUCT)}
+for _recipe in MILL_RECIPES:
+    _name = "金麦面粉" if _recipe == "面粉" else _recipe
+    ALIASES[_recipe] = (_name, "普通"+_name, "优质"+_name)
 
 PROHIBITED = ("付费", "充值", "星珀", "源晶", "立即完成", "快速完成", "购买材料",
               "自动购买", "自动补足", "自动替代", "替代材料")
@@ -45,6 +47,7 @@ class Production:
     building: str
     priority: tuple
     quantity: int
+    rotate_recipes: bool = False
 
 
 def policies(path=None):
@@ -59,10 +62,15 @@ def policies(path=None):
         spec=data[fields]
         order=spec["priority"]
         quantity=spec["quantity"]
+        rotate=spec.get("rotate_recipes", False)
+        if type(rotate) is not bool or (rotate and key != MILL):
+            raise ValueError("Only the mill supports recipe rotation")
+        if rotate:
+            names=set(MILL_RECIPES)
         if (not isinstance(order,list) or len(order)!=len(names) or set(order)!=names
                 or spec["building"] not in buildings or type(quantity) is not int or not 1<=quantity<=400):
             raise ValueError("Invalid station, recipe or production quantity")
-        plans[key]=Production(key,spec["building"],tuple(order),quantity)
+        plans[key]=Production(key,spec["building"],tuple(order),quantity,rotate)
     return plans
 
 
@@ -644,10 +652,14 @@ def production_progress(journal, plan, recipe, jobs, reason=None, frame=None, **
         evidence = journal.root/"evidence"/"azur"/f"production-review-{uuid4().hex}.png"
         frame_file(frame,evidence)
         details["evidence"] = str(evidence)
+    if plan.rotate_recipes:
+        details["by_recipe"] = {name: sum(j["quantity"] for j in jobs if j["recipe"] == name)
+                                for name in plan.priority if any(j["recipe"] == name for j in jobs)}
+        recipe = None
     return journal.save(plan.key, status=status, recipe=recipe, building=plan.building,
                         quantity=quantity, produced=produced, requested=plan.quantity,
                         remaining=plan.quantity-quantity, reason=reason, **details,
-                        jobs=[{k:v for k,v in job.items() if k in ("quantity","slot","evidence")} for job in jobs])
+                        jobs=[{k:v for k,v in job.items() if k in ("recipe","quantity","slot","evidence")} for job in jobs])
 
 
 def after_materials(before, rates, batch):
@@ -658,26 +670,61 @@ def after_materials(before, rates, batch):
 
 
 def validate_station(plan):
-    stations = {COOK_KEY: ("烹饪锅", (SMALL_COOKIE,)), MILL: ("磨坊", MILL_NAMES), WORKSHOP: ("工作室", (PRODUCT,))}
+    stations = {COOK_KEY: ("烹饪锅", (SMALL_COOKIE,)), MILL: ("磨坊", MILL_RECIPES), WORKSHOP: ("工作室", (PRODUCT,))}
+    if plan.rotate_recipes and (plan.key != MILL or set(plan.priority) != set(MILL_RECIPES)
+                                or len(plan.priority) != len(MILL_RECIPES)):
+        raise ValueError("Unsupported mill rotation")
     if (plan.key not in stations or plan.building != stations[plan.key][0]
             or not plan.priority or not set(plan.priority).issubset(stations[plan.key][1])):
         raise ValueError("Unapproved production station or recipe. Cooking is limited to Bobo cookies")
 
 
+def mill_order(priority, day, jobs):
+    """Prefer unrepresented recipes, rotating the first slot at each CN reset."""
+    from datetime import date
+    offset = date.fromisoformat(day).toordinal() % len(priority)
+    ordered = priority[offset:] + priority[:offset]
+    return sorted(ordered, key=lambda name: sum(job["recipe"] == name for job in jobs))
+
+
+def next_mill_recipe(client, frame, plan, day, jobs, skipped):
+    for recipe in mill_order(plan.priority, day, jobs):
+        if recipe in skipped:
+            continue
+        try:
+            frame, selected = pick_recipe(client,frame,plan,previous=recipe,still_needed=1)
+        except RecipeUnreadable:
+            frame = client.frame()
+            if not confirmed_building(frame,plan) or not safe(rows(frame,EDITOR)):
+                raise
+            skipped[recipe] = "recipe_unreadable"
+            continue
+        if selected and selected.native and selected.recipe == recipe and selected.batches == 1:
+            return frame, selected
+        skipped[recipe] = "material_limit" if selected is None else "recipe_unreadable"
+    return frame, None
+
+
 def native_jobs(client,journal,key,plan,frame,initial):
     validate_station(plan)
-    if key != plan.key or initial.recipe not in plan.priority:
+    if key != plan.key or (not plan.rotate_recipes and initial.recipe not in plan.priority):
         raise ValueError("Selected recipe does not belong to this station")
     prefix=key+"/job-"
     records=station_jobs(journal,plan)
-    if any(job["recipe"] != initial.recipe for job in records):
+    if not plan.rotate_recipes and any(job["recipe"] != initial.recipe for job in records):
         raise RuntimeError("Recorded queue uses a different recipe")
     total=sum(r["quantity"] for r in records)
-    recipe=initial.recipe
+    recipe=None if plan.rotate_recipes else initial.recipe
+    skipped={}
+    if plan.rotate_recipes:
+        from runner import game_day
+        day = journal.path.stem.removeprefix("daily-")
+        if day != game_day():
+            raise RuntimeError("Mill review belongs to another game day")
     reason=None
     details={}
     def read_slots(im):
-        if key in (WORKSHOP, COOK_KEY):
+        if key in (WORKSHOP, COOK_KEY) or plan.rotate_recipes:
             layout = queue_layout(im)
             if layout is None:
                 return None, None
@@ -692,7 +739,7 @@ def native_jobs(client,journal,key,plan,frame,initial):
             break
         if idle+len(visible)!=4:
             raise RuntimeError("Could not identify all four production slots")
-        if key!=WORKSHOP:
+        if key!=WORKSHOP and not plan.rotate_recipes:
             matched={rec["slot"]:rec["quantity"] for rec in records}
             if any(matched.get(slot)!=amount for slot,(_,amount) in visible.items()):
                 raise RuntimeError("Station contains production without a matching same-day receipt")
@@ -700,7 +747,16 @@ def native_jobs(client,journal,key,plan,frame,initial):
             reason="awaiting_collection" if all(done==size for done,size in visible.values()) else "queue_full"
             details={"occupied_slots":len(visible),"free_slots":0}
             break
-        current=native_quote(frame,plan,recipe,require_start=False)
+        if plan.rotate_recipes:
+            if game_day() != day:
+                raise RuntimeError("Game day changed while checking mill recipes")
+            frame,current=next_mill_recipe(client,frame,plan,day,records,skipped)
+            if not current:
+                reason="recipe_unreadable" if "recipe_unreadable" in skipped.values() else "material_limit"
+                break
+            recipe=current.recipe
+        else:
+            current=native_quote(frame,plan,recipe,require_start=False)
         if current is None:
             reason="recipe_unreadable"
             break
@@ -710,7 +766,7 @@ def native_jobs(client,journal,key,plan,frame,initial):
             reason="recipe_unreadable"
             break
         left=plan.quantity-total
-        if key!=WORKSHOP and unit_quote.limit<left:
+        if key!=WORKSHOP and not plan.rotate_recipes and unit_quote.limit<left:
             raise RuntimeError("Remaining raw material no longer covers the requested order")
         batch=min(left, MAX_NATIVE_BATCH, unit_quote.limit)
         if batch == 0:
@@ -727,6 +783,9 @@ def native_jobs(client,journal,key,plan,frame,initial):
         q=native_quote(before,plan,recipe,expected_material=scaled_materials(unit_quote,batch))
         rates=tuple(required for _,required in unit_quote.material)
         original,slots=read_slots(before)
+        if plan.rotate_recipes and (original is None or
+                {i:q[1] for i,q in original.items()} != {i:q[1] for i,q in visible.items()}):
+            raise RuntimeError("Mill slots changed while selecting a recipe")
         if key==WORKSHOP and (q is None or original is None):
             def readable(im):
                 nonlocal before,q,original,slots
@@ -756,6 +815,8 @@ def native_jobs(client,journal,key,plan,frame,initial):
         def submit_job():
             from pathlib import Path
             folder=Path(journal.rows[job]["evidence"])
+            if plan.rotate_recipes and game_day()!=day:
+                raise RuntimeError("Game day changed before mill submission")
             client.click(q.start)
             def observed(im):
                 expected=after_materials(q,rates,batch)
@@ -785,6 +846,8 @@ def native_jobs(client,journal,key,plan,frame,initial):
             details = {"available_units": 0, "materials": [
                 (n-rate*batch, rate) for n,rate in unit_quote.material]}
             break
+    if plan.rotate_recipes:
+        details["skipped_recipes"]=skipped
     result=production_progress(journal,plan,recipe,records,reason,frame=frame,**details)
     close_producer(client,plan)
     return result
@@ -927,7 +990,7 @@ def produce_order(client, journal, plan):
         raise
     if not jobs:
         busy=stable_busy_slots(client,plan,frame)
-        required=1 if key==WORKSHOP else (plan.quantity+MAX_NATIVE_BATCH-1)//MAX_NATIVE_BATCH
+        required=1 if key==WORKSHOP or plan.rotate_recipes else (plan.quantity+MAX_NATIVE_BATCH-1)//MAX_NATIVE_BATCH
         if busy and 4-len(busy[1])<required:
             from project_paths import runtime_root
             from uuid import uuid4
@@ -940,6 +1003,8 @@ def produce_order(client, journal, plan):
                                 evidence=str(evidence))
             close_producer(client,plan)
             return result
+    if plan.rotate_recipes:
+        return native_jobs(client,journal,key,plan,frame,None)
     recipes={job["recipe"] for job in jobs}
     if len(recipes)>1:
         raise RuntimeError("Existing jobs do not match one configured recipe")
@@ -1015,6 +1080,9 @@ def produce_order(client, journal, plan):
 
 def checklist(row, name):
     status=row.get("status")
+    if row.get("by_recipe"):
+        items="、".join(f"{k} × {v}" for k,v in row["by_recipe"].items())
+        return f"{name}：已排产 {row['quantity']} 份（{items}），入库另核"
     if status=="skipped_busy":
         return f"{name}：已有 {row['occupied_slots']}/4 槽生产或排队，正常跳过，本轮未新增"
     reasons={"material_limit":"材料不足", "queue_full":"队列已满", "awaiting_collection":"槽位已完成，等待收取",

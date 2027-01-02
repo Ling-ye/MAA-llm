@@ -383,7 +383,6 @@ def claim(root, data, config, policy, now, request, version, *, observe=batch.in
                     "先核同日武备和旧经验本回执，受保护记录不重放。只打当日武备获取 V，"
                     "原初之流严格大于 200，三倍一次。不得以经验本替代。")
                 if review.get("exploration_paused"):
-                    route["manual_checklist"] = [s for s in route["manual_checklist"] if not s.startswith("大地图")]
                     route["daily_flags"] = ["--while-exploration-paused"]
                 if review.get("seed_route", {}).get("strategy") == "pause_purchases":
                     route.pop("seed_command", None)
