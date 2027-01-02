@@ -6,7 +6,7 @@ import time
 import uuid
 from pathlib import Path
 
-from endfield_cloud import controller, capture, shared_root
+from endfield_cloud import controller, capture, shared_root, window, window_pid
 from endfield_mxu_basic import digest, match_review
 from maa_source import checkout, verify
 from project_paths import require_execution
@@ -64,6 +64,39 @@ def read_form(frame, ocr):
     return result
 
 
+def overflow_session():
+    """Only this operation may reuse the scheduled verified retained desktop."""
+    from endfield_daily_scope import enabled
+    from gf2_locked import guest_host_session
+    from project_paths import settings
+    from workflow import cloud_windows_sessions, windows_sessions
+    if not enabled("retained_overflow") or settings().get("cloud_desktop") != "verified-rdp":
+        return cloud_windows_sessions()
+    state = guest_host_session()
+    if state["state"] not in ("locked","disconnected"):
+        return cloud_windows_sessions()
+    from scheduled_daily import check_background_cloud_launch
+    _, caller, shell = windows_sessions()
+    check_background_cloud_launch()
+    if (not shell or not caller or state["id"] != caller or guest_host_session() != state
+            or windows_sessions()[1:] != (caller,shell)):
+        raise ValueError("Retained session changed during overflow review")
+    return caller, caller, shell
+
+
+def checked_window(src):
+    from workflow import observe_handoff
+    from gf2_locked import guest_host_session
+    state = guest_host_session()
+    handoff = observe_handoff("endfield",sessions=overflow_session)
+    hwnd = window(src)
+    pid = window_pid(hwnd)
+    if (handoff["status"] != "clear" or guest_host_session() != state
+            or [p["pid"] for p in handoff["processes"] if p["name"].lower()=="maaend-cloud"] != [pid]):
+        raise ValueError("Another game, worker or desktop owns the session")
+    return (hwnd,pid),state
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("action", choices=("open", "quantity", "buy", "verify"))
@@ -80,11 +113,13 @@ def main():
     a = p.parse_args()
     root = shared_root()
     require_execution("endfield")
-    verify("endfield")
-    from workflow import observe_handoff
+    src = verify("endfield")
+    import os
+    os.environ["MAAFW_BINARY_PATH"] = str(src/"deps/bin")
+    from maa.toolkit import Toolkit
+    Toolkit.init_option(str(root/"cache/endfield-cloud"))
     with exclusive_lock(root/"state/workflow-serial.lock"), exclusive_lock(root/"state/pipeline.lock"):
-        if observe_handoff("endfield")["status"] != "clear":
-            raise ValueError("Another game or worker owns the session")
+        binding = checked_window(src)
         day = game_day()
         receipt = root/"state"/f"endfield-cloud-{day}-valley-overflow.attempt.json"
         if receipt.exists() and a.action != "verify":
@@ -95,7 +130,7 @@ def main():
             raise ValueError("Reviewed control required")
         x,y = a.xy or (None,None)
         run = root/"runs"/("endfield-valley-overflow-"+uuid.uuid4().hex)
-        ctl = controller(checkout("endfield"))
+        ctl = controller(src,expected_window=binding[0])
         before = capture(ctl,run/"before.png")
         match_review(before,frame)
         if a.action == "verify":
@@ -149,8 +184,9 @@ def main():
                  "before_sha256":digest(before),"shelf_sha256":digest(shelf),"run":str(run)}
             with receipt.open("x",encoding="utf8") as file:
                 json.dump(row,file,ensure_ascii=False)
-        if game_day()!=day or (root/"STOP").exists():
-            raise RuntimeError("STOP or game day changed")
+        if checked_window(src)!=binding or game_day()!=day or (root/"STOP").exists():
+            raise RuntimeError("Window, session, STOP or game day changed")
+        match_review(capture(ctl,run/"final-check.png"),before)
         clicked=ctl.post_click(x,y).wait().succeeded
         time.sleep(1.4)
         after=capture(ctl,run/"after.png")

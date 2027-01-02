@@ -609,6 +609,10 @@ def inspect_cargo(root, src, node, reference, cell, *, search_blue_iron=False, r
               "before":str(before), "detail":str(held), "screen":str(after)}
     if search_blue_iron:
         report["layout"]="scrolled_blue_iron"
+    else:
+        from endfield_daily_scope import enabled
+        if enabled("sandleaf_only"):
+            report["layout"]="sandleaf_powder"
     if recheck_pack:
         report["unsubmitted_pack_sha256"]=recheck_pack
     atomic_json(folder/"inspection.json",report)
@@ -620,6 +624,9 @@ def inspect_cargo(root, src, node, reference, cell, *, search_blue_iron=False, r
 def search_material(root,src,node,reference):
     from endfield_valley_transfer import NODES,WULING
     from endfield_cargo_review import inspect_saved
+    from endfield_daily_scope import enabled
+    if enabled("sandleaf_only"):
+        raise ValueError("Use inspect-cargo --cell on the reviewed 砂叶粉末 card only")
     if node in NODES:
         expected,cells="精选荞愈胶囊",((1,1),(2,1),(5,1))
     elif node in WULING:
@@ -737,6 +744,10 @@ def submit_depot(root, src, node, frame):
         raise ValueError("Missing verified regional tail review")
     stage = record["status"]
     from endfield_daily_scope import enabled
+    if enabled("sandleaf_only"):
+        from endfield_valley_transfer import powder_cargo
+        if not powder_cargo(review) or not enabled("quick_transfer"):
+            raise ValueError("Only a reviewed full box of 砂叶粉末 and white quick transfer are permitted")
     if stage == "manual_transfer_reserved" and enabled("quick_transfer"):
         quick_quote(review)
     entry, override = DEPOT_SUBMIT[stage]

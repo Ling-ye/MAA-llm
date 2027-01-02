@@ -17,7 +17,7 @@ def reconcile(labels, capacity):
     quantity, remainder = divmod(capacity, volume)
     if card != detail:
         status = "stock_conflict"
-    elif remainder or not 1 <= quantity <= 6000:
+    elif remainder or not 1 <= quantity <= (14000 if name == "砂叶粉末" and volume == 1 else 6000):
         status = "invalid_quantity"
     elif card < quantity:
         status = "low_stock"
@@ -128,6 +128,21 @@ def read_regions(frame, boxes, recognize):
     return labels
 
 
+def read_powder(path, cell):
+    """Match the held card, its unit volume and the separate local stock in the tooltip."""
+    from daily_vision import Frame
+    column,row = cell
+    if not (1 <= column <= 5 and 1 <= row <= 4):
+        raise ValueError("Need a complete visible material card")
+    f=Frame(path.read_bytes(),"endfield")
+    dx,dy=(column-1)*74,(row-1)*112
+    title=f.one("砂叶粉末",(135+dx,10,210+dx,270),.95)
+    stock=f.one(r"本地仓储\d{1,5}",(165+dx,title.center[1]+407,275+dx,title.center[1]+440),.95)
+    listed=f.one(r"\d{1,5}",(50+dx,222+dy,112+dx,247+dy),.93)
+    volume=f.read((61+dx,190+dy,80+dx,212+dy),r"1",scales=(3,4))
+    return [title.text,listed.text,stock.text.removeprefix("本地仓储"),volume]
+
+
 def inspect_saved(root, review, recognize=None):
     from PIL import Image
     from endfield_cloud_regions import cargo_unchanged
@@ -157,7 +172,12 @@ def inspect_saved(root, review, recognize=None):
     with Image.open(folder/"detail.png") as frame:
         if frame.size != (1280,720):
             raise ValueError("Unexpected material screenshot size")
-        if record.get("layout") == "scrolled_blue_iron":
+        if record.get("layout") == "sandleaf_powder":
+            from endfield_valley_transfer import BOX_VOLUMES
+            if record["capacity"] != BOX_VOLUMES[record["node"]]:
+                raise ValueError("Powder box capacity and depot differ")
+            labels = read_powder(folder/"detail.png",record["cell"])
+        elif record.get("layout") == "scrolled_blue_iron":
             from endfield_cargo_scroll import read_scrolled_blue
             if record["node"] not in NODES:
                 raise ValueError("Scrolled material search is Valley-only")
@@ -176,6 +196,8 @@ def check_reservation(root, frame):
     """Bind the offline result to the reviewed live tooltip, not a different depot."""
     detail = contained(root, frame["supporting_evidence"]["item_identity"]["path"])
     if not detail.parent.name.startswith("cargo-inspection-"):
+        if frame.get("item_name") == "砂叶粉末":
+            raise ValueError("Powder requires a bound material inspection")
         return  # Original supervised screenshots have their own review path.
     result = frame.get("cargo_check")
     if not isinstance(result, dict) or result.get("status") != "consistent":
@@ -183,6 +205,9 @@ def check_reservation(root, frame):
     manifest = detail.with_name("inspection.json")
     raw = manifest.read_bytes()
     record = json.loads(raw)
+    if frame.get("item_name") == "砂叶粉末" and (
+            record.get("layout") != "sandleaf_powder" or inspect_saved(root,manifest) != result):
+        raise ValueError("Recheck the original powder card and tooltip")
     if (detail.name != "detail.png" or manifest.parent.parent != (Path(root)/"runs").resolve()
             or sha(raw) != result.get("inspection_sha256")
             or result.get("hashes_bound_at_capture") is not True

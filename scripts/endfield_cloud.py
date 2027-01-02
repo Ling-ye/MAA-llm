@@ -193,6 +193,9 @@ def request(step, index, review=None):
         if step == "elastic-buy":
             override.update(stockpile.slider_patch())
         if step == "dijiang-cabins":
+            from endfield_daily_scope import enabled, growth_options
+            if enabled("growth_all_materials"):
+                override.update(growth_options(checkout("endfield")))
             # A stalled stream must not receive the upstream default of 100 Escape presses.
             override["__ScenePrivateAnyExit"] = {"max_hit": 6}
             override.update(navigation.teleport_patch())

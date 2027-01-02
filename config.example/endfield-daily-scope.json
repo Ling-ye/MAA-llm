@@ -1,5 +1,8 @@
 {
   "all_cultural": false,
   "outpost_trading": false,
-  "quick_transfer": false
+  "quick_transfer": false,
+  "growth_all_materials": false,
+  "sandleaf_only": false,
+  "retained_overflow": false
 }

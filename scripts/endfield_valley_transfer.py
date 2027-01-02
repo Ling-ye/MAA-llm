@@ -10,6 +10,9 @@ ROOT = runtime_root()
 NODES = {"OriginiumSciencePark": "源石研究园", "OriginLodespring": "矿脉源区", "PowerPlateau": "供能高地"}
 WULING = {"WulingCity": "武陵城", "TestArea": "试验园区"}
 ITEMS = {"精选荞愈胶囊", "蓝铁装备原件"}
+POWDER = "砂叶粉末"
+BOX_VOLUMES = {"OriginiumSciencePark":8000, "OriginLodespring":13000, "PowerPlateau":14000,
+               "WulingCity":9000, "TestArea":12000}
 VERSION = "v3.1.0"
 OPEN = ("manual_fill_reserved", "manual_pack_reserved", "quote_recorded", "manual_transfer_reserved")
 
@@ -64,14 +67,25 @@ def check_frame(root, frame, node, moment, fresh=False, transport="pc"):
     return frame
 
 
+def powder_cargo(frame):
+    return (frame.get("controller")=="CloudWeb" and frame.get("item_name")==POWDER
+            and frame.get("item_volume")==1 and frame.get("node") in BOX_VOLUMES
+            and frame.get("capacity")==BOX_VOLUMES[frame["node"]]
+            and frame.get("quantity")==frame["capacity"])
+
+
 def cargo(frame):
     item = frame.get("item_name")
+    powder = powder_cargo(frame)
     selected = item in ITEMS if frame.get("region") == "valleyiv" else isinstance(item, str) and bool(item.strip())
+    if item == POWDER:
+        selected = powder
     e.need(selected and frame.get("item_hover_verified") is True, "material identity not confirmed by hover")
     e.need(frame.get("quantity_and_stock_same_item") is True, "quantity/stock not bound to the selected material")
     for key in ("quantity", "stock_quantity", "capacity", "item_volume"):
         e.need(e.integer(frame.get(key)), "missing numeric cargo/stock information")
-    e.need(1 <= frame["quantity"] <= 6000 and 1 <= frame["capacity"] <= 100000 and frame["item_volume"] >= 1,
+    e.need(1 <= frame["quantity"] <= (frame["capacity"] if powder else 6000)
+           and 1 <= frame["capacity"] <= 100000 and frame["item_volume"] >= 1,
            "cargo exceeds the reviewed limits")
     e.need(frame["quantity"] * frame["item_volume"] == frame["capacity"], "cargo is not exactly full; do not refill/retry")
     e.need("item_identity" in frame.get("supporting_evidence", {}), "material hover evidence required")
@@ -497,10 +511,48 @@ def status(root=ROOT, node=None, moment=None):
     return {"game":"endfield","game_day":day(moment),"nodes":rows,"live_state_checked":False}
 
 
+def verify_unsubmitted_fill(root, target, record, frame, moment):
+    """A cancelled selection can end as low stock, never as a successful shipment."""
+    from daily_vision import Frame
+    from endfield_daily import empty_tail_list
+    from endfield_cargo_review import read_powder
+    from endfield_daily_scope import enabled
+    node=record["node"]
+    e.need(enabled("sandleaf_only") and record["transport"]=="cloud"
+           and record["status"]=="manual_fill_reserved"
+           and [r["action"] for r in record["events"]]==["reserve-fill"]
+           and record["latest"]["order_state"]=="empty_box"
+           and record["events"][0]["evidence"]==record["latest"]
+           and frame.get("previous_sha256")==e.sha(target.read_bytes())
+           and frame.get("order_state")=="low_stock" and frame.get("item_name")==POWDER
+           and frame.get("no_submission_reviewed") is True
+           and not any((root/"state").glob(f"endfield-cloud-depot-{day(moment)}-{node}-*")),
+           "Only a reviewed selection without any pack or transfer attempt can close as low stock")
+    legacy_guard(root,node,moment)
+    images=frame["supporting_evidence"]
+    def original(shot):
+        p=e.contained(root,shot["path"])
+        e.need(abs(p.stat().st_mtime-e.stamp(shot["captured_at"]).timestamp())<1
+               and e.stamp(record["events"][0]["at"])<e.stamp(shot["captured_at"]),
+               "Need original evidence after the selection")
+        return p
+    empty_tail_list(original(images["transfer_list"]),"tail-"+frame["region"])
+    overview=Frame(original(images["node_selection"]).read_bytes(),"endfield")
+    x=overview.one(frame["node_name"],(30,220,1100,315)).center[0]
+    overview.one(".*装箱设备已就绪.*",(x-40,493,x+210,556))
+    overview.one("货物装箱",(x-40,558,x+210,623))
+    empty=Frame(original(images["empty_box"]).read_bytes(),"endfield")
+    empty.read((1187,104,1249,134),f"[O0]/{BOX_VOLUMES[node]}",scales=(3,4))
+    empty.one("选择要放入的货物",(140,610,375,678))
+    name,stock,local,volume=read_powder(original(frame["evidence"]),frame["cell"])
+    e.need(name==POWDER and volume=="1" and stock==local and int(stock)==frame["stock_quantity"]
+           and int(stock)<BOX_VOLUMES[node],"Powder stock does not prove a shortfall")
+
+
 def record(root,node,action,review=None,base=None,game_exe=None,reason=None,moment=None,inspect=e.current_window,transport="pc"):
     moment=moment or now();target=path(root,node,moment)
     with e.pipeline_lock(root):
-        updating=action in ("refresh-fill","record-quote","reserve-transfer","verify","mark-unknown")
+        updating=action in ("refresh-fill","record-quote","reserve-transfer","verify","mark-unknown","review-unsubmitted-fill")
         if transport == "cloud" and action == "reserve" and target.exists():
             updating = True
         if updating:
@@ -556,6 +608,9 @@ def record(root,node,action,review=None,base=None,game_exe=None,reason=None,mome
                             "replenishment proof changed after the quote")
                 if transport == "cloud":
                     from endfield_daily_scope import enabled
+                    if enabled("sandleaf_only"):
+                        e.need(powder_cargo(frame) and enabled("quick_transfer"),
+                               "Only 砂叶粉末 full boxes for white quick transfer are authorized")
                     if frame["order_state"] == "quoted_unpublished" and enabled("quick_transfer"):
                         from endfield_cloud_regions import quick_quote
                         quick_quote(frame, r["latest"] if action == "reserve-transfer" else None)
@@ -627,6 +682,10 @@ def record(root,node,action,review=None,base=None,game_exe=None,reason=None,mome
                     if quote and frame.get("deposit_observed") is True:
                         e.need(frame.get("deposit_amount") == quote["deposit"], "Posted deposit differs from the reviewed quote")
                 r["status"]="manual_transferred_pending" if action=="verify" else "already_transferred_observed"
+            elif action=="review-unsubmitted-fill":
+                e.need(transport=="cloud" and frame.get("blocked_reason"),"Require cloud shortfall review")
+                verify_unsubmitted_fill(root,target,r,frame,moment)
+                r["status"]="blocked_observed"
             elif action=="observe-blocked":
                 e.need(frame.get("order_state") in ("low_stock","partially_packed","unknown"),"explicit blocked order state required")
                 e.need(isinstance(frame.get("blocked_reason"),str) and frame["blocked_reason"].strip(),"blocked reason required")
@@ -641,7 +700,7 @@ def record(root,node,action,review=None,base=None,game_exe=None,reason=None,mome
 def main(argv=None):
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--transport",choices=("pc","cloud"),default="pc");parser.add_argument('--node',choices=tuple(NODES | WULING));m=parser.add_mutually_exclusive_group()
-    actions=('status','reserve-fill','refresh-fill','reserve','record-quote','reserve-transfer','verify','observe','observe-blocked','mark-unknown','execute')
+    actions=('status','reserve-fill','refresh-fill','reserve','record-quote','reserve-transfer','verify','observe','observe-blocked','review-unsubmitted-fill','mark-unknown','execute')
     for action in actions:m.add_argument('--'+action,action='store_true')
     parser.add_argument('--review',type=Path);parser.add_argument('--base',type=Path);parser.add_argument('--game-exe',type=Path);parser.add_argument('--reason')
     args=parser.parse_args(argv)
