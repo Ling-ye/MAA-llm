@@ -806,7 +806,8 @@ def independent_field_result(root, day, candidate, step, *, shelf_observation=Fa
     if pending_only and (monitoring or step!=collect.STEP):
         return False
     if not pending_only and not shelf_observation and not separate_reward(step) and (monitoring or not (
-            step in {"elastic-sell", "elastic-buy", "outpost-trading", navigation.MONITORING, "currency-highest", "dijiang-cabins"} or
+            step in {"elastic-sell", "elastic-buy", "outpost-trading", navigation.MONITORING,
+                     "currency-highest", "dijiang-cabins", "recover-activity-rewards"} or
             step.startswith("transfer-") and any(step in g for g in groups().values()))):
         return False
     if (not pending_only and navigation.retry_file(candidate).exists()) or navigation.maps_file(candidate).exists():

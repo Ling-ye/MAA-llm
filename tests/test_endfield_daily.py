@@ -150,7 +150,8 @@ class WeeklyPipelineTests(unittest.TestCase):
             def separate(step):
                 return cloud.independent_field_result(root, self.day, original, step)
             save()
-            for step in ("credit-review", "weekly-rewards", "signin-mail", "elastic-sell"):
+            for step in ("credit-review", "weekly-rewards", "signin-mail", "elastic-sell",
+                         "dijiang-cabins", "recover-activity-rewards"):
                 self.assertTrue(separate(step))
             for step in ("auto-collect", "gift-unknown"):
                 self.assertFalse(separate(step))
@@ -160,6 +161,7 @@ class WeeklyPipelineTests(unittest.TestCase):
                 row["status"] = state
                 save()
                 self.assertFalse(separate("weekly-rewards"))
+                self.assertFalse(separate("recover-activity-rewards"))
             row["status"] = "failed"
             save()
             trace.write_text("")
