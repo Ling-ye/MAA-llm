@@ -819,7 +819,8 @@ def submit_depot(root, src, node, frame):
         if stage=="manual_transfer_reserved" and enabled("quick_transfer"):
             from daily_vision import Frame
             from endfield_coverage import quick_quote as read_quote
-            observed=read_quote(Frame(before.read_bytes(),"endfield"))
+            observed=read_quote(Frame(before.read_bytes(),"endfield"),
+                                original=Frame(frame.read_bytes(),"endfield"))
             quoted=review["quick_quote"]
             if observed["region"]!=review["region"] or any(observed[k]!=quoted.get(k)
                     for k in ("nominal_bid","bid_display","deposit") if k=="deposit" or quoted.get("tail") is None):

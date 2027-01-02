@@ -216,7 +216,25 @@ def clue_storage(f):
                 free_slots=cap-owned,claimed=False,allow_gift=False)
 
 
-def selected_bid(f):
+def same_integer_bid(f, original):
+    """Only reuse the unit glyph from a matching, independently recognized bid."""
+    import numpy as np
+    from daily_vision import engine
+    shown=selected_bid(original)
+    need(re.fullmatch(r"[1-9]\d万",shown),"Expected an originally verified integer bid")
+    box=(1206,169,1249,184)
+    a,b=(np.asarray(p.image.crop(box),float) for p in (f,original))
+    need(abs(a-b).mean()<.5 and a.std()>10 and np.corrcoef(a.ravel(),b.ravel())[0,1]>.999,
+         "Original bid text or unit changed")
+    digits=f.image.crop((1214,168,1230,185))
+    rows,_=engine().text_rec([np.asarray(digits.resize((digits.width*k,digits.height*k)))[:,:,::-1].copy()
+                              for k in (3,4,5)])
+    need(len(rows)==3 and all(s==shown[:-1] and score>=.96 for s,score in rows),
+         "Integer bid changed or unclear")
+    return shown
+
+
+def selected_bid(f, original=None):
     pattern = r"\d+(?:\.\d)?万"
     hits = f.find(pattern,(1181,146,1279,201),.75)
     if hits:
@@ -228,12 +246,14 @@ def selected_bid(f):
     strip = f.image.crop((1206,169,1249,184))
     crops = [np.asarray(strip.resize((strip.width*k,strip.height*k)))[:,:,::-1].copy() for k in (2,3,4)]
     rows,_ = engine().text_rec(crops)
+    if original is not None and len(rows)==3 and all(re.fullmatch(r"[1-9]\d[万方]",s) for s,_ in rows):
+        return same_integer_bid(f,original)
     need(len(rows)==3 and len({s for s,_ in rows})==1 and
          all(conf>=.85 and re.fullmatch(pattern,s) for s,conf in rows),"Ambiguous top bid")
     return rows[0][0]
 
 
-def quick_quote(f):
+def quick_quote(f, *, original=None):
     """The deposit is exact. The bid text is truncated and the final tail is still unknown."""
     f.reject_prompt()
     f.one(".+地区建设/仓储节点/调度申请",(15,7,361,62))
@@ -257,7 +277,7 @@ def quick_quote(f):
     need(exact==value.text,"Deposit OCR mismatch")
     deposit=int(value.text)
     bid,remainder=divmod(deposit*10,3)
-    shown=selected_bid(f)
+    shown=selected_bid(f,original)
     need(not remainder and shown==f"{bid//1000/10:g}万","Bid and exact deposit disagree")
     wallet=f.one(r"[\d,]+万?/[\d,]+万?",(1050,0,1260,56)).text
     cap=parse_ticket_display("region",wallet)["cap"]

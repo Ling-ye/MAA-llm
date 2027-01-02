@@ -12,6 +12,24 @@ import endfield_valley_transfer as depot
 
 
 class DailyScopeTests(unittest.TestCase):
+    def test_integer_bid_must_match_original_unit_and_three_digit_reads(self):
+        from unittest.mock import Mock
+        import endfield_coverage as coverage
+        from PIL import Image
+        f=Mock(image=Image.linear_gradient("L").convert("RGB").resize((1280,720)))
+        original=Mock(image=f.image.copy())
+        for im in (f.image,original.image):
+            im.paste("black",(1212,169,1220,183))
+        with patch.object(coverage,"selected_bid",return_value="19万"),patch("daily_vision.engine") as ocr:
+            ocr.return_value.text_rec.return_value=([("19",.99)]*3,None)
+            self.assertEqual(coverage.same_integer_bid(f,original),"19万")
+            ocr.return_value.text_rec.return_value=([("18",.99)]*3,None)
+            with self.assertRaises(depot.e.Blocked):
+                coverage.same_integer_bid(f,original)
+            original.image.paste("white",(1231,169,1248,183))
+            with self.assertRaises(depot.e.Blocked):
+                coverage.same_integer_bid(f,original)
+
     def test_finished_failed_field_routes_are_never_added_to_next_group(self):
         import json
         import endfield_collect as collect
