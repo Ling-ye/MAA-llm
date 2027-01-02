@@ -12,6 +12,20 @@ import endfield_valley_transfer as depot
 
 
 class DailyScopeTests(unittest.TestCase):
+    def test_powder_refresh_never_uses_the_packing_button(self):
+        from unittest.mock import Mock
+        from endfield_cloud_regions import powder_type_page
+        panel=Mock()
+        panel.find.return_value=[]
+        powder_type_page(panel)
+        self.assertEqual(panel.one.call_count,5)
+        panel.find.return_value=["货箱总容量"]
+        with self.assertRaises(ValueError):
+            powder_type_page(panel)
+        panel.one.side_effect=ValueError("Missing type selector title")
+        with self.assertRaises(ValueError):
+            powder_type_page(panel)
+
     def test_powder_restock_needs_two_increasing_readings_and_one_large_debit(self):
         readings=[90000,9000,81025,81025,81030,81035,81035,[0,120,150]]
         self.assertTrue(depot.powder_delta(*readings))

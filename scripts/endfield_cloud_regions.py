@@ -506,7 +506,19 @@ def cargo_unchanged(before, released):
     return True
 
 
-def inspect_cargo(root, src, node, reference, cell, *, search_blue_iron=False, recheck_pack=None):
+def powder_type_page(panel):
+    """The same caption commits an order from the packing screen. Require the type selector."""
+    panel.reject_prompt()
+    panel.one(".*仓储节点/货物装箱",(20,6,335,60))
+    panel.one("选择装箱货物类型",(21,80,220,138))
+    panel.one("大型货箱",(1160,145,1280,195))
+    panel.one("精密制品",(30,180,200,245))
+    panel.one("下一步",(1100,630,1240,700))
+    if panel.find(".*(货箱总容量|放入数量|填充至满|快速转交|开始运送|购买|支付).*"):
+        raise ValueError("Not an isolated cargo type selection")
+
+
+def inspect_cargo(root, src, node, reference, cell, *, search_blue_iron=False, recheck_pack=None, powder_type=None):
     """Hold a reviewed icon to capture its tooltip. Never select Fill or Next."""
     from uuid import uuid4
     from endfield_cloud import capture, controller, prior_attempts, window, window_pid
@@ -538,7 +550,17 @@ def inspect_cargo(root, src, node, reference, cell, *, search_blue_iron=False, r
     pid = window_pid(hwnd)
     ctl = controller(src,expected_window=(hwnd, pid))
     folder = root/"runs"/("cargo-inspection-"+uuid4().hex)
-    before = capture(ctl,folder/("initial.png" if search_blue_iron else "before.png"))
+    if powder_type:
+        from endfield_daily_scope import enabled
+        from daily_vision import Frame
+        if not enabled("sandleaf_only") or not cell or search_blue_iron or recheck_pack:
+            raise ValueError("Refresh is only for an unreserved powder inspection")
+        first = capture(ctl,folder/"type.png")
+        match_review(first,contained(root,powder_type))
+        powder_type_page(Frame(first.read_bytes(),"endfield"))
+        before=contained(root,reference)
+    else:
+        before = capture(ctl,folder/("initial.png" if search_blue_iron else "before.png"))
     match_review(before,contained(root,reference))
     from endfield_cloud_shopping import native_read
     # The gray inventory text is too small for full-screen text detection.
@@ -559,6 +581,27 @@ def inspect_cargo(root, src, node, reference, cell, *, search_blue_iron=False, r
     def inspect(frame, ocr):
         return cargo_labels([ocr(area, ".+") for area in areas])
     _, capacity = native_read(root, src, inspect, saved_screen=folder/"labels.png", recognition_only=True)
+    if powder_type:
+        from endfield_valley_transfer import BOX_VOLUMES
+        if capacity != BOX_VOLUMES[node]:
+            raise ValueError("Different depot capacity")
+        second = capture(ctl,folder/"type-confirmed.png")
+        match_review(second,first)
+        powder_type_page(Frame(second.read_bytes(),"endfield"))
+        if ((root/"STOP").exists() or day()!=day(moment) or window(src)!=hwnd or window_pid(hwnd)!=pid
+                or prior_attempts(root,day(moment),"transfer-"+node) or journal.exists()):
+            raise ValueError("Review the original inventory and session")
+        match_review(capture(ctl,folder/"type-final.png"),second)
+        if not ctl.post_click(1140,661).wait().succeeded:
+            raise RuntimeError("Inventory navigation unconfirmed")
+        time.sleep(1.0)
+        # Freeze the new list and tooltip close together before ongoing production
+        # changes the live stock. A mismatched quantity still prevents packing.
+        fresh=capture(ctl,folder/"before.png")
+        match_review(fresh,before)
+        if not cargo_unchanged(before,fresh):
+            raise ValueError("Reviewed empty box changed")
+        before=fresh
     current = capture(ctl,folder/"current.png")
     match_review(current,before)
 

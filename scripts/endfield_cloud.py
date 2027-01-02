@@ -2059,6 +2059,7 @@ def main(argv=None):
     p.add_argument("--page", choices=INSPECTION_ENTRIES)
     p.add_argument("--cell", nargs=2, type=int, metavar=("COLUMN","ROW"))
     p.add_argument("--search-material",action="store_true",help="Inspect calibrated cargo cells, never pack")
+    p.add_argument("--powder-type",type=Path,help="Reviewed type selector after returning from the same empty powder list")
     p.add_argument("--search-blue-iron", action="store_true", help="Valley empty box only: bounded read-only search for a full volume-20 card")
     p.add_argument("--recheck-pack",help="inspect-cargo only, original unsubmitted reservation file SHA-256")
     p.add_argument("--currency-count", type=int, choices=(1, 2, 3, 4))
@@ -2092,6 +2093,8 @@ def main(argv=None):
         if a.action not in exploration and (a.region is not None or a.point is not None or
                 a.limit is not None or a.locked or a.revisit or a.hazards_only):
             raise ValueError("Exploration options require an explore-* command")
+        if a.powder_type and (a.action!="inspect-cargo" or not a.cell or a.search_material or a.search_blue_iron or a.recheck_pack):
+            raise ValueError("--powder-type needs a reviewed empty list and a single cell")
         if a.search_material and (a.action!="inspect-cargo" or a.cell or a.search_blue_iron or a.recheck_pack):
             raise ValueError("Material search needs an unreserved empty cargo list")
         if a.recheck_pack is not None and (a.action != "inspect-cargo" or not a.recheck_pack):
@@ -2312,7 +2315,8 @@ def main(argv=None):
                 elif a.action == "inspect-cargo":
                     from endfield_cloud_regions import inspect_cargo
                     report = inspect_cargo(root, src, a.step.removeprefix("transfer-"), a.home_evidence, a.cell,
-                                           search_blue_iron=a.search_blue_iron, recheck_pack=a.recheck_pack)
+                                           search_blue_iron=a.search_blue_iron, recheck_pack=a.recheck_pack,
+                                           powder_type=a.powder_type)
                 elif a.action == "regional-depot-submit":
                     if not a.home_evidence or not a.step.startswith("transfer-"):
                         raise ValueError("Supply the exact reserved order frame and transfer-<node> step")
