@@ -603,6 +603,12 @@ def inspect_cargo(root, src, node, reference, cell, *, search_blue_iron=False, r
             raise ValueError("Reviewed empty box changed")
         before=fresh
     current = capture(ctl,folder/"current.png")
+    if powder_type:
+        # exFAT rounds write times to a two-second boundary. Keep the strict
+        # timestamp check and let the fresh capture's timestamp arrive.
+        delay=before.stat().st_mtime-time.time()
+        if 0 < delay <= 2:
+            time.sleep(delay+.02)
     match_review(current,before)
 
     def check():

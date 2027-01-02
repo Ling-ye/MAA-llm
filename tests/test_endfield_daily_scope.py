@@ -12,6 +12,32 @@ import endfield_valley_transfer as depot
 
 
 class DailyScopeTests(unittest.TestCase):
+    def test_finished_failed_field_routes_are_never_added_to_next_group(self):
+        import json
+        import endfield_collect as collect
+        import endfield_cloud as cloud
+        with tempfile.TemporaryDirectory() as folder, patch.object(cloud,"independent_field_result") as check:
+            root=Path(folder)
+            run=root/"runs"/"field"
+            run.mkdir(parents=True)
+            original=root/"first.json"
+            original.write_text("{}")
+            called="AutoCollectValleyIVExample1Start"
+            untouched="AutoCollectWulingExample1Start"
+            names=[called,"AutoCollectFinish","__"+called[:-5]+"Failed"]
+            (run/collect.TRACE).write_text("\n".join(json.dumps({"node":n}) for n in names))
+            data=dict(run=str(run),pending_routes=[untouched])
+            check.return_value=False
+            with self.assertRaises(ValueError):
+                collect.pending_after_terminal(root,"today",original,data)
+            check.return_value=True
+            proof=collect.pending_after_terminal(root,"today",original,data)
+            self.assertEqual(proof["incomplete"],[called])
+            self.assertNotIn("map_only",proof)
+            for pending in ([],[untouched,untouched],[called]):
+                with self.assertRaises(ValueError):
+                    collect.pending_after_terminal(root,"today",original,dict(data,pending_routes=pending))
+
     def test_powder_refresh_never_uses_the_packing_button(self):
         from unittest.mock import Mock
         from endfield_cloud_regions import powder_type_page

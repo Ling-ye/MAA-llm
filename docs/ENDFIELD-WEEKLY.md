@@ -37,6 +37,8 @@ python scripts/endfield_daily.py review-buy --stock-evidence <谷地详情> <武
 
 ### 中断后
 
+采集首批明确结束并记录个别路线失败时，先核原始请求、节点轨迹、终点图与失败图。只有这些材料能证明剩余批次从未开始，且背包仍有空位时，才可按原有 `--resume-collect` 接续。已开始的路线全部排除，失败项保留在 `incomplete` 中。不得把本次完成的批次记为整日采集成功。独立舱室仍须检查原采集控制器已结束。
+
 - 签到附件已到账、原单仅有一次领取动作且奖励弹窗还在时，可用 `endfield_cloud.py signin-dismiss --home-evidence <当前奖励弹窗> --execute` 独立关窗。原进程、原奖励图、原单均须匹配。自动切到另一封时，再用 `inspect --page signin` 查看当天原信，审计会复查到账和返回页。禁止重领。
 - 周积分已封顶但旧脚本未能读出满级页的情况，只有原图两行可领、日志证明一次积分点击且未发出档位领取时，才用原 `weekly-milestone-recovery` 复核。一切恢复均保留原回执。
 - 七彩鳞、储备站周围的生态环境、旧庭树同时停在传送或寻路时，先复查原任务完整日志与两处结束图。沿用[监测接续](DAILY-RECOVERY.md)的 `reconcile-navigation --resume-tracked`。再用 `inspect --page outskirts` 和 `inspect --page marker-stone` 取得两处当前原图，确认三项待前往、另外三项已收录。仅该组允许一次 `run --step environment-monitoring --resume-tracked`，禁重新接取。结果按最新六卡验收。

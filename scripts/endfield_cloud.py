@@ -795,7 +795,7 @@ def separate_reward(step):
     return step in {"signin-mail", "weekly-rewards"} or credit_step(step)
 
 
-def independent_field_result(root, day, candidate, step, *, shelf_observation=False):
+def independent_field_result(root, day, candidate, step, *, shelf_observation=False, pending_only=False):
     """Only a finished, unmodified field job. Never clear or retry any route."""
     from endfield_cloud_regions import groups
     from endfield_cloud_vision import node_frames
@@ -803,11 +803,13 @@ def independent_field_result(root, day, candidate, step, *, shelf_observation=Fa
     monitoring = candidate == attempt_file(root, day, navigation.MONITORING)
     if not monitoring and candidate != attempt_file(root, day, collect.STEP):
         return False
-    if not shelf_observation and not separate_reward(step) and (monitoring or not (
-            step in {"elastic-sell", "elastic-buy", "outpost-trading", navigation.MONITORING, "currency-highest"} or
+    if pending_only and (monitoring or step!=collect.STEP):
+        return False
+    if not pending_only and not shelf_observation and not separate_reward(step) and (monitoring or not (
+            step in {"elastic-sell", "elastic-buy", "outpost-trading", navigation.MONITORING, "currency-highest", "dijiang-cabins"} or
             step.startswith("transfer-") and any(step in g for g in groups().values()))):
         return False
-    if navigation.retry_file(candidate).exists() or navigation.maps_file(candidate).exists():
+    if (not pending_only and navigation.retry_file(candidate).exists()) or navigation.maps_file(candidate).exists():
         return False
     try:
         row = definition(candidate)
@@ -911,6 +913,10 @@ def prior_attempts(root, day, step, *, shelf_observation=False, tracked_navigati
     if step != collect.STEP and navigation.retry_file(collection).exists():
         from endfield_cloud_audit import checked_step
         if checked_step(root, day, collect.STEP) == "verified":
+            resolved.add(collection)
+        elif (step=="dijiang-cabins" and definition(current).get("status")=="visually_verified"
+              and definition(current).get("recovery",{}).get("pending_only") is True
+              and checked_step(root,day,collect.STEP,receipt=current)=="verified"):
             resolved.add(collection)
     if step != "weekly-rewards":
         from endfield_weekly_recovery import settled

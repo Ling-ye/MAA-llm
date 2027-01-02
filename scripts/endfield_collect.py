@@ -323,6 +323,23 @@ def batch_routes(link):
     return link["unstarted"] if "unstarted" in link else link["map_only"]
 
 
+def pending_after_terminal(root, day, original, row):
+    """Continue untouched groups only. Permanently exclude every started route."""
+    from endfield_cloud import independent_field_result
+    from endfield_extra_audit import sha, within
+    if not independent_field_result(root,day,original,STEP,pending_only=True):
+        raise ValueError("A terminal field result is required")
+    run=within(row["run"],root/"runs")
+    events=[json.loads(line)["node"] for line in (run/TRACE).read_text("utf8").splitlines()]
+    pending=row["pending_routes"]
+    if (not pending or len(set(pending))!=len(pending) or set(events)&set(pending)
+            or any(route[:-5]+"End" in events for route in pending)):
+        raise ValueError("Pending field routes overlap the original operation")
+    failures=events[events.index("AutoCollectFinish")+1:]
+    return {"original_sha256":sha(original),"pending_only":True,
+            "incomplete":sorted(n[2:-6]+"Start" for n in failures)}
+
+
 def continuation(root, day, original, *, advance=False, linked=None):
     from endfield_cloud_navigation import retry_file
     from endfield_cloud_audit import checked_step
@@ -336,6 +353,14 @@ def continuation(root, day, original, *, advance=False, linked=None):
         if checked_step(root,day,STEP,receipt=original) != "verified":
             raise ValueError("First batch needs visual review")
         proof = {"original_sha256":sha(original)}
+    elif (pending and first_row.get("status")=="failed" and
+          (not first.exists() or definition(first).get("recovery",{}).get("pending_only") is True)):
+        try:
+            proof = pending_after_terminal(root,day,original,first_row)
+        except ValueError:
+            if first.exists():
+                raise
+            proof = overview_recovery(root,day,original,record=advance)
     else:
         proof = overview_recovery(root,day,original,record=advance)
     from endfield_extra_audit import within
@@ -343,7 +368,7 @@ def continuation(root, day, original, *, advance=False, linked=None):
         raise ValueError("Pending collection routes changed")
     groups = list(batches(pending + proof.get("map_only",[])))
     previous = original
-    incomplete = []
+    incomplete = list(proof.get("incomplete",[]))
     for i,group in enumerate(groups):
         child = first if not i else first.with_name(first.name.replace(".recovery.",f".recovery-{i+1}."))
         link = dict(proof, previous_sha256=sha(previous), batch=i+1, total=len(groups))
