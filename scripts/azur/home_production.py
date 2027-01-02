@@ -169,6 +169,29 @@ def occupied_workshop_tile(frame, plan):
     return point if 230 <= point[0] <= 435 and 195 <= point[1] <= 915 else None
 
 
+def hidden_mill_tile(frame, plan):
+    """The output icon can replace the mill caption on the 13–16 row."""
+    if plan.key != MILL or not plan.rotate_recipes:
+        return None
+    labels=rows(frame,BUILDINGS)
+    anchors=[]
+    for n,caption in ((14,"孵化桩"),(15,"锻造铺"),(16,"孵化桩")):
+        hits=[point for text,point in labels if text.upper() in (f"NO.{n}",f"NO{n}")]
+        if len(hits)!=1:
+            return None
+        x,y=hits[0]
+        if not any(t==caption and abs(cx-x)<55 and 0<cy-y<50 for t,(cx,cy) in labels):
+            return None
+        anchors.append((x,y))
+    x,y=anchors[0]
+    if (580<=x<=635 and 180<=y<=745
+            and all(abs(b-y)<=12 and abs(a-x-i*348)<=15 for i,(a,b) in enumerate(anchors))
+            and any(t in ("待收取","工作中") and abs(a-330)<45 and 150<b-y<205
+                    for t,(a,b) in labels)):
+        return round(x-348+60),round(y+100)
+    return None
+
+
 def open_producer(client, plan):
     frame=client.frame()
     if confirmed_building(frame,plan):
@@ -198,14 +221,15 @@ def open_producer(client, plan):
                                description=f"exact {plan.building} title")
         if len(found)>1:
             raise RuntimeError("Several production buildings match; cannot choose one confidently")
-        if not found and (tile:=occupied_workshop_tile(frame,plan)):
+        hidden = hidden_mill_tile if plan.key == MILL else occupied_workshop_tile
+        if not found and (tile:=hidden(frame,plan)):
             fresh = client.frame()
-            current = occupied_workshop_tile(fresh, plan) if building_management(fresh) else None
+            current = hidden(fresh, plan) if building_management(fresh) else None
             if current is None or max(abs(a-b) for a,b in zip(tile, current)) > 8:
-                raise ScreenTimeout("Workshop card position changed before opening")
+                raise ScreenTimeout("Producer card position changed before opening")
             client.click(current)
             return client.wait(lambda im:confirmed_building(im,plan),timeout=12,
-                               description="exact workshop title after opening its hidden-caption card")
+                               description="exact station title after opening its hidden-caption card")
 
         # CloudShell emits one wheel notch regardless of a larger delta.
         # Move only the proven list; bind updated labels and their positions.
@@ -485,6 +509,15 @@ def entered_amount(frame, desired):
     # Read the digits first. A blinking caret can join the last zero ("1od").
     # Wait for a clean frame, never reinterpret letters as digits.
     values = rows(frame, (0, 0, 240, 56))
+    if (desired==100 and getattr(frame,"size",None)==(1280,720) and len(values)==1
+            and not values[0][0].isdigit() and top_amount_editor(frame)):
+        # In the 720p cloud editor the caret extends above and below all three
+        # digits. Require it to be the final mark before reading two tight crops.
+        gray=frame.convert("L")
+        if (all(gray.getpixel((31,y))<175 for y in range(13,27))
+                and gray.crop((33,13,145,27)).getextrema()[0]>=175
+                and all([t for t,_ in rows(frame,(12,12,right,50))]==["100"] for right in (46,48))):
+            return top_amount_editor(frame)
     return (len(values) == 1 and values[0][0] == str(desired)
             and top_amount_editor(frame))
 
@@ -965,6 +998,35 @@ def produce(client, journal, key):
     return produce_order(client, journal, policies()[key])
 
 
+def finished_mill_slots(frame,plan):
+    if plan.key!=MILL or not plan.rotate_recipes or not confirmed_building(frame,plan):
+        return None
+    slots=queue_layout(frame)
+    if (not slots or len(slots)!=4 or any(not s or s[0]!=s[1] for s in slots.values())):
+        return None
+    complete=[y for t,(_,y) in rows(frame,QUEUE) if t in ("制作完成!","制作完成！","制作完成")]
+    if len(complete)!=4 or any(abs(y-(615+i*99))>16 for i,y in enumerate(sorted(complete))):
+        return None
+    return [slots[i][1] for i in range(4)]
+
+
+def collect_finished_mill(client,journal,plan,frame):
+    name="mill-output-before-new-jobs"
+    counts=finished_mill_slots(frame,plan)
+    if not counts or name in journal.rows:
+        return frame
+    before=client.frame()
+    if finished_mill_slots(before,plan)!=counts:
+        raise RuntimeError("Mill output changed before collection")
+    def collect():
+        client.click((436,565))
+        empty=client.wait(lambda im:confirmed_building(im,plan) and queue_layout(im)==dict.fromkeys(range(4)),
+                          timeout=15,description="four cleared mill slots after collecting finished output")
+        return {"status":"verified","cleared_slots":4,"inventory_delta_verified":False},empty
+    journal.submit(name,before,collect,intent={"slots":counts})
+    return client.frame()
+
+
 def produce_order(client, journal, plan):
     validate_station(plan)
     if plan.key == COOK_KEY:
@@ -989,6 +1051,8 @@ def produce_order(client, journal, plan):
                             "station_unreadable",frame=client.frame(),detail=str(exc))
         raise
     if not jobs:
+        if plan.rotate_recipes:
+            frame=collect_finished_mill(client,journal,plan,frame)
         busy=stable_busy_slots(client,plan,frame)
         required=1 if key==WORKSHOP or plan.rotate_recipes else (plan.quantity+MAX_NATIVE_BATCH-1)//MAX_NATIVE_BATCH
         if busy and 4-len(busy[1])<required:

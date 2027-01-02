@@ -15,6 +15,45 @@ from azur_cloud import ScreenTimeout
 class MillRotationTests(unittest.TestCase):
     plan = hp.Production(hp.MILL,"磨坊",hp.MILL_RECIPES,400,True)
 
+    def test_hidden_mill_requires_three_aligned_neighbours_and_status(self):
+        labels=[("待收取",(332,830))]
+        for n,text in ((14,"孵化桩"),(15,"锻造铺"),(16,"孵化桩")):
+            x=606+348*(n-14)
+            labels.extend([(f"NO.{n}",(x,654)),(text,(x,680))])
+        with patch.object(hp,"rows",return_value=labels):
+            self.assertEqual(hp.hidden_mill_tile("ready",self.plan),(318,754))
+            labels.pop()
+            self.assertIsNone(hp.hidden_mill_tile("wrong",self.plan))
+
+    def test_finished_mill_output_is_a_separate_single_submission(self):
+        client=Mock()
+        idle=dict.fromkeys(range(4))
+        def layout(im):
+            return idle if im=="after" else {i:(150,150) for i in range(4)}
+        client.frame.side_effect=["ready","after"]
+        client.wait.side_effect=lambda test,**kw:"after" if test("after") else self.fail()
+        with (tempfile.TemporaryDirectory() as tmp,patch.object(hp,"confirmed_building",return_value=True),
+              patch.object(hp,"queue_layout",side_effect=layout),patch("azur.state.frame_file"),
+              patch.object(hp,"rows",return_value=[("制作完成!",(338,615+i*99)) for i in range(4)])):
+            j=Journal("daily",Path(tmp))
+            self.assertEqual(hp.collect_finished_mill(client,j,self.plan,"ready"),"after")
+            hp.collect_finished_mill(client,j,self.plan,"ready")
+            client.click.assert_called_once_with((436,565))
+            self.assertFalse(j.rows["mill-output-before-new-jobs"]["inventory_delta_verified"])
+
+    def test_caret_needs_clean_right_margin_and_two_numeric_reads(self):
+        from PIL import Image, ImageDraw
+        image=Image.new("L",(1280,720),255)
+        draw=ImageDraw.Draw(image)
+        draw.line((31,13,31,26),fill=0)
+        def read(im,box):
+            return [("100" if box[2]<50 else "1od",(36,30))]
+        with patch.object(hp,"rows",side_effect=read),patch.object(hp,"top_amount_editor",return_value=(1758,31)):
+            self.assertTrue(hp.entered_amount(image,100))
+            self.assertFalse(hp.entered_amount(image,10))
+            draw.point((41,18),fill=0)
+            self.assertFalse(hp.entered_amount(image,100))
+
     def test_rotation_covers_six_recipes_and_rejects_salt(self):
         from datetime import date, timedelta
         first = set()
