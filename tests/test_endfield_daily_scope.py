@@ -12,6 +12,41 @@ import endfield_valley_transfer as depot
 
 
 class DailyScopeTests(unittest.TestCase):
+    def test_powder_restock_needs_two_increasing_readings_and_one_large_debit(self):
+        readings=[90000,9000,81025,81025,81030,81035,81035,[0,120,150]]
+        self.assertTrue(depot.powder_delta(*readings))
+        for i,x in ((1,12000),(2,81026),(3,81026),(4,81036),(5,81030),(6,90000),(7,[0,2,4])):
+            bad=readings.copy()
+            bad[i]=x
+            self.assertFalse(depot.powder_delta(*bad))
+
+    def test_archived_stock_does_not_authorize_stale_quote_or_changed_evidence(self):
+        import datetime as dt
+        import json, os
+        from PIL import Image
+        now=dt.datetime.fromisoformat("2027-01-02T13:00:00+08:00")
+        old=now-dt.timedelta(minutes=12)
+        with tempfile.TemporaryDirectory() as directory:
+            root=Path(directory)
+            def picture(name,stamp):
+                file=root/name
+                Image.new("RGB",(1280,720)).save(file)
+                os.utime(file,(stamp.timestamp(),stamp.timestamp()))
+                return dict(path=name,sha256=depot.e.sha(file.read_bytes()),captured_at=stamp.isoformat())
+            from maa_source import PINS
+            f=dict(schema=1,game="endfield",game_day="2027-01-02",version=PINS["endfield"][1],
+                   framework="v6.0.0-beta.3",controller="CloudWeb",supervised=True,node="WulingCity",
+                   node_name="武陵城",region="wuling",order_reference="sample",node_order_bound=True,
+                   navigation_or_acceptance=False,tail_claim_action=False,dialog_unambiguous=True,
+                   order_state="quoted_unpublished",item_name=depot.POWDER,quantity=9000,capacity=9000,
+                   item_volume=1,reviewed_at=now.isoformat(),supporting_evidence={"item_identity":picture("stock.png",old)},
+                   evidence=picture("quote.png",now),stock_quantity=81035,production_review={"same_quote_reopened":True})
+            bound=json.loads(json.dumps(f))
+            depot.check_frame(root,f,f["node"],now,True,"cloud",recorded_quote=bound)
+            for item in (dict(f,evidence=picture("old.png",old)),dict(f,stock_quantity=81036)):
+                with self.assertRaises(depot.e.Blocked):
+                    depot.check_frame(root,item,item["node"],now,True,"cloud",recorded_quote=bound)
+
     def test_configured_daily_growth_and_no_mixed_materials(self):
         cases = [{"pipeline_override":{"GrowthChamberSelectTarget":{"attach":{str(i):[str(i)]}}}}
                  for i in range(18)]

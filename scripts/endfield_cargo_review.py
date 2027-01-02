@@ -137,10 +137,10 @@ def read_powder(path, cell):
     f=Frame(path.read_bytes(),"endfield")
     dx,dy=(column-1)*74,(row-1)*112
     title=f.one("砂叶粉末",(135+dx,10,210+dx,270),.95)
-    stock=f.one(r"本地仓储\d{1,5}",(165+dx,title.center[1]+407,275+dx,title.center[1]+440),.95)
+    stock=f.one(r"本地仓储\d{1,5}(?:携带0)?",(165+dx,title.center[1]+407,290+dx,title.center[1]+440),.95)
     listed=f.one(r"\d{1,5}",(50+dx,222+dy,112+dx,247+dy),.93)
     volume=f.read((61+dx,190+dy,80+dx,212+dy),r"1",scales=(3,4))
-    return [title.text,listed.text,stock.text.removeprefix("本地仓储"),volume]
+    return [title.text,listed.text,stock.text.removeprefix("本地仓储").removesuffix("携带0"),volume]
 
 
 def inspect_saved(root, review, recognize=None):

@@ -33,7 +33,7 @@ def path(root, node, moment=None):
     return e.contained(root, f"state/endfield-{region}-{day(moment)}-{node}.attempt.json")
 
 
-def check_frame(root, frame, node, moment, fresh=False, transport="pc"):
+def check_frame(root, frame, node, moment, fresh=False, transport="pc", *, recorded_quote=None):
     e.need(isinstance(frame, dict) and frame.get("schema") == 1 and frame.get("game") == "endfield", "wrong review schema")
     from maa_source import PINS
     cloud = transport == "cloud"
@@ -52,6 +52,13 @@ def check_frame(root, frame, node, moment, fresh=False, transport="pc"):
     reviewed = e.stamp(frame.get("reviewed_at"))
     extra = frame.get("supporting_evidence", {})
     e.need(isinstance(extra, dict) and len(extra) <= 8, "invalid extra evidence")
+    # The two inventory samples describe the original debit. Replacing them with
+    # current stock would conflate later production with this packed shipment.
+    archive = (recorded_quote is not None and powder_cargo(frame)
+               and frame.get("order_state")=="quoted_unpublished"
+               and recorded_quote.get("supporting_evidence")==extra
+               and recorded_quote.get("production_review")==frame.get("production_review")
+               and recorded_quote.get("stock_quantity")==frame.get("stock_quantity"))
     for image in [frame.get("evidence", {}), *extra.values()]:
         e.need(isinstance(image, dict) and isinstance(image.get("path"), str), "image evidence required")
         p = e.contained(root, image["path"])
@@ -60,7 +67,7 @@ def check_frame(root, frame, node, moment, fresh=False, transport="pc"):
         e.need(e.sha(data) == image.get("sha256") and e.image_size(data) == (1280, 720), "image hash/size mismatch")
         captured = e.stamp(image.get("captured_at"))
         e.need(day(captured) == day(moment) and captured <= reviewed <= moment, "wrong image day or timestamp order")
-        if fresh:
+        if fresh and (not archive or image is frame["evidence"]):
             modified = dt.datetime.fromtimestamp(p.stat().st_mtime, dt.timezone.utc)
             e.need(0 <= (moment-captured).total_seconds() <= 300 and (moment-reviewed).total_seconds() <= 300
                    and 0 <= (moment-modified).total_seconds() <= 300, "stale review/evidence")
@@ -256,6 +263,71 @@ def same_valley_buyers(first, reopened):
     return initial is not None and initial == buyers(reopened)
 
 
+def powder_restock(root,before,quote,run):
+    """Verify production separately from the net debit of a native, single packed box."""
+    from daily_vision import Frame
+    from endfield_coverage import quick_quote
+    from endfield_cargo_review import read_powder
+    from PIL import Image, ImageChops, ImageStat
+    review=quote["production_review"]
+    images=quote["supporting_evidence"]
+    if (not powder_cargo(before) or not powder_cargo(quote)
+            or before.get("filled_volume")!=before["capacity"]
+            or review.get("packed_quantity_seen")!=before["quantity"]
+            or review.get("same_quote_reopened") is not True
+            or review.get("same_material_reviewed") is not True):
+        return False
+    initial=run/"after.png"
+    reopened=e.contained(root,quote["evidence"]["path"])
+    def image(key):
+        return e.contained(root,images[key]["path"])
+    paths=[initial,image("first_detail"),image("item_identity"),image("quoted_node"),reopened]
+    times=[p.stat().st_mtime for p in paths]
+    if (not all(x<y for x,y in zip(times,times[1:])) or not 3<=times[2]-times[1]<=120
+            or times[2]-times[0]>900 or e.sha(initial.read_bytes())!=review["initial_bid_sha256"]):
+        return False
+    readings=[]
+    for p in paths[1:3]:
+        name,listed,stock,volume=read_powder(p,review["cell"])
+        if name!=POWDER or volume!="1" or int(listed)>int(stock):
+            return False
+        readings.append((int(listed),int(stock)))
+    (listed,first),(same,end)=readings
+    start=before["stock_quantity"]
+    if not powder_delta(start,before["quantity"],listed,same,first,end,quote["stock_quantity"],times):
+        return False
+    packed=Frame((run/"before.png").read_bytes(),"endfield")
+    packed.one(str(before["quantity"]),(215,606,309,646),.95)
+    with Image.open(run/"before.png") as a, Image.open(e.contained(root,before["evidence"]["path"])) as b:
+        diff=ImageChops.difference(a.convert("RGB"),b.convert("RGB"))
+        if max(ImageStat.Stat(diff.crop((36,136,411,601))).mean)>4:
+            return False
+    node=Frame(paths[3].read_bytes(),"endfield")
+    x=node.one(quote["node_name"],(30,220,1100,315)).center[0]
+    node.one("查看报价",(x-40,555,x+210,625))
+    bid=quick_quote(Frame(reopened.read_bytes(),"endfield"))
+    if any(bid[k]!=quote["quick_quote"][k] for k in ("deposit","nominal_bid","screen_sha256")):
+        return False
+    Frame(initial.read_bytes(),"endfield").one(str(bid["deposit"]),(1110,598,1250,641),.97)
+    with Image.open(initial) as a, Image.open(reopened) as b:
+        diff=ImageChops.difference(a.convert("RGB"),b.convert("RGB"))
+        return max(ImageStat.Stat(diff.crop((690,123,1260,460))).mean)<=4
+
+
+def powder_delta(start, quantity, listed, same, first, end, reported, times):
+    return (0 <= start-quantity <= listed == same <= first < end == reported
+            and 2*(start-end) >= quantity and end-first <= times[2]-times[1]+1
+            and end-(start-quantity) <= times[2]-times[0]+1)
+
+
+def bound_powder_quote(record):
+    if record.get("stock_review",{}).get("method") != "native_quote_powder_restock":
+        return None
+    quotes=[r["evidence"] for r in record["events"] if r["action"]=="record-quote"]
+    e.need(len(quotes)==1 and powder_cargo(quotes[0]),"Missing original powder quote")
+    return quotes[0]
+
+
 def confirmed_capped_quote(root, target, before, quote, *, growing=False, canisters=False):
     """A reopened, identical native quote can prove packing, never the gross inventory debit."""
     from maa_source import PINS
@@ -265,7 +337,8 @@ def confirmed_capped_quote(root, target, before, quote, *, growing=False, canist
     if not isinstance(review,dict):
         return False
     valley=not growing and not canisters and capped_valley_capsules(before,quote,review)
-    if not valley and (before["region"] != "wuling"
+    powder=powder_cargo(before)
+    if not powder and not valley and (before["region"] != "wuling"
             or (not canisters and (before["node"] != "TestArea"
                 or before["item_name"] != "灼铜装备原件" or before["item_volume"] != 500
                 or before["quantity"] != 24 or before["capacity"] != 12000))
@@ -298,6 +371,8 @@ def confirmed_capped_quote(root, target, before, quote, *, growing=False, canist
         if e.sha((run/name).read_bytes()) != info[role+"_sha256"]:
             return False
     images = quote["supporting_evidence"]
+    if powder:
+        return powder_restock(root,before,quote,run)
     if valley:
         if (review.get("initial_bid_sha256")!=info["after_sha256"]
                 or e.stamp(images["item_identity"]["captured_at"]).timestamp() <= (run/"after.png").stat().st_mtime):
@@ -573,7 +648,8 @@ def record(root,node,action,review=None,base=None,game_exe=None,reason=None,mome
             r.update(status="submission_unknown",reason=reason)
         else:
             reserving = action in ("reserve-fill","refresh-fill","reserve","reserve-transfer")
-            frame=check_frame(root,review,node,moment,fresh=reserving,transport=transport)
+            bound=bound_powder_quote(r) if action=="reserve-transfer" else None
+            frame=check_frame(root,review,node,moment,fresh=reserving,transport=transport,recorded_quote=bound)
             if reserving:
                 if action in ("reserve-fill","refresh-fill"):
                     e.need(transport == "cloud", "material holds are cloud only")
@@ -669,7 +745,7 @@ def record(root,node,action,review=None,base=None,game_exe=None,reason=None,mome
                         created = e.contained(root, image["path"]).stat().st_mtime
                         e.need(abs(e.stamp(image["captured_at"]).timestamp() - created) < 1,
                                "stock review timestamps must match original images")
-                    r["stock_review"] = {"method":"native_quote_capped_stock" if capped else ("native_quote_growing_parts" if growing else "native_quote_canisters" if cans else "supervised_replenishment"),
+                    r["stock_review"] = {"method":"native_quote_powder_restock" if powder_cargo(prior) else "native_quote_capped_stock" if capped else ("native_quote_growing_parts" if growing else "native_quote_canisters" if cans else "supervised_replenishment"),
                         "net_decrease":prior["stock_quantity"] - frame["stock_quantity"],
                         "selected":prior["quantity"], "exact_debit_observed":False}
                 r["status"]="quote_recorded"

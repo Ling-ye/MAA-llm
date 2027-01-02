@@ -728,7 +728,9 @@ def submit_depot(root, src, node, frame):
     verify_record_evidence(root,record)
     if record["status"] not in DEPOT_SUBMIT or record.get("transport") != "cloud" or record.get("version") != PINS["endfield"][1]:
         raise ValueError("Review and reserve the exact CloudWeb order and the intended phase first")
-    review = check_frame(root,record["latest"],node,moment,fresh=True,transport="cloud")
+    from endfield_valley_transfer import bound_powder_quote
+    review = check_frame(root,record["latest"],node,moment,fresh=True,transport="cloud",
+                         recorded_quote=bound_powder_quote(record))
     ready(review)
     if record["status"] == "manual_pack_reserved":
         from endfield_cargo_review import check_reservation
