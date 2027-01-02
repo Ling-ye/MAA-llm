@@ -511,13 +511,53 @@ def replenishing_stock(before, quote):
 
 
 def posted(frame):
-    e.need(frame.get("panel_title") == "我转交的委托" and frame.get("order_state") == "posted_waiting", "transferred-order page required")
-    e.need(frame.get("publish_text") == "已发布" and frame.get("acceptance_text") == "等待接单中", "published and waiting must both be confirmed")
-    e.need(frame.get("tail_payment_received") is False and frame.get("tail_state") == "pending_acceptance", "waiting is not paid tail income")
+    e.need(frame.get("panel_title") == "我转交的委托", "transferred-order page required")
+    transit = frame.get("order_state") == "in_transit"
+    if transit:
+        e.need(frame.get("controller")=="CloudWeb" and frame.get("publish_text")=="进行中"
+               and frame.get("deposit_observed") is True and frame.get("tail_state")=="pending_delivery",
+               "Require a live accepted order and separate deposit")
+    else:
+        e.need(frame.get("order_state") == "posted_waiting" and frame.get("publish_text")=="已发布"
+               and frame.get("acceptance_text")=="等待接单中" and frame.get("tail_state")=="pending_acceptance",
+               "published and waiting must both be confirmed")
+    e.need(frame.get("tail_payment_received") is False, "an open order is not paid tail income")
     e.need(isinstance(frame.get("expiry_text"), str) and frame["expiry_text"].strip(), "record actual expiry text or explicitly not shown")
     e.need(frame.get("deposit_observed") is False or e.integer(frame.get("deposit_amount")), "deposit must be separately observed")
     if frame.get("deposit_observed") is True:
         e.need("deposit" in frame.get("supporting_evidence", {}), "deposit evidence required")
+
+
+def verify_in_transit(root, target, frame, reservation):
+    """An immediately accepted job no longer shows the waiting label."""
+    from daily_vision import Frame
+    from endfield_cloud_regions import DEPOT_SUBMIT, quick_quote
+    from maa_source import PINS
+    node=frame["node"]
+    stamp=frame["game_day"]
+    native=root/"state"/f"endfield-cloud-depot-{stamp}-{node}-manual_transfer_reserved.json"
+    row=json.loads(native.read_bytes())
+    run=e.contained(root/"runs",row["run"])
+    entry,patch=DEPOT_SUBMIT["manual_transfer_reserved"]
+    expected={**patch,"DotReservedDepotStart":{"next":[entry],"timeout":3000}}
+    e.need(row["status"]=="awaiting_order_review" and row["node"]==node and row["game_day"]==stamp
+           and row["controller"]=="CloudWeb" and row["commit"]==PINS["endfield"][2]
+           and row["reservation_sha256"]==e.sha(target.read_bytes()) and row["override"]==expected
+           and row["entry"]=="DotReservedDepotStart","Wrong native transfer")
+    for key,file in (("request","request.json"),("before","before.png"),("after","after.png")):
+        e.need(row[key+"_sha256"]==e.sha((run/file).read_bytes()),"Changed native transfer evidence")
+    e.need(row["after_sha256"]==frame["supporting_evidence"]["deposit"]["sha256"]
+           and frame["deposit_amount"]==quick_quote(reservation)["deposit"],"Different deposit")
+    reward=Frame((run/"after.png").read_bytes(),"endfield")
+    reward.one("获得奖励",(550,62,730,119))
+    reward.one("武陵调度券" if node in WULING else "谷地调度券",(535,395,748,443))
+    order=e.contained(root,frame["evidence"]["path"])
+    e.need(order.stat().st_mtime>(run/"after.png").stat().st_mtime,"Order predates deposit")
+    panel=Frame(order.read_bytes(),"endfield")
+    panel.one("我转交的委托",(421,40,668,133))
+    y=panel.one(r"\("+ (NODES|WULING)[node]+r"\)",(550,171,780,638)).center[1]
+    panel.one("进行中",(781,y-23,1010,y+24))
+    panel.one(frame["expiry_text"],(781,y+10,1010,y+51))
 
 
 def same_order(before, after, require_cargo=False):
@@ -768,6 +808,10 @@ def record(root,node,action,review=None,base=None,game_exe=None,reason=None,mome
                 r["status"]="quote_recorded"
             elif action in ("verify","observe"):
                 posted(frame)
+                if frame["order_state"]=="in_transit":
+                    e.need(action=="verify" and transport=="cloud" and r["status"]=="manual_transfer_reserved",
+                           "Only a submitted CloudWeb transfer can be in transit")
+                    verify_in_transit(root,target,frame,r["latest"])
                 if action=="verify":
                     e.need(r["status"]=="manual_transfer_reserved","transfer was not reserved")
                     same_order(r["latest"],frame)

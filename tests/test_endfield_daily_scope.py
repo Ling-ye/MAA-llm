@@ -12,6 +12,16 @@ import endfield_valley_transfer as depot
 
 
 class DailyScopeTests(unittest.TestCase):
+    def test_immediate_acceptance_needs_deposit_and_cannot_count_as_tail_income(self):
+        row=dict(panel_title="我转交的委托",controller="CloudWeb",order_state="in_transit",
+                 publish_text="进行中",deposit_observed=True,deposit_amount=75000,expiry_text="2天后过期",
+                 tail_state="pending_delivery",tail_payment_received=False,supporting_evidence={"deposit":{}})
+        depot.posted(row)
+        for change in (dict(deposit_observed=False),dict(tail_payment_received=True),
+                       dict(controller="pc"),dict(publish_text="已完成"),dict(tail_state="pending_acceptance")):
+            with self.assertRaises(depot.e.Blocked):
+                depot.posted(dict(row,**change))
+
     def test_integer_bid_must_match_original_unit_and_three_digit_reads(self):
         from unittest.mock import Mock
         import endfield_coverage as coverage
