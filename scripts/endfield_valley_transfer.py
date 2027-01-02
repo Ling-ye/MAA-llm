@@ -263,6 +263,16 @@ def same_valley_buyers(first, reopened):
     return initial is not None and initial == buyers(reopened)
 
 
+def wuling_powder_stock(panel):
+    panel.one("武陵仓库",(170,113,304,169),.95)
+    panel.one("背包",(757,113,879,169),.95)
+    panel.one("砂叶粉末",(368,5,480,52),.95)
+    label=panel.one(r"本地仓储\d{5}.*",(404,425,573,473),.95)
+    count=panel.read((477,434,535,462),r"\d{5}",scales=(3,4,5),threshold=.95)
+    e.need(label.text.removeprefix("本地仓储")[:5]==count,"Different warehouse digits")
+    return int(count)
+
+
 def powder_restock(root,before,quote,run):
     """Verify production separately from the net debit of a native, single packed box."""
     from daily_vision import Frame
@@ -286,15 +296,22 @@ def powder_restock(root,before,quote,run):
     if (not all(x<y for x,y in zip(times,times[1:])) or not 3<=times[2]-times[1]<=120
             or times[2]-times[0]>900 or e.sha(initial.read_bytes())!=review["initial_bid_sha256"]):
         return False
-    readings=[]
-    for p in paths[1:3]:
-        name,listed,stock,volume=read_powder(p,review["cell"])
-        if name!=POWDER or volume!="1" or int(listed)>int(stock):
-            return False
-        readings.append((int(listed),int(stock)))
-    (listed,first),(same,end)=readings
     start=before["stock_quantity"]
-    if not powder_delta(start,before["quantity"],listed,same,first,end,quote["stock_quantity"],times):
+    if review.get("exact_backpack_probes") is True:
+        if before["node"] not in WULING:
+            return False
+        first,end=[wuling_powder_stock(Frame(p.read_bytes(),"endfield")) for p in paths[1:3]]
+    else:
+        readings=[]
+        for p in paths[1:3]:
+            name,listed,stock,volume=read_powder(p,review["cell"])
+            if name!=POWDER or volume!="1" or int(listed)>int(stock):
+                return False
+            readings.append((int(listed),int(stock)))
+        (listed,first),(same,end)=readings
+        if not start-before["quantity"]<=listed==same<=first:
+            return False
+    if not powder_delta(start,before["quantity"],first,end,quote["stock_quantity"],times):
         return False
     packed=Frame((run/"before.png").read_bytes(),"endfield")
     packed.one(str(before["quantity"]),(215,606,309,646),.95)
@@ -314,8 +331,8 @@ def powder_restock(root,before,quote,run):
         return max(ImageStat.Stat(diff.crop((690,123,1260,460))).mean)<=4
 
 
-def powder_delta(start, quantity, listed, same, first, end, reported, times):
-    return (0 <= start-quantity <= listed == same <= first < end == reported
+def powder_delta(start, quantity, first, end, reported, times):
+    return (0 <= start-quantity <= first < end == reported
             and 2*(start-end) >= quantity and end-first <= times[2]-times[1]+1
             and end-(start-quantity) <= times[2]-times[0]+1)
 

@@ -53,12 +53,23 @@ class DailyScopeTests(unittest.TestCase):
             powder_type_page(panel)
 
     def test_powder_restock_needs_two_increasing_readings_and_one_large_debit(self):
-        readings=[90000,9000,81025,81025,81030,81035,81035,[0,120,150]]
+        readings=[90000,9000,81030,81035,81035,[0,120,150]]
         self.assertTrue(depot.powder_delta(*readings))
-        for i,x in ((1,12000),(2,81026),(3,81026),(4,81036),(5,81030),(6,90000),(7,[0,2,4])):
+        for i,x in ((1,12000),(2,80999),(2,81036),(3,81030),(4,90000),(5,[0,2,4])):
             bad=readings.copy()
             bad[i]=x
             self.assertFalse(depot.powder_delta(*bad))
+
+    def test_wuling_bag_needs_exact_powder_inventory(self):
+        from unittest.mock import Mock
+        panel=Mock()
+        panel.one.return_value.text="本地仓储70010携带0"
+        panel.read.return_value="70010"
+        self.assertEqual(depot.wuling_powder_stock(panel),70010)
+        for invalid in ("本地仓储7万","本地仓储70011携带0"):
+            panel.one.return_value.text=invalid
+            with self.assertRaises(depot.e.Blocked):
+                depot.wuling_powder_stock(panel)
 
     def test_archived_stock_does_not_authorize_stale_quote_or_changed_evidence(self):
         import datetime as dt
