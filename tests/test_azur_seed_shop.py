@@ -10,6 +10,63 @@ import azur_workflow
 
 
 class SeedShelfTests(unittest.TestCase):
+    def test_fresh_daily_pack_is_new_work_not_an_old_order_retry(self):
+        from azur.state import Journal
+        from runner import game_day
+        for name, price in (("月麻种子",20), ("金麦种子",10)):
+            with self.subTest(name=name), tempfile.TemporaryDirectory() as folder:
+                today = Journal("daily-"+game_day(), Path(folder))
+                old = Journal("daily-2000-01-01",today.root)
+                key = f"seed/{name}/本日/{price}"
+                old.save(key,status="pending",intent=dict(item=name+"*10",packages=2,units=20,spent=2*price))
+                original = old.path.read_bytes()
+                offer = dict(name=name, label=name+"10", limit="本日", stock=3, price=price)
+                q = dict(name=name+"×10",quantity=3,quota=("本日",3),button=(5,6),cost=3*price,
+                         balance=100,wallet=dict(display="100",exact=100))
+                client = Mock()
+                self.assertIn(name,seeds.held_seed_names(today,offer=offer))
+                with (patch.object(seeds,"daily_packs",return_value={name:dict(pack_size=10,price=price)}),
+                      patch.object(seeds,"quote",return_value=q),
+                      patch.object(seeds,"shop_open",return_value=True),
+                      patch.object(seeds,"single_item_mode",return_value=(True,)),
+                      patch("azur.state.frame_file")):
+                    route = seeds.seed_route(today)
+                    self.assertEqual(route["daily_quota_checks"],[name])
+                    self.assertEqual(route["retained_orders"][0]["status"],"pending")
+                    for change in ({"limit":"本周"},{"limit":None},{"price":0},{"price":price+1},
+                                   {"label":name},{"label":name+"*5"}):
+                        with self.assertRaisesRegex(RuntimeError,"Unresolved purchase"):
+                            seeds.buy_offer(client,today,None,dict(offer,**change),3)
+                    with patch.object(seeds,"quote",return_value=dict(q,name=name+"*5")):
+                        with self.assertRaisesRegex(RuntimeError,"pack changed"):
+                            seeds.buy_offer(client,today,None,offer,3)
+                    client.click.assert_not_called()
+                    client.wait.side_effect = RuntimeError("confirmation lost")
+                    with self.assertRaisesRegex(RuntimeError,"confirmation lost"):
+                        seeds.buy_offer(client,today,None,offer,3)
+                    self.assertEqual(today.rows[key]["status"],"pending")
+                    self.assertEqual(seeds.seed_route(today)["held_products"],[name])
+                    with self.assertRaisesRegex(RuntimeError,"Unresolved purchase"):
+                        seeds.buy_offer(client,today,None,dict(offer,limit="每日"),3)
+                    self.assertEqual(old.path.read_bytes(),original)
+                    client.click.assert_called_once_with((5,6))
+
+    def test_other_pending_pack_or_current_receipt_keeps_daily_hold(self):
+        from azur.state import Journal
+        with tempfile.TemporaryDirectory() as folder, patch.object(
+                seeds,"daily_packs",return_value={"月麻种子":dict(pack_size=10,price=20)}):
+            today = Journal("daily-2026-05-04",Path(folder))
+            old = Journal("daily-2026-05-03",today.root)
+            key = "seed/月麻种子/本日/20"
+            intent = dict(item="月麻种子*10",packages=1,units=10,spent=20)
+            old.save(key,status="pending",intent=intent)
+            self.assertEqual(seeds.seed_route(today)["daily_quota_checks"],["月麻种子"])
+            today.save(key,status="verified",unbought=0)
+            self.assertEqual(seeds.seed_route(today)["held_products"],["月麻种子"])
+            later = Journal("daily-2026-05-05",today.root)
+            old.save("seed/月麻种子/永久/20",status="unknown",intent=intent)
+            self.assertEqual(seeds.seed_route(later)["held_products"],["月麻种子"])
+
     def test_shelf_inspection_is_separate_from_checkout_and_return(self):
         with patch("azur.session.connect") as connect:
             for extra in (["--stage","home-shop"],["--finish-activity"],["--close-on-finish"]):

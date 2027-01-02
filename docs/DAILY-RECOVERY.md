@@ -64,4 +64,4 @@ python scripts/workflow.py step --game gf2 --step garden-daily --mode execute --
 
 ## 蓝原
 
-按 `ledger_review.seed_route` 单独列出受保护品种。已授权的家园批次使用 `daily --stage home-shop --stage home-refill-seeds --stage home-seed-priority` 预览。同日、跨日未决都冻结对应品种，直至原单可靠核清。货架完整且仅已知品种受保护时，安全退出商店后独立验收入仓和播种优先级，保留采购部分完成状态。无法识别品种时按 `pause_purchases` 暂停采购。其他日常须双帧确认安全页面后继续。新提交结果不明、存在其他未决或未清购物篮时保留现场，不重放。保持原有 STOP 和探索暂停。
+按 `ledger_review.seed_route` 单独列出受保护品种。已授权的家园批次使用 `daily --stage home-shop --stage home-refill-seeds --stage home-seed-priority` 预览。同日未决一律冻结。跨日仍保留原单，只有[明确配置的日限购](AZUR.md#栗栗花小铺每日买尽可购种子)可按新游戏日复核。货架完整且仅已知品种受保护时，安全退出商店后独立验收入仓和播种优先级，保留采购部分完成状态。无法识别品种时按 `pause_purchases` 暂停采购。其他日常须双帧确认安全页面后继续。新提交结果不明、存在其他未决或未清购物篮时保留现场，不重放。保持原有 STOP 和探索暂停。

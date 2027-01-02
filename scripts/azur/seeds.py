@@ -8,7 +8,7 @@ import time
 from azur_cloud import close_receipt_point, words, world
 from azur_map import Atlas, MARKERS
 from prepare_azur_assets import asset
-from project_paths import PROJECT
+from project_paths import PROJECT, config_path
 
 
 def prepare_home(download=False):
@@ -359,8 +359,63 @@ def pending_orders(journal, *, reserved=None):
     return orders
 
 
-def held_seed_names(journal, *, reserved=None):
-    return {order["name"] for order in pending_orders(journal, reserved=reserved)}
+def daily_packs():
+    """Only explicitly configured shop packs may use independent daily quotas."""
+    data = json.loads(config_path("azur-seed-daily.json").read_text("utf-8-sig"))
+    packs = data.get("daily_packs") if isinstance(data, dict) else None
+    if not isinstance(packs, dict) or any(
+        not re.fullmatch(r"[\u4e00-\u9fff]+种子", name)
+        or not isinstance(pack, dict) or set(pack) != {"pack_size", "price"}
+        or any(type(n) is not int or n <= 0 for n in pack.values())
+        for name, pack in packs.items()
+    ):
+        raise ValueError("Invalid daily seed pack configuration")
+    return packs
+
+
+def matches_daily_pack(name, pack, limit, price, title):
+    return (limit in ("本日", "每日") and price == pack["price"]
+            and re.fullmatch(re.escape(name) + r"[*×xX]?" + str(pack["pack_size"]), title or "") is not None)
+
+
+def seed_holds(journal, orders, *, reserved=None):
+    """Keep every receipt. Only a different day's matching pack can be reconsidered."""
+    from datetime import date
+    if not orders:
+        return set(), {}
+    today = date.fromisoformat(journal.path.stem.removeprefix("daily-"))
+    configured = daily_packs()
+    held, recheck = set(), {}
+    for order in orders:
+        name, intent = order["name"], order["intent"]
+        pack = configured.get(name)
+        parts = order["key"].split("/")
+        packages = intent.get("packages")
+        if (not pack or date.fromisoformat(order["day"]) >= today or len(parts) != 4
+                or parts[3] != str(pack["price"])
+                or not matches_daily_pack(name, pack, parts[2], pack["price"], intent["item"])
+                or type(packages) is not int or packages <= 0
+                or intent.get("units") != packages * pack["pack_size"]
+                or intent.get("spent") != packages * pack["price"]
+                or any(k != reserved and k.startswith(f"seed/{name}/") for k in journal.rows)):
+            held.add(name)
+        else:
+            recheck[name] = pack
+    return held, {name: pack for name, pack in recheck.items() if name not in held}
+
+
+def offer_held(offer, held, recheck):
+    name = offer["name"]
+    return name in held or (name in recheck and not matches_daily_pack(
+        name, recheck[name], offer.get("limit"), offer.get("price"), offer.get("label")))
+
+
+def held_seed_names(journal, *, reserved=None, offer=None):
+    held, recheck = seed_holds(journal, pending_orders(journal, reserved=reserved), reserved=reserved)
+    names = held.union(recheck)
+    if offer and not offer_held(offer, held, recheck):
+        names.discard(offer["name"])
+    return names
 
 
 def empty_shelf(frame):
@@ -437,7 +492,7 @@ def buy_offer(client,journal,frame,offer,quantity):
     from .state import frame_file
     price, stock = offer["price"], offer["stock"]
     key=f"seed/{offer['name']}/{offer['limit']}/{price}"
-    if offer["name"] in held_seed_names(journal):
+    if offer["name"] in held_seed_names(journal, offer=offer):
         raise RuntimeError("Unresolved purchase for this seed")
     while key in journal.rows:
         journal.require_resolved(key)
@@ -470,6 +525,9 @@ def buy_offer(client,journal,frame,offer,quantity):
     pack=re.fullmatch(r"[\u4e00-\u9fff]+种子(?:[*×xX]?(\d+))?",q["name"])
     if not pack:
         raise RuntimeError("Seed package size unreadable in the full detail title")
+    live_offer = dict(offer, label=q["name"])
+    if offer["name"] in held_seed_names(journal, offer=live_offer):
+        raise RuntimeError("Daily seed pack changed before checkout")
     units=quantity*int(pack[1] or 1)
     intent={"item":q["name"],"packages":quantity,"units":units,"spent":q["cost"],"stock_before":stock,
             "unbought":stock-quantity,"balance_before":q["wallet"]["display"]}
@@ -481,7 +539,7 @@ def buy_offer(client,journal,frame,offer,quantity):
         if (json.loads(journal.path.read_bytes()) != journal.rows
                 or journal.rows[key].get("status") != "pending"
                 or journal.rows[key].get("intent") != intent
-                or offer["name"] in held_seed_names(journal, reserved=key)):
+                or offer["name"] in held_seed_names(journal, reserved=key, offer=live_offer)):
             raise RuntimeError("Seed ledger changed during reservation")
         client.click(q["button"])
         reward=client.wait(close_receipt_point,timeout=25,description="seed purchase reward")
@@ -516,13 +574,13 @@ def seed_route(journal):
     pending=sorted(unresolved_keys(journal.rows))
     try:
         orders=pending_orders(journal)
-        held=sorted({order["name"] for order in orders})
+        held, recheck = seed_holds(journal, orders)
     except (OSError, ValueError, RuntimeError) as exc:
         return {"held_products":[], "unresolved_today":pending, "stages_to_review":[],
                 "strategy":"pause_purchases", "reason":str(exc)}
     other = [key for key in pending if not key.startswith("seed/")]
     stages=["home-shop","home-refill-seeds","home-seed-priority"]
-    return {"held_products":held, "unresolved_today":pending,
+    return {"held_products":sorted(held), "daily_quota_checks":sorted(recheck), "unresolved_today":pending,
             "retained_orders":[{"day":entry["day"],"product":entry["name"],"status":entry["status"]}
                                for entry in orders],
             "last_shelf_review":journal.rows.get("home-shop-review",{}).get("held_orders",[]),
@@ -547,7 +605,7 @@ def buy_seeds(client, journal):
             and all(card["state"] in ("sold","locked","other") for card in previous["catalog"])):
         return {**previous, "already_recorded": True}
     try:
-        held = held_seed_names(journal)
+        held, recheck = seed_holds(journal, pending_orders(journal))
     except (OSError, ValueError, RuntimeError) as exc:
         return {"status":"blocked","reason":str(exc),"input_sent":False}
     enter_shop(client)
@@ -594,7 +652,7 @@ def buy_seeds(client, journal):
             if offer["state"] != "available":
                 issues.append({"title":title,"xy":offer["xy"],"reason":"unread stock, price or status"})
                 continue
-            if offer["name"] in held:
+            if offer_held(offer, held, recheck):
                 issues.append({"title":title, "reason":"older unresolved purchase", "stock":offer["stock"]})
                 continue
             price=offer["price"]
